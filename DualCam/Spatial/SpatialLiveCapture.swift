@@ -1206,57 +1206,88 @@ struct SpatialScanHUD: View {
         min(Double(capture.frameCount) / 96.0, 1)
     }
 
+    private var statusTitle: String {
+        if capture.errorMessage != nil { return "需要调整" }
+        if capture.isCapturing {
+            return capture.isSessionReady ? "正在扫描" : "跟踪受限"
+        }
+        if capture.plyURL != nil { return "采集完成" }
+        return capture.isSessionReady ? "扫描已就绪" : "空间定位中"
+    }
+
+    private var statusColor: Color {
+        if capture.errorMessage != nil { return .orange }
+        if capture.isCapturing { return capture.isSessionReady ? .green : .orange }
+        return capture.isSessionReady ? .cyan : .orange
+    }
+
     private var guidance: String {
-        if !capture.isSessionReady { return capture.trackingStatus }
-        if capture.frameCount < 16 { return "先采集正面和两侧，保持主体完整入镜" }
-        if capture.frameCount < 48 { return "缓慢环绕主体，确保相邻视角有重叠" }
-        return "补充顶部、底部和细节，减少遮挡区域"
+        guard capture.isSessionReady else { return capture.trackingStatus }
+        guard capture.isCapturing else { return "让主体完整入镜，点击顶部 3D 按钮开始环绕扫描" }
+        if capture.frameCount < 16 {
+            return "第一步 · 正面与两侧，保持主体完整入镜"
+        }
+        if capture.frameCount < 48 {
+            return "第二步 · 缓慢环绕主体，让相邻视角保持重叠"
+        }
+        return "第三步 · 补充顶部、底部和遮挡区域的细节"
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 7) {
+            HStack(spacing: 8) {
+                Image(systemName: "viewfinder")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.cyan)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("DUALCAM · 3D LIVE")
+                        .font(.system(size: 9, weight: .bold, design: .rounded))
+                        .tracking(0.8)
+                        .foregroundStyle(.white.opacity(0.62))
+                    Text(statusTitle)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+                Spacer(minLength: 8)
                 Circle()
-                    .fill(capture.isCapturing && capture.isSessionReady ? Color.green : Color.orange)
+                    .fill(statusColor)
                     .frame(width: 7, height: 7)
-                Text(capture.isCapturing ? "3D 正在采集" : "3D 扫描准备")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white)
-                Spacer()
                 Text("\(capture.frameCount)/96 视角")
                     .font(.system(size: 10, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(.white.opacity(0.88))
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 9)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
             .background(.ultraThinMaterial, in: Capsule())
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 10)
 
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "viewfinder")
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(alignment: .top, spacing: 7) {
+                    Image(systemName: "scope")
                         .foregroundStyle(.cyan)
                     Text(guidance)
                         .foregroundStyle(.white)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
                 }
                 .font(.system(size: 11, weight: .medium))
 
                 ProgressView(value: progress)
-                    .tint(.cyan)
+                    .tint(capture.isCapturing ? .green : .cyan)
 
                 HStack(spacing: 12) {
                     Label(capture.splatCount.formatted(), systemImage: "point.3.connected.trianglepath.dotted")
                     Label(capture.meshPointCount.formatted(), systemImage: "square.3.layers.3d")
                     Spacer(minLength: 0)
-                    Text("\(Int(progress * 100))%")
-                        .monospacedDigit()
+                    Text("采集帧数")
+                        .foregroundStyle(.white.opacity(0.48))
                 }
                 .font(.system(size: 9, weight: .medium, design: .rounded))
-                .foregroundStyle(.white.opacity(0.76))
+                .monospacedDigit()
+                .foregroundStyle(.white.opacity(0.78))
 
                 if let error = capture.errorMessage {
                     Text(error)
