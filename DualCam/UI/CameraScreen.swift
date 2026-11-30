@@ -1885,7 +1885,7 @@ struct TopBar: View {
                 icon: isSpatialCaptureActive ? "stop.circle.fill" : "cube.transparent",
                 active: isSpatialCaptureActive,
                 disabled: cam.isRecording || cam.isCapturingPhoto,
-                label: isSpatialCaptureActive ? "结束 3D 扫描并生成场景" : "开始 3D 实况采集（LiDAR + Gaussian）"
+                label: "打开 3D 扫描选项（LiDAR + Gaussian）"
             ) {
                 HapticFeedback.play(.selection)
                 onSpatialLiveTap()
