@@ -1602,8 +1602,8 @@ struct SpatialLiveCaptureView: View {
                     }
                 } label: {
                     HStack(spacing: 9) {
-                        Image(systemName: capture.isCapturing ? "stop.fill" : "record.circle")
-                        Text(capture.isCapturing ? "结束采集并生成场景" : "开始 3D 扫描")
+                        Image(systemName: capture.isPreparingCapture ? "hourglass" : capture.isCapturing ? "stop.fill" : "record.circle")
+                        Text(capture.isPreparingCapture ? "正在准备扫描…" : capture.isCapturing ? "结束采集并生成场景" : "开始 3D 扫描")
                     }
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.black)
@@ -1614,6 +1614,7 @@ struct SpatialLiveCaptureView: View {
                 .buttonStyle(.plain)
                 .disabled(
                     training.isWorking
+                        || capture.isPreparingCapture
                         || (!capture.isSupported && !capture.isCapturing)
                         || (!capture.isCapturing && !capture.isSessionReady)
                 )
