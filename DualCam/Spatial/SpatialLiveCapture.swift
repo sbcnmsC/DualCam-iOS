@@ -16,6 +16,7 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
     @Published private(set) var isSupported = false
     @Published private(set) var isCapturing = false
     @Published private(set) var isPreparingCapture = false
+    @Published private(set) var isFinalizingDataset = false
     @Published private(set) var status = "正在准备空间相机…"
     @Published private(set) var frameCount = 0
     @Published private(set) var splatCount = 0
@@ -921,8 +922,13 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
     }
 
     private func finishDataset() {
+        DispatchQueue.main.async {
+            self.isFinalizingDataset = true
+            self.status = "正在整理扫描数据…"
+        }
         guard let folder = sessionDirectory else {
             DispatchQueue.main.async {
+                self.isFinalizingDataset = false
                 self.isCapturing = false
                 self.status = "没有可导出的采集数据"
             }
@@ -976,6 +982,7 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
 
             DispatchQueue.main.async {
                 self.plyURL = plyURL
+                self.isFinalizingDataset = false
                 self.frameCount = self.frameRecords.count
                 self.splatCount = self.gaussianSeeds.count
                 self.isCapturing = false
@@ -986,6 +993,7 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
         } catch {
             DispatchQueue.main.async {
                 self.errorMessage = error.localizedDescription
+                self.isFinalizingDataset = false
                 self.isCapturing = false
                 self.status = "3D 文件导出失败"
             }
@@ -1614,8 +1622,13 @@ struct SpatialLiveCaptureView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 7) {
-                    HStack {
-                        Text("采集帧进度")
+                    HStack(spacing: 7) {
+                        if capture.isCapturing || capture.isPreparingCapture || capture.isFinalizingDataset {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(.cyan)
+                        }
+                        Text(capture.isFinalizingDataset ? "正在生成 3D 数据" : "采集帧进度")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.84))
                         Spacer()
@@ -1625,8 +1638,10 @@ struct SpatialLiveCaptureView: View {
                             .foregroundStyle(.white)
                     }
                     ProgressView(value: scanProgress)
-                        .tint(capture.isCapturing ? .green : .cyan)
-                    Text("按有效视角帧计数，不代表空间覆盖率；建议环绕主体并补扫高低角度。")
+                        .tint(capture.isFinalizingDataset ? .cyan : capture.isCapturing ? .green : .cyan)
+                    Text(capture.isFinalizingDataset
+                         ? "正在融合深度点、写入 Gaussian PLY 与相机位姿，请稍候…"
+                         : "按有效视角帧计数，不代表空间覆盖率；建议环绕主体并补扫高低角度。")
                         .font(.system(size: 10))
                         .foregroundStyle(.white.opacity(0.52))
                 }
@@ -1798,6 +1813,19 @@ struct SpatialLiveCaptureView: View {
             .disabled(training.phase == .loading || capture.frameCount < 6 || capture.splatCount < 100)
 
             if training.isWorking {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(.cyan)
+                    Text(training.phase == .loading ? "正在加载训练数据…" : "Gaussian 优化处理中")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.78))
+                    Spacer()
+                    Text("\(Int(training.progress * 100))%")
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                }
                 ProgressView(value: training.progress)
                     .tint(.cyan)
                 HStack {
