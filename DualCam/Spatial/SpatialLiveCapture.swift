@@ -1385,6 +1385,8 @@ struct SpatialLiveCaptureView: View {
     @State private var selectedViewerURL: URL?
     @State private var isClosingCapture = false
     @State private var didAutoStartCapture = false
+    @State private var showCaptureResult = false
+    @State private var captureResultURL: URL?
 
     init(scanQuality: SpatialScanQuality = .highDetail) {
         self.scanQuality = scanQuality
@@ -1501,6 +1503,20 @@ struct SpatialLiveCaptureView: View {
             guard ready, !didAutoStartCapture, capture.plyURL == nil else { return }
             didAutoStartCapture = true
             capture.startCapture()
+        }
+        .onChange(of: capture.plyURL) { _, newURL in
+            guard let newURL, !showCaptureResult else { return }
+            capture.stopSession {
+                captureResultURL = newURL
+                showCaptureResult = true
+            }
+        }
+        .fullScreenCover(isPresented: $showCaptureResult, onDismiss: {
+            dismiss()
+        }) {
+            if let captureResultURL {
+                SpatialCaptureResultView(previewURL: captureResultURL)
+            }
         }
         .onDisappear {
             if training.isWorking {
