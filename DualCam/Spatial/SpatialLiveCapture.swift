@@ -1392,7 +1392,7 @@ struct SpatialLiveCaptureView: View {
     }
 
     private var scanProgress: Double {
-        min(Double(capture.frameCount) / 96.0, 1)
+        min(Double(capture.frameCount) / Double(capture.maximumFrames), 1)
     }
 
     private var scanStage: Int {
@@ -1581,7 +1581,7 @@ struct SpatialLiveCaptureView: View {
 
                 HStack(spacing: 8) {
                     metricCard(
-                        value: "\(capture.frameCount)/96",
+                        value: "\(capture.frameCount)/\(capture.maximumFrames)",
                         title: "有效视角",
                         icon: "camera.viewfinder"
                     )
