@@ -53,7 +53,7 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
     private var lastPublishedReadiness: Bool?
 
     private let minimumFrameInterval: TimeInterval = 0.22
-    private let maximumFrames = 96
+    let maximumFrames: Int
     private let maximumSplats = 180_000
     private let maximumMeshPoints = 80_000
     private let meshFusionInterval: TimeInterval = 0.75
@@ -61,6 +61,11 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
     private let minimumTranslationForKeyframe: Float = 0.025
     private let minimumRotationForKeyframe: Float = 0.061
     private let sphericalHarmonicDC: Float = 0.28209479177387814
+
+    init(maximumFrames: Int = 96) {
+        self.maximumFrames = max(24, min(maximumFrames, 160))
+        super.init()
+    }
 
     private struct VoxelKey: Hashable {
         let x: Int32
@@ -1210,7 +1215,7 @@ struct SpatialScanHUD: View {
     @ObservedObject var capture: SpatialLiveCaptureManager
 
     private var progress: Double {
-        min(Double(capture.frameCount) / 96.0, 1)
+        min(Double(capture.frameCount) / Double(capture.maximumFrames), 1)
     }
 
     private var statusTitle: String {
@@ -1259,7 +1264,7 @@ struct SpatialScanHUD: View {
                 Circle()
                     .fill(statusColor)
                     .frame(width: 7, height: 7)
-                Text("\(capture.frameCount)/96 视角")
+                Text("\(capture.frameCount)/\(capture.maximumFrames) 视角")
                     .font(.system(size: 10, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(.white.opacity(0.88))
@@ -1312,14 +1317,79 @@ struct SpatialScanHUD: View {
     }
 }
 
+enum SpatialScanQuality: String, CaseIterable, Identifiable {
+    case quick
+    case highDetail
+
+    var id: String { rawValue }
+    var maximumFrames: Int { self == .quick ? 48 : 96 }
+    var title: String { self == .quick ? "快速扫描" : "高精度扫描" }
+    var subtitle: String {
+        self == .quick
+            ? "较少视角，适合简单物体和快速预览"
+            : "更多视角与细节，适合完整环绕重建"
+    }
+    var icon: String { self == .quick ? "hare.fill" : "viewfinder" }
+    var duration: String { self == .quick ? "约 48 个有效视角" : "约 96 个有效视角" }
+}
+
+struct SpatialScanOptionsSheet: View {
+    let onSelect: (SpatialScanQuality) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("3D 实况").font(.system(size: 21, weight: .bold)).foregroundStyle(.primary)
+                    Text("选择扫描方式，进入独立扫描界面").font(.system(size: 12)).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "cube.transparent").font(.system(size: 25, weight: .medium)).foregroundStyle(.cyan)
+            }
+            ForEach(SpatialScanQuality.allCases) { quality in
+                Button {
+                    HapticFeedback.play(.selection)
+                    onSelect(quality)
+                } label: {
+                    HStack(spacing: 13) {
+                        Image(systemName: quality.icon).font(.system(size: 19, weight: .semibold)).foregroundStyle(.cyan)
+                            .frame(width: 42, height: 42).background(Color.cyan.opacity(0.12), in: RoundedRectangle(cornerRadius: 13))
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(quality.title).font(.system(size: 15, weight: .semibold)).foregroundStyle(.primary)
+                            Text(quality.subtitle).font(.system(size: 11)).foregroundStyle(.secondary).multilineTextAlignment(.leading)
+                            Text(quality.duration).font(.system(size: 10, weight: .medium)).foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(.tertiary)
+                    }
+                    .padding(13).background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 17))
+                    .contentShape(RoundedRectangle(cornerRadius: 17))
+                }.buttonStyle(.plain)
+            }
+            Text("选择后此面板会自动关闭，并启动独立的 LiDAR 扫描。双摄参数和界面布局保持原样。")
+                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(20).padding(.top, 8)
+        .presentationDetents([.height(310)])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(26)
+    }
+}
 struct SpatialLiveCaptureView: View {
     @EnvironmentObject private var camera: CameraManager
     @Environment(\.dismiss) private var dismiss
-    @StateObject private var capture = SpatialLiveCaptureManager()
+    let scanQuality: SpatialScanQuality
+    @StateObject private var capture: SpatialLiveCaptureManager
     @StateObject private var training = GaussianTrainingManager()
     @State private var showGaussianViewer = false
     @State private var selectedViewerURL: URL?
     @State private var isClosingCapture = false
+    @State private var didAutoStartCapture = false
+
+    init(scanQuality: SpatialScanQuality = .highDetail) {
+        self.scanQuality = scanQuality
+        _capture = StateObject(wrappedValue: SpatialLiveCaptureManager(maximumFrames: scanQuality.maximumFrames))
+    }
 
     private var scanProgress: Double {
         min(Double(capture.frameCount) / 96.0, 1)
@@ -1426,6 +1496,11 @@ struct SpatialLiveCaptureView: View {
             camera.setLocalCameraCaptureSuspended(true) {
                 capture.startSession()
             }
+        }
+        .onChange(of: capture.isSessionReady) { _, ready in
+            guard ready, !didAutoStartCapture, capture.plyURL == nil else { return }
+            didAutoStartCapture = true
+            capture.startCapture()
         }
         .onDisappear {
             if training.isWorking {
