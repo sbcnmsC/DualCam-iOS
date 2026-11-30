@@ -15,6 +15,7 @@ import UIKit
 final class SpatialLiveCaptureManager: NSObject, ObservableObject {
     @Published private(set) var isSupported = false
     @Published private(set) var isCapturing = false
+    @Published private(set) var isPreparingCapture = false
     @Published private(set) var status = "正在准备空间相机…"
     @Published private(set) var frameCount = 0
     @Published private(set) var splatCount = 0
@@ -222,7 +223,11 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
     }
 
     func startCapture() {
-        guard isSupported, isSessionReady, !isCapturing else { return }
+        // Reserve the start transition synchronously on the main thread. Without this
+        // guard, rapid taps can enqueue multiple folder/session initialisations before
+        // the capture queue publishes isCapturing = true.
+        guard isSupported, isSessionReady, !isCapturing, !isPreparingCapture else { return }
+        isPreparingCapture = true
         errorMessage = nil
         plyURL = nil
         captureQueue.async {
@@ -259,11 +264,13 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
                     self.frameCount = 0
                     self.splatCount = 0
                     self.meshPointCount = 0
+                    self.isPreparingCapture = false
                     self.isCapturing = true
                     self.status = "正在采集彩色帧、深度与相机位姿…"
                 }
             } catch {
                 DispatchQueue.main.async {
+                    self.isPreparingCapture = false
                     self.errorMessage = error.localizedDescription
                     self.status = "无法创建 3D 实况文件夹"
                 }
