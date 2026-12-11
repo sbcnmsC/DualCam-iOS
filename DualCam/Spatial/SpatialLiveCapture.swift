@@ -1621,81 +1621,129 @@ struct SpatialLiveCaptureView: View {
     }
 
     private var scannerPanel: some View {
-        VStack(spacing: 12) {
-            HStack(alignment: .center) {
+        VStack(spacing: 11) {
+            Capsule()
+                .fill(Color.white.opacity(0.22))
+                .frame(width: 38, height: 4)
+                .padding(.top, 2)
+                .accessibilityHidden(true)
+
+            HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(capture.isFinalizingDataset ? "正在生成场景" : capture.isCapturing ? "正在采集空间" : "将对象放入框内")
-                        .font(.system(size: 14, weight: .semibold))
+                    Text(capture.isFinalizingDataset ? "正在生成场景" :
+                         capture.isCapturing ? "正在采集空间" : "将对象放入框内")
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.white)
                     Text(capture.isFinalizingDataset ? "正在融合深度与多视角数据" :
-                         capture.isCapturing ? instructionTitle : "保持完整入框，缓慢环绕主体")
+                         capture.isCapturing ? instructionTitle :
+                         (capture.isSessionReady ? "缓慢环绕主体，保持完整入框" : capture.trackingStatus))
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.62))
+                        .foregroundStyle(.white.opacity(0.58))
                         .lineLimit(1)
                 }
-                Spacer()
-                if capture.isCapturing || capture.isPreparingCapture || capture.isFinalizingDataset || training.isWorking {
-                    ProgressView().controlSize(.regular).tint(.cyan)
-                        .frame(width: 34, height: 34)
-                        .background(Color.white.opacity(0.07), in: Circle())
+                Spacer(minLength: 8)
+                if capture.isCapturing || capture.isPreparingCapture ||
+                    capture.isFinalizingDataset || training.isWorking {
+                    ProgressView().controlSize(.small).tint(.cyan)
                 } else {
-                    Text("\(capture.frameCount)/\(capture.maximumFrames)")
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    Text("\\(capture.frameCount)/\\(capture.maximumFrames)")
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.white.opacity(0.86))
                 }
             }
 
-            VStack(spacing: 6) {
-                HStack {
-                    Text(training.isWorking ? "Gaussian 优化" : capture.isFinalizingDataset ? "场景生成" : "扫描进度")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.64))
-                    Spacer()
-                    Text(training.isWorking ? "\(Int(training.progress * 100))%" :
-                         capture.isFinalizingDataset ? "处理中" : "\(Int(scanProgress * 100))%")
-                        .font(.system(size: 11, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(.white)
-                }
+            HStack(spacing: 8) {
                 if training.isWorking {
                     ProgressView(value: training.progress).tint(.cyan)
+                    Text("\\(Int(training.progress * 100))%")
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.white.opacity(0.8))
                 } else if capture.isFinalizingDataset {
                     ProgressView().tint(.cyan)
+                    Text("正在整理扫描数据")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.62))
                 } else {
-                    ProgressView(value: scanProgress).tint(capture.isCapturing ? .green : .cyan)
+                    ProgressView(value: scanProgress)
+                        .tint(capture.isCapturing ? .green : .cyan)
+                    Text("\\(Int(scanProgress * 100))%")
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.white.opacity(0.8))
                 }
             }
 
-            HStack(alignment: .center, spacing: 0) {
-                VStack(spacing: 3) {
-                    Text(capture.splatCount.formatted())
-                        .font(.system(size: 11, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                    Text("深度点")
-                        .font(.system(size: 9)).foregroundStyle(.white.opacity(0.52))
+            HStack(spacing: 0) {
+                dockStatusItem(icon: "dot.radiowaves.left.and.right",
+                               title: capture.isSessionReady ? "LiDAR" : "定位",
+                               value: capture.isSessionReady ? "就绪" : "等待",
+                               tint: capture.isSessionReady ? .cyan : .white.opacity(0.65))
+
+                Spacer(minLength: 4)
+
+                Button {
+                    if capture.isCapturing { capture.stopCapture() }
+                    else { capture.startCapture() }
+                } label: {
+                    VStack(spacing: 4) {
+                        ZStack {
+                            Circle()
+                                .stroke(Color.white.opacity(0.25), lineWidth: 1)
+                                .frame(width: 54, height: 54)
+                            Circle()
+                                .fill(capture.isCapturing ? Color.orange : Color.cyan)
+                                .frame(width: 42, height: 42)
+                            Image(systemName: capture.isCapturing ? "stop.fill" : "viewfinder")
+                                .font(.system(size: 18, weight: .bold))
+                                .foregroundStyle(.black)
+                        }
+                        Text(capture.isCapturing ? "停止" : "扫描")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.86))
+                    }
+                    .frame(width: 68)
+                    .contentShape(Rectangle())
                 }
-                .frame(maxWidth: .infinity)
-                Rectangle().fill(Color.white.opacity(0.12)).frame(width: 1, height: 22)
-                VStack(spacing: 3) {
-                    Text(capture.meshPointCount.formatted())
-                        .font(.system(size: 11, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                    Text("网格点")
-                        .font(.system(size: 9)).foregroundStyle(.white.opacity(0.52))
+                .buttonStyle(.plain)
+                .disabled(training.isWorking || capture.isPreparingCapture || capture.isFinalizingDataset ||
+                          (!capture.isSupported && !capture.isCapturing) ||
+                          (!capture.isCapturing && !capture.isSessionReady))
+                .opacity((capture.isSupported && capture.isSessionReady) || capture.isCapturing ? 1 : 0.42)
+                .accessibilityLabel(capture.isCapturing ? "结束扫描" : "开始扫描")
+
+                Spacer(minLength: 4)
+
+                Button {
+                    guard let url = training.previewPLY ?? capture.plyURL else { return }
+                    selectedViewerURL = url
+                    capture.pauseSpatialSessionForViewer()
+                    showGaussianViewer = true
+                } label: {
+                    dockIconLabel(icon: "cube.transparent", title: "3D预览",
+                                  selected: capture.plyURL != nil || training.previewPLY != nil)
                 }
-                .frame(maxWidth: .infinity)
-                Rectangle().fill(Color.white.opacity(0.12)).frame(width: 1, height: 22)
-                VStack(spacing: 3) {
-                    Text("\(capture.frameCount)/\(capture.maximumFrames)")
-                        .font(.system(size: 11, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                    Text("有效视角")
-                        .font(.system(size: 9)).foregroundStyle(.white.opacity(0.52))
+                .buttonStyle(.plain)
+                .disabled(capture.plyURL == nil && training.previewPLY == nil)
+                .opacity(capture.plyURL == nil && training.previewPLY == nil ? 0.42 : 1)
+
+                Spacer(minLength: 4)
+
+                if let initialPLY = capture.plyURL {
+                    DisclosureGroup {
+                        trainingPanel(initialPLY: initialPLY)
+                    } label: {
+                        dockIconLabel(icon: "slider.horizontal.3", title: "重建", selected: training.isWorking)
+                    }
+                    .tint(.cyan)
+                    .frame(width: 68)
+                } else {
+                    dockIconLabel(icon: "slider.horizontal.3", title: "重建", selected: false)
+                        .opacity(0.35)
+                        .frame(width: 68)
                 }
-                .frame(maxWidth: .infinity)
             }
-            .foregroundStyle(.white.opacity(0.92))
 
             if let error = capture.errorMessage {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -1703,87 +1751,58 @@ struct SpatialLiveCaptureView: View {
                     .foregroundStyle(.orange)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-
-            HStack(spacing: 0) {
-                roundNavButton(title: "定位", icon: "scope", selected: !capture.isCapturing) {
-                    HapticFeedback.play(.selection)
-                }
-                Spacer(minLength: 8)
-                Button {
-                    if capture.isCapturing { capture.stopCapture() }
-                    else { capture.startCapture() }
-                } label: {
-                    ZStack {
-                        Circle()
-                            .stroke(Color.white.opacity(0.24), lineWidth: 1)
-                            .frame(width: 70, height: 70)
-                        Circle()
-                            .stroke(capture.isCapturing ? Color.orange.opacity(0.35) : Color.cyan.opacity(0.35), lineWidth: 5)
-                            .frame(width: 62, height: 62)
-                        Circle()
-                            .fill(capture.isCapturing ? Color.orange : Color.cyan)
-                            .frame(width: 48, height: 48)
-                        Image(systemName: capture.isCapturing ? "stop.fill" : "viewfinder")
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundStyle(.black)
-                    }
-                }
-                .buttonStyle(.plain)
-                .disabled(training.isWorking || capture.isPreparingCapture || capture.isFinalizingDataset ||
-                          (!capture.isSupported && !capture.isCapturing) || (!capture.isCapturing && !capture.isSessionReady))
-                .opacity((capture.isSupported && capture.isSessionReady) || capture.isCapturing ? 1 : 0.42)
-                .accessibilityLabel(capture.isCapturing ? "结束扫描" : "开始扫描")
-                Spacer(minLength: 8)
-                roundNavButton(title: "预览", icon: "cube.transparent", selected: capture.plyURL != nil) {
-                    guard let url = training.previewPLY ?? capture.plyURL else { return }
-                    selectedViewerURL = url
-                    capture.pauseSpatialSessionForViewer()
-                    showGaussianViewer = true
-                }
-                .opacity(capture.plyURL == nil && training.previewPLY == nil ? 0.42 : 1)
-                .disabled(capture.plyURL == nil && training.previewPLY == nil)
-            }
-            .padding(.top, 2)
-
-            if let initialPLY = capture.plyURL {
-                DisclosureGroup {
-                    trainingPanel(initialPLY: initialPLY)
-                } label: {
-                    Label("Gaussian 重建与导出", systemImage: "sparkles")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.88))
-                }
-                .tint(.cyan)
-            }
         }
         .padding(.horizontal, 16)
-        .padding(.top, 16)
+        .padding(.top, 10)
         .padding(.bottom, 12)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous)
-            .stroke(Color.white.opacity(0.13), lineWidth: 1))
-        .shadow(color: .black.opacity(0.28), radius: 22, y: 8)
-    }
-
-    private func roundNavButton(title: String, icon: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(selected ? Color.cyan : Color.white.opacity(0.86))
-                    .frame(width: 46, height: 46)
-                    .background(Color.white.opacity(selected ? 0.13 : 0.065), in: Circle())
-                    .overlay(Circle().stroke(selected ? Color.cyan.opacity(0.62) : Color.white.opacity(0.14), lineWidth: 1))
-                Text(title)
-                    .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.7))
-            }
-            .frame(width: 72)
+        .background {
+            RoundedRectangle(cornerRadius: 30, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 30, style: .continuous)
+                        .fill(Color(white: 0.10).opacity(0.55))
+                }
         }
-        .buttonStyle(.plain)
+        .overlay(RoundedRectangle(cornerRadius: 30, style: .continuous)
+            .stroke(Color.white.opacity(0.13), lineWidth: 1))
+        .shadow(color: .black.opacity(0.30), radius: 22, y: 8)
     }
 
-    private func metricCard(value: String, title: String, icon: String) -> some View {
+    private func dockIconLabel(icon: String, title: String, selected: Bool) -> some View {
+        VStack(spacing: 7) {
+            Image(systemName: icon)
+                .font(.system(size: 19, weight: .medium))
+                .foregroundStyle(selected ? Color.cyan : Color.white.opacity(0.88))
+                .frame(width: 42, height: 42)
+                .background(Color.white.opacity(selected ? 0.13 : 0.045), in: Circle())
+                .overlay(Circle().stroke(selected ? Color.cyan.opacity(0.5) : Color.white.opacity(0.08), lineWidth: 1))
+            Text(title)
+                .font(.system(size: 9, weight: .medium))
+                .foregroundStyle(.white.opacity(0.68))
+                .lineLimit(1)
+        }
+        .frame(width: 68)
+        .contentShape(Rectangle())
+    }
+
+    private func dockStatusItem(icon: String, title: String, value: String, tint: Color) -> some View {
+        VStack(spacing: 5) {
+            Image(systemName: icon)
+                .font(.system(size: 19, weight: .medium))
+                .foregroundStyle(tint)
+                .frame(width: 42, height: 42)
+            Text(title)
+                .font(.system(size: 9, weight: .medium))
+                .foregroundStyle(.white.opacity(0.66))
+            Text(value)
+                .font(.system(size: 8, weight: .medium))
+                .foregroundStyle(tint.opacity(0.9))
+        }
+        .frame(width: 68)
+        .accessibilityElement(children: .combine)
+    }
+
+        private func metricCard(value: String, title: String, icon: String) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             Image(systemName: icon)
                 .font(.system(size: 12, weight: .semibold))
