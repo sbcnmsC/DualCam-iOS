@@ -43,6 +43,33 @@ struct CameraScreen: View {
     private let topBarHeight: CGFloat = 56
 
     var body: some View {
+        Group {
+            if showSpatialCaptureFlow {
+                // The scanner is a separate root screen: CameraScreen's camera canvas
+                // is removed from the view tree while ARKit owns the device camera.
+                SpatialLiveCaptureView(scanQuality: selectedSpatialQuality)
+                    .environmentObject(cam)
+                    .transition(.identity)
+            } else {
+                cameraInterface
+            }
+        }
+        .sheet(isPresented: $showSpatialOptions, onDismiss: {
+            guard shouldLaunchSpatialCapture else { return }
+            shouldLaunchSpatialCapture = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                showSpatialCaptureFlow = true
+            }
+        }) {
+            SpatialScanOptionsSheet { quality in
+                selectedSpatialQuality = quality
+                shouldLaunchSpatialCapture = true
+                showSpatialOptions = false
+            }
+        }
+    }
+
+    private var cameraInterface: some View {
         GeometryReader { geo in
             // Preserve the original safe-area camera layout; the sender's stop button is
             // installed at window level (see StopShareWindowOverlayAnchor) and does not affect it.
@@ -441,23 +468,6 @@ struct CameraScreen: View {
             }
         }
         .background(Color.black.ignoresSafeArea())
-        .sheet(isPresented: $showSpatialOptions, onDismiss: {
-            guard shouldLaunchSpatialCapture else { return }
-            shouldLaunchSpatialCapture = false
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
-                showSpatialCaptureFlow = true
-            }
-        }) {
-            SpatialScanOptionsSheet { quality in
-                selectedSpatialQuality = quality
-                shouldLaunchSpatialCapture = true
-                showSpatialOptions = false
-            }
-        }
-        .fullScreenCover(isPresented: $showSpatialCaptureFlow) {
-            SpatialLiveCaptureView(scanQuality: selectedSpatialQuality)
-                .environmentObject(cam)
-        }
         // The stop button lives in the UIWindow, outside the camera canvas layout, so it never
         // changes preview size, previewTop or safe-area calculations.
         .background {
