@@ -1463,35 +1463,101 @@ struct SpatialLiveCaptureView: View {
         return capture.isSessionReady ? "扫描已就绪" : "空间定位中"
     }
 
+    @State private var levelIsRotating = false
+    @State private var progressIsMoving = false
+
     var body: some View {
         ZStack {
             SpatialARPreview(manager: capture)
                 .ignoresSafeArea()
 
-            focusReticle
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
+            // Minimal rotating spirit-level style scan indicator.
+            ZStack {
+                Circle()
+                    .stroke(Color.white.opacity(0.16), lineWidth: 1)
+                    .frame(width: 174, height: 174)
 
-            LinearGradient(
-                colors: [.black.opacity(0.48), .clear, .black.opacity(0.74)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea()
+                ForEach(0..<48, id: \\.self) { tick in
+                    Capsule()
+                        .fill(Color.white.opacity(tick.isMultiple(of: 4) ? 0.78 : 0.28))
+                        .frame(width: tick.isMultiple(of: 4) ? 2 : 1, height: tick.isMultiple(of: 4) ? 10 : 5)
+                        .offset(y: -82)
+                        .rotationEffect(.degrees(Double(tick) * 7.5))
+                }
+
+                Circle()
+                    .stroke(Color.cyan.opacity(0.72), lineWidth: 1.5)
+                    .frame(width: 112, height: 112)
+
+                HStack(spacing: 0) {
+                    Circle()
+                        .fill(Color.cyan)
+                        .frame(width: 9, height: 9)
+                        .shadow(color: .cyan.opacity(0.9), radius: 7)
+                    Capsule()
+                        .fill(Color.white.opacity(0.82))
+                        .frame(width: 54, height: 2)
+                    Circle()
+                        .fill(Color.white.opacity(0.82))
+                        .frame(width: 5, height: 5)
+                }
+                .rotationEffect(.degrees(levelIsRotating ? 360 : 0))
+                .animation(.linear(duration: 5).repeatForever(autoreverses: false), value: levelIsRotating)
+
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 4, height: 4)
+            }
+            .rotationEffect(.degrees(levelIsRotating ? -360 : 0))
+            .animation(.linear(duration: 18).repeatForever(autoreverses: false), value: levelIsRotating)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .allowsHitTesting(false)
 
-            VStack(spacing: 0) {
-                header
-                Spacer(minLength: 18)
-                scannerPanel
+            VStack {
+                HStack {
+                    Button {
+                        onClose()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 42, height: 42)
+                            .background(.ultraThinMaterial, in: Circle())
+                            .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                    }
+                    .accessibilityLabel("Close")
+                    Spacer()
+                }
+                Spacer()
+                if capture.isFinalizingDataset || training.isWorking {
+                    VStack(spacing: 14) {
+                        ProgressView()
+                            .controlSize(.large)
+                            .tint(.white)
+
+                        GeometryReader { geometry in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.white.opacity(0.18))
+                                Capsule()
+                                    .fill(Color.white.opacity(0.92))
+                                    .frame(width: max(geometry.size.width * 0.24, 42))
+                                    .offset(x: progressIsMoving ? geometry.size.width * 0.76 : 0)
+                            }
+                            .clipShape(Capsule())
+                        }
+                        .frame(height: 3)
+                    }
+                    .padding(.horizontal, 46)
+                    .padding(.bottom, 30)
+                    .transition(.opacity)
+                }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 18)
             .padding(.top, 8)
-            .padding(.bottom, 10)
+            .padding(.bottom, 8)
         }
         .background(Color.black)
         .statusBarHidden(true)
-        .interactiveDismissDisabled(training.isWorking)
         .sheet(
             isPresented: $showGaussianViewer,
             onDismiss: { capture.resumeSpatialSessionAfterViewer() }
@@ -1508,6 +1574,8 @@ struct SpatialLiveCaptureView: View {
             }
         }
         .onAppear {
+            levelIsRotating = true
+            progressIsMoving = true
             camera.setLocalCameraCaptureSuspended(true) {
                 capture.startSession()
             }
