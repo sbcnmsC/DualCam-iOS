@@ -1594,8 +1594,8 @@ struct SpatialLiveCaptureView: View {
                         .rotationEffect(.degrees(Double(index) * 90))
                         .frame(width: 30, height: 30)
                         .offset(
-                            x: (index == 0 || index == 3 ? -1 : 1) * side / 2,
-                            y: (index < 2 ? -1 : 1) * side * 0.56
+                            x: CGFloat(index == 0 || index == 3 ? -1 : 1) * side / 2,
+                            y: CGFloat(index < 2 ? -1 : 1) * side * 0.56
                         )
                 }
                 Circle()
