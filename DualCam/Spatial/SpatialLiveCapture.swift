@@ -1477,7 +1477,7 @@ struct SpatialLiveCaptureView: View {
                     .stroke(Color.white.opacity(0.16), lineWidth: 1)
                     .frame(width: 174, height: 174)
 
-                ForEach(0..<48, id: \\.self) { tick in
+                ForEach(0..<48, id: \.self) { tick in
                     Capsule()
                         .fill(Color.white.opacity(tick.isMultiple(of: 4) ? 0.78 : 0.28))
                         .frame(width: tick.isMultiple(of: 4) ? 2 : 1, height: tick.isMultiple(of: 4) ? 10 : 5)
