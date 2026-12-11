@@ -1586,7 +1586,7 @@ struct SpatialLiveCaptureView: View {
                             .frame(width: 3, height: distance == 0 ? 10 : 7)
                             .shadow(color: distance == 0 ? .white.opacity(0.75) : .clear,
                                     radius: distance == 0 ? 5 : 0)
-                            .rotationEffect(.radians(angle + .pi / 2))
+                            // Keep every tick upright; only its position follows the ellipse.
                             .offset(x: x, y: y)
                     }
                 }
