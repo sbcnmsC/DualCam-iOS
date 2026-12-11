@@ -14,6 +14,8 @@ struct CameraScreen: View {
     @State private var showPanel = false
     @State private var showSpatialOptions = false
     @State private var shouldLaunchSpatialCapture = false
+    @State private var shouldShowSpatialLibrary = false
+    @State private var showSpatialLibrary = false
     @State private var showSpatialCaptureFlow = false
     @State private var selectedSpatialQuality: SpatialScanQuality = .highDetail
     @State private var panelTab: PanelTab = .pip
@@ -57,17 +59,28 @@ struct CameraScreen: View {
             }
         }
         .sheet(isPresented: $showSpatialOptions, onDismiss: {
-            guard shouldLaunchSpatialCapture else { return }
-            shouldLaunchSpatialCapture = false
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
-                showSpatialCaptureFlow = true
+            if shouldLaunchSpatialCapture {
+                shouldLaunchSpatialCapture = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { showSpatialCaptureFlow = true }
+            } else if shouldShowSpatialLibrary {
+                shouldShowSpatialLibrary = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { showSpatialLibrary = true }
             }
         }) {
-            SpatialScanOptionsSheet { quality in
-                selectedSpatialQuality = quality
-                shouldLaunchSpatialCapture = true
-                showSpatialOptions = false
-            }
+            SpatialScanOptionsSheet(
+                onScan: {
+                    selectedSpatialQuality = .highDetail
+                    shouldLaunchSpatialCapture = true
+                    showSpatialOptions = false
+                },
+                onLibrary: {
+                    shouldShowSpatialLibrary = true
+                    showSpatialOptions = false
+                }
+            )
+        }
+        .fullScreenCover(isPresented: $showSpatialLibrary) {
+            SpatialSceneLibraryView { showSpatialLibrary = false }
         }
     }
 
