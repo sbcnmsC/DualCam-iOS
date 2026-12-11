@@ -25,6 +25,7 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
     @Published private(set) var surfaceSummary = "正在识别空间表面…"
     @Published private(set) var sampledMeshFaces = 0
     @Published private(set) var isSessionReady = false
+    @Published private(set) var headingDegrees: Double = 0
     @Published private(set) var trackingStatus = "正在连接 LiDAR 深度…"
     @Published private(set) var errorMessage: String?
 
@@ -312,6 +313,16 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
 
     private func consumeCurrentFrame() {
         guard let frame = arSession?.currentFrame else { return }
+
+        // Orientation feedback is intentionally independent from scan coverage.
+        // The fixed ring follows the current AR camera heading and never accumulates.
+        let forward = frame.camera.transform.columns.2
+        let rawHeading = atan2(Double(-forward.x), Double(-forward.z)) * 180 / .pi
+        let normalizedHeading = (rawHeading.truncatingRemainder(dividingBy: 360) + 360)
+            .truncatingRemainder(dividingBy: 360)
+        DispatchQueue.main.async {
+            self.headingDegrees = normalizedHeading
+        }
 
         let depthData = frame.smoothedSceneDepth ?? frame.sceneDepth
         let readiness: (Bool, String)
@@ -1463,94 +1474,97 @@ struct SpatialLiveCaptureView: View {
         return capture.isSessionReady ? "扫描已就绪" : "空间定位中"
     }
 
-    @State private var levelIsRotating = false
-    @State private var progressIsMoving = false
+    private var headingSegment: Int {
+        Int((capture.headingDegrees / 360 * 24).rounded()) % 24
+    }
+
+    private var isGenerating: Bool {
+        capture.isFinalizingDataset || training.isWorking
+    }
 
     var body: some View {
         ZStack {
             SpatialARPreview(manager: capture)
                 .ignoresSafeArea()
 
-            // Minimal rotating spirit-level style scan indicator.
-            ZStack {
-                Circle()
-                    .stroke(Color.white.opacity(0.16), lineWidth: 1)
-                    .frame(width: 174, height: 174)
-
-                ForEach(0..<48, id: \.self) { tick in
-                    Capsule()
-                        .fill(Color.white.opacity(tick.isMultiple(of: 4) ? 0.78 : 0.28))
-                        .frame(width: tick.isMultiple(of: 4) ? 2 : 1, height: tick.isMultiple(of: 4) ? 10 : 5)
-                        .offset(y: -82)
-                        .rotationEffect(.degrees(Double(tick) * 7.5))
-                }
-
-                Circle()
-                    .stroke(Color.cyan.opacity(0.72), lineWidth: 1.5)
-                    .frame(width: 112, height: 112)
-
-                HStack(spacing: 0) {
-                    Circle()
-                        .fill(Color.cyan)
-                        .frame(width: 9, height: 9)
-                        .shadow(color: .cyan.opacity(0.9), radius: 7)
-                    Capsule()
-                        .fill(Color.white.opacity(0.82))
-                        .frame(width: 54, height: 2)
-                    Circle()
-                        .fill(Color.white.opacity(0.82))
-                        .frame(width: 5, height: 5)
-                }
-                .rotationEffect(.degrees(levelIsRotating ? 360 : 0))
-                .animation(.linear(duration: 5).repeatForever(autoreverses: false), value: levelIsRotating)
-
-                Circle()
-                    .fill(Color.white)
-                    .frame(width: 4, height: 4)
-            }
-            .rotationEffect(.degrees(levelIsRotating ? -360 : 0))
-            .animation(.linear(duration: 18).repeatForever(autoreverses: false), value: levelIsRotating)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .allowsHitTesting(false)
-
-            VStack {
+            VStack(spacing: 0) {
                 HStack {
                     Button {
                         onClose()
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(.white)
-                            .frame(width: 42, height: 42)
-                            .background(.ultraThinMaterial, in: Circle())
-                            .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                            .frame(width: 40, height: 40)
+                            .background(.black.opacity(0.28), in: Circle())
+                            .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
                     }
-                    .accessibilityLabel("Close")
+                    .accessibilityLabel("Close scanner")
+                    .disabled(training.isWorking)
                     Spacer()
                 }
+
                 Spacer()
-                if capture.isFinalizingDataset || training.isWorking {
-                    VStack(spacing: 14) {
+
+                if isGenerating {
+                    VStack(spacing: 18) {
                         ProgressView()
                             .controlSize(.large)
                             .tint(.white)
 
                         GeometryReader { geometry in
                             ZStack(alignment: .leading) {
-                                Capsule().fill(Color.white.opacity(0.18))
-                                Capsule()
-                                    .fill(Color.white.opacity(0.92))
-                                    .frame(width: max(geometry.size.width * 0.24, 42))
-                                    .offset(x: progressIsMoving ? geometry.size.width * 0.76 : 0)
+                                Capsule().fill(Color.white.opacity(0.20))
+                                if training.isWorking {
+                                    Capsule()
+                                        .fill(Color.white.opacity(0.95))
+                                        .frame(width: max(geometry.size.width * training.progress, 3))
+                                } else {
+                                    Capsule()
+                                        .fill(Color.white.opacity(0.95))
+                                        .frame(width: max(geometry.size.width * 0.22, 36))
+                                        .offset(x: progressIsMoving ? geometry.size.width * 0.78 : 0)
+                                }
                             }
                             .clipShape(Capsule())
                         }
                         .frame(height: 3)
                     }
-                    .padding(.horizontal, 46)
-                    .padding(.bottom, 30)
+                    .frame(maxWidth: 260)
+                    .frame(maxWidth: .infinity)
                     .transition(.opacity)
+                } else {
+                    Spacer()
+                        .frame(height: 112)
                 }
+
+                Spacer()
+
+                // Fixed segmented ring. Only the currently-facing direction is lit;
+                // rotating the phone moves the highlight without retaining old sectors.
+                ZStack {
+                    ForEach(0..<24, id: \.self) { tick in
+                        let direct = abs(tick - headingSegment)
+                        let distance = min(direct, 24 - direct)
+                        Capsule()
+                            .fill(Color.white.opacity(
+                                distance == 0 ? 1.0 :
+                                distance == 1 ? 0.72 :
+                                distance == 2 ? 0.38 : 0.16
+                            ))
+                            .frame(width: 3, height: distance == 0 ? 11 : 8)
+                            .shadow(color: distance == 0 ? .white.opacity(0.75) : .clear,
+                                    radius: distance == 0 ? 5 : 0)
+                            .offset(y: -43)
+                            .rotationEffect(.degrees(Double(tick) * 15))
+                    }
+                    Circle()
+                        .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                        .frame(width: 78, height: 78)
+                }
+                .frame(width: 104, height: 104)
+                .padding(.bottom, 28)
+                .accessibilityLabel("Current phone orientation")
             }
             .padding(.horizontal, 18)
             .padding(.top, 8)
@@ -1574,7 +1588,6 @@ struct SpatialLiveCaptureView: View {
             }
         }
         .onAppear {
-            levelIsRotating = true
             progressIsMoving = true
             camera.setLocalCameraCaptureSuspended(true) {
                 capture.startSession()
@@ -1614,282 +1627,6 @@ struct SpatialLiveCaptureView: View {
                 }
             }
         }
-    }
-
-    private var header: some View {
-        HStack(spacing: 10) {
-            Button { onClose() } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
-                    .background(.ultraThinMaterial, in: Circle())
-                    .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 1))
-            }
-            .accessibilityLabel("返回相机")
-            .disabled(training.isWorking)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text("空间扫描")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-                Text(scanQuality == .quick ? "快速模式" : "高精度模式")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.58))
-            }
-            Spacer()
-            HStack(spacing: 6) {
-                Circle().fill(readinessColor).frame(width: 6, height: 6)
-                Text(capture.isSessionReady ? "LiDAR 就绪" : "定位中")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.9))
-            }
-            .padding(.horizontal, 10).padding(.vertical, 8)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 1))
-        }
-    }
-
-    private var focusReticle: some View {
-        GeometryReader { proxy in
-            let side = min(proxy.size.width * 0.66, proxy.size.height * 0.38)
-            ZStack {
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .stroke(Color.white.opacity(0.10), style: StrokeStyle(lineWidth: 1, dash: [5, 7]))
-                    .frame(width: side, height: side * 1.12)
-                // Four open corner brackets make the target area clear without obscuring the object.
-                ForEach(0..<4, id: \.self) { index in
-                    focusCorner
-                        .rotationEffect(.degrees(Double(index) * 90))
-                        .frame(width: 30, height: 30)
-                        .offset(
-                            x: CGFloat(index == 0 || index == 3 ? -1 : 1) * side / 2,
-                            y: CGFloat(index < 2 ? -1 : 1) * side * 0.56
-                        )
-                }
-                Circle()
-                    .stroke(Color.white.opacity(0.42), lineWidth: 1)
-                    .frame(width: 12, height: 12)
-                Circle().fill(Color.cyan.opacity(0.9)).frame(width: 3, height: 3)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .offset(y: -proxy.size.height * 0.055)
-            .allowsHitTesting(false)
-        }
-        .accessibilityLabel("扫描对象居中取景框")
-    }
-
-    private var focusCorner: some View {
-        Path { path in
-            path.move(to: CGPoint(x: 0, y: 12))
-            path.addLine(to: CGPoint(x: 0, y: 0))
-            path.addLine(to: CGPoint(x: 12, y: 0))
-        }
-        .stroke(capture.isSessionReady ? Color.cyan : Color.white.opacity(0.72),
-                style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
-    }
-
-    private var scannerPanel: some View {
-        VStack(spacing: 11) {
-            Capsule()
-                .fill(Color.white.opacity(0.22))
-                .frame(width: 38, height: 4)
-                .padding(.top, 2)
-                .accessibilityHidden(true)
-
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(capture.isFinalizingDataset ? "正在生成场景" :
-                         capture.isCapturing ? "正在采集空间" : "将对象放入框内")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
-                    Text(capture.isFinalizingDataset ? "正在融合深度与多视角数据" :
-                         capture.isCapturing ? instructionTitle :
-                         (capture.isSessionReady ? "缓慢环绕主体，保持完整入框" : capture.trackingStatus))
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.58))
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 8)
-                if capture.isCapturing || capture.isPreparingCapture ||
-                    capture.isFinalizingDataset || training.isWorking {
-                    ProgressView().controlSize(.small).tint(.cyan)
-                } else {
-                    Text("\\(capture.frameCount)/\\(capture.maximumFrames)")
-                        .font(.system(size: 11, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(.white.opacity(0.86))
-                }
-            }
-
-            HStack(spacing: 8) {
-                if training.isWorking {
-                    ProgressView(value: training.progress).tint(.cyan)
-                    Text("\\(Int(training.progress * 100))%")
-                        .font(.system(size: 10, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(.white.opacity(0.8))
-                } else if capture.isFinalizingDataset {
-                    ProgressView().tint(.cyan)
-                    Text("正在整理扫描数据")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.62))
-                } else {
-                    ProgressView(value: scanProgress)
-                        .tint(capture.isCapturing ? .green : .cyan)
-                    Text("\\(Int(scanProgress * 100))%")
-                        .font(.system(size: 10, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(.white.opacity(0.8))
-                }
-            }
-
-            HStack(spacing: 0) {
-                dockStatusItem(icon: "dot.radiowaves.left.and.right",
-                               title: capture.isSessionReady ? "LiDAR" : "定位",
-                               value: capture.isSessionReady ? "就绪" : "等待",
-                               tint: capture.isSessionReady ? .cyan : .white.opacity(0.65))
-
-                Spacer(minLength: 4)
-
-                Button {
-                    if capture.isCapturing { capture.stopCapture() }
-                    else { capture.startCapture() }
-                } label: {
-                    VStack(spacing: 4) {
-                        ZStack {
-                            Circle()
-                                .stroke(Color.white.opacity(0.25), lineWidth: 1)
-                                .frame(width: 54, height: 54)
-                            Circle()
-                                .fill(capture.isCapturing ? Color.orange : Color.cyan)
-                                .frame(width: 42, height: 42)
-                            Image(systemName: capture.isCapturing ? "stop.fill" : "viewfinder")
-                                .font(.system(size: 18, weight: .bold))
-                                .foregroundStyle(.black)
-                        }
-                        Text(capture.isCapturing ? "停止" : "扫描")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.86))
-                    }
-                    .frame(width: 68)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(training.isWorking || capture.isPreparingCapture || capture.isFinalizingDataset ||
-                          (!capture.isSupported && !capture.isCapturing) ||
-                          (!capture.isCapturing && !capture.isSessionReady))
-                .opacity((capture.isSupported && capture.isSessionReady) || capture.isCapturing ? 1 : 0.42)
-                .accessibilityLabel(capture.isCapturing ? "结束扫描" : "开始扫描")
-
-                Spacer(minLength: 4)
-
-                Button {
-                    guard let url = training.previewPLY ?? capture.plyURL else { return }
-                    selectedViewerURL = url
-                    capture.pauseSpatialSessionForViewer()
-                    showGaussianViewer = true
-                } label: {
-                    dockIconLabel(icon: "cube.transparent", title: "3D预览",
-                                  selected: capture.plyURL != nil || training.previewPLY != nil)
-                }
-                .buttonStyle(.plain)
-                .disabled(capture.plyURL == nil && training.previewPLY == nil)
-                .opacity(capture.plyURL == nil && training.previewPLY == nil ? 0.42 : 1)
-
-                Spacer(minLength: 4)
-
-                if let initialPLY = capture.plyURL {
-                    DisclosureGroup {
-                        trainingPanel(initialPLY: initialPLY)
-                    } label: {
-                        dockIconLabel(icon: "slider.horizontal.3", title: "重建", selected: training.isWorking)
-                    }
-                    .tint(.cyan)
-                    .frame(width: 68)
-                } else {
-                    dockIconLabel(icon: "slider.horizontal.3", title: "重建", selected: false)
-                        .opacity(0.35)
-                        .frame(width: 68)
-                }
-            }
-
-            if let error = capture.errorMessage {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.orange)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 10)
-        .padding(.bottom, 12)
-        .background {
-            RoundedRectangle(cornerRadius: 30, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 30, style: .continuous)
-                        .fill(Color(white: 0.10).opacity(0.55))
-                }
-        }
-        .overlay(RoundedRectangle(cornerRadius: 30, style: .continuous)
-            .stroke(Color.white.opacity(0.13), lineWidth: 1))
-        .shadow(color: .black.opacity(0.30), radius: 22, y: 8)
-    }
-
-    private func dockIconLabel(icon: String, title: String, selected: Bool) -> some View {
-        VStack(spacing: 7) {
-            Image(systemName: icon)
-                .font(.system(size: 19, weight: .medium))
-                .foregroundStyle(selected ? Color.cyan : Color.white.opacity(0.88))
-                .frame(width: 42, height: 42)
-                .background(Color.white.opacity(selected ? 0.13 : 0.045), in: Circle())
-                .overlay(Circle().stroke(selected ? Color.cyan.opacity(0.5) : Color.white.opacity(0.08), lineWidth: 1))
-            Text(title)
-                .font(.system(size: 9, weight: .medium))
-                .foregroundStyle(.white.opacity(0.68))
-                .lineLimit(1)
-        }
-        .frame(width: 68)
-        .contentShape(Rectangle())
-    }
-
-    private func dockStatusItem(icon: String, title: String, value: String, tint: Color) -> some View {
-        VStack(spacing: 5) {
-            Image(systemName: icon)
-                .font(.system(size: 19, weight: .medium))
-                .foregroundStyle(tint)
-                .frame(width: 42, height: 42)
-            Text(title)
-                .font(.system(size: 9, weight: .medium))
-                .foregroundStyle(.white.opacity(0.66))
-            Text(value)
-                .font(.system(size: 8, weight: .medium))
-                .foregroundStyle(tint.opacity(0.9))
-        }
-        .frame(width: 68)
-        .accessibilityElement(children: .combine)
-    }
-
-        private func metricCard(value: String, title: String, icon: String) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Image(systemName: icon)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.cyan)
-            Text(value)
-                .font(.system(size: 15, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-            Text(title)
-                .font(.system(size: 9, weight: .medium))
-                .foregroundStyle(.white.opacity(0.58))
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(Color.white.opacity(0.075), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private func trainingPanel(initialPLY: URL) -> some View {
