@@ -1483,6 +1483,14 @@ struct SpatialLiveCaptureView: View {
         capture.isFinalizingDataset || training.isWorking
     }
 
+    private var bottomProgress: Double {
+        if training.isWorking { return min(max(training.progress, 0), 1) }
+        return min(max(scanProgress, 0), 1)
+    }
+
+    private var showsDeterminateProgress: Bool {
+        training.isWorking || capture.isCapturing || capture.plyURL != nil
+    }
     var body: some View {
         ZStack {
             SpatialARPreview(manager: capture)
@@ -1508,33 +1516,11 @@ struct SpatialLiveCaptureView: View {
                 Spacer()
 
                 if isGenerating {
-                    VStack(spacing: 18) {
-                        ProgressView()
-                            .controlSize(.large)
-                            .tint(.white)
-
-                        GeometryReader { geometry in
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(Color.white.opacity(0.20))
-                                if training.isWorking {
-                                    Capsule()
-                                        .fill(Color.white.opacity(0.95))
-                                        .frame(width: max(geometry.size.width * training.progress, 3))
-                                } else {
-                                    Capsule()
-                                        .fill(Color.white.opacity(0.95))
-                                        .frame(width: max(geometry.size.width * 0.22, 36))
-                                        .offset(x: progressIsMoving ? geometry.size.width * 0.78 : 0)
-                                        .animation(.linear(duration: 1.2).repeatForever(autoreverses: false), value: progressIsMoving)
-                                }
-                            }
-                            .clipShape(Capsule())
-                        }
-                        .frame(height: 3)
-                    }
-                    .frame(maxWidth: 260)
-                    .frame(maxWidth: .infinity)
-                    .transition(.opacity)
+                    ProgressView()
+                        .controlSize(.large)
+                        .tint(.white)
+                        .frame(maxWidth: .infinity)
+                        .transition(.opacity)
                 } else {
                     Spacer()
                         .frame(height: 112)
@@ -1542,30 +1528,29 @@ struct SpatialLiveCaptureView: View {
 
                 Spacer()
 
-                // Fixed segmented ring. Only the currently-facing direction is lit;
-                // rotating the phone moves the highlight without retaining old sectors.
+                // Elliptical segmented guide follows current heading, not scan coverage.
                 ZStack {
                     ForEach(0..<24, id: \.self) { tick in
                         let direct = abs(tick - headingSegment)
                         let distance = min(direct, 24 - direct)
+                        let angle = Double(tick) * 2 * .pi / 24
+                        let x = cos(angle) * 49
+                        let y = sin(angle) * 24
                         Capsule()
                             .fill(Color.white.opacity(
                                 distance == 0 ? 1.0 :
                                 distance == 1 ? 0.72 :
                                 distance == 2 ? 0.38 : 0.16
                             ))
-                            .frame(width: 3, height: distance == 0 ? 11 : 8)
+                            .frame(width: 3, height: distance == 0 ? 10 : 7)
                             .shadow(color: distance == 0 ? .white.opacity(0.75) : .clear,
                                     radius: distance == 0 ? 5 : 0)
-                            .offset(y: -43)
-                            .rotationEffect(.degrees(Double(tick) * 15))
+                            .rotationEffect(.radians(angle + .pi / 2))
+                            .offset(x: x, y: y)
                     }
-                    Circle()
-                        .stroke(Color.white.opacity(0.10), lineWidth: 1)
-                        .frame(width: 78, height: 78)
                 }
-                .frame(width: 104, height: 104)
-                .padding(.bottom, 28)
+                .frame(width: 112, height: 58)
+                .padding(.bottom, 22)
                 .accessibilityLabel("Current phone orientation")
             }
             .padding(.horizontal, 18)
@@ -1573,6 +1558,30 @@ struct SpatialLiveCaptureView: View {
             .padding(.bottom, 8)
         }
         .background(Color.black)
+.overlay(alignment: .bottom) {
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.18))
+                    if showsDeterminateProgress {
+                        Capsule()
+                            .fill(Color.white.opacity(0.95))
+                            .frame(width: max(geometry.size.width * bottomProgress, 2))
+                            .animation(.linear(duration: 0.18), value: bottomProgress)
+                    } else if isGenerating {
+                        Capsule()
+                            .fill(Color.white.opacity(0.95))
+                            .frame(width: max(geometry.size.width * 0.20, 28))
+                            .offset(x: progressIsMoving ? geometry.size.width * 0.80 : 0)
+                            .animation(.linear(duration: 1.2).repeatForever(autoreverses: false), value: progressIsMoving)
+                    }
+                }
+                .clipShape(Capsule())
+            }
+            .frame(height: 2)
+            .padding(.horizontal, 18)
+            .padding(.bottom, 8)
+            .allowsHitTesting(false)
+        }
         .statusBarHidden(true)
         .sheet(
             isPresented: $showGaussianViewer,
