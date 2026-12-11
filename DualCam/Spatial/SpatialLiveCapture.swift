@@ -1385,8 +1385,8 @@ struct SpatialScanOptionsSheet: View {
 }
 struct SpatialLiveCaptureView: View {
     @EnvironmentObject private var camera: CameraManager
-    @Environment(\.dismiss) private var dismiss
     let scanQuality: SpatialScanQuality
+    let onClose: () -> Void
     @StateObject private var capture: SpatialLiveCaptureManager
     @StateObject private var training = GaussianTrainingManager()
     @State private var showGaussianViewer = false
@@ -1396,8 +1396,9 @@ struct SpatialLiveCaptureView: View {
     @State private var showCaptureResult = false
     @State private var captureResultURL: URL?
 
-    init(scanQuality: SpatialScanQuality = .highDetail) {
+    init(scanQuality: SpatialScanQuality = .highDetail, onClose: @escaping () -> Void) {
         self.scanQuality = scanQuality
+        self.onClose = onClose
         _capture = StateObject(wrappedValue: SpatialLiveCaptureManager(maximumFrames: scanQuality.maximumFrames))
     }
 
@@ -1524,7 +1525,7 @@ struct SpatialLiveCaptureView: View {
             }
         }
         .fullScreenCover(isPresented: $showCaptureResult, onDismiss: {
-            dismiss()
+            onClose()
         }) {
             if let captureResultURL {
                 SpatialCaptureResultView(previewURL: captureResultURL)
@@ -1549,7 +1550,7 @@ struct SpatialLiveCaptureView: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            Button { dismiss() } label: {
+            Button { onClose() } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.white)
