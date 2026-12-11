@@ -71,6 +71,14 @@ struct GaussianSplatViewerScreen: View {
             .gesture(dragGesture)
             .simultaneousGesture(magnificationGesture)
 
+            if splatCount == 0 && loadStatus.contains("正在载入") {
+                ProgressView()
+                    .controlSize(.large)
+                    .tint(.white)
+                    .scaleEffect(1.15)
+                    .transition(.opacity)
+            }
+
             LinearGradient(
                 colors: [.black.opacity(0.65), .clear, .black.opacity(0.68)],
                 startPoint: .top,
