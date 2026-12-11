@@ -47,9 +47,11 @@ struct CameraScreen: View {
             if showSpatialCaptureFlow {
                 // The scanner is a separate root screen: CameraScreen's camera canvas
                 // is removed from the view tree while ARKit owns the device camera.
-                SpatialLiveCaptureView(scanQuality: selectedSpatialQuality)
-                    .environmentObject(cam)
-                    .transition(.identity)
+                SpatialLiveCaptureView(scanQuality: selectedSpatialQuality) {
+                    showSpatialCaptureFlow = false
+                }
+                .environmentObject(cam)
+                .transition(.identity)
             } else {
                 cameraInterface
             }
