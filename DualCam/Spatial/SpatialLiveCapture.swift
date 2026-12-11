@@ -1397,43 +1397,40 @@ enum SpatialScanQuality: String, CaseIterable, Identifiable {
 }
 
 struct SpatialScanOptionsSheet: View {
-    let onSelect: (SpatialScanQuality) -> Void
+    let onScan: () -> Void
+    let onLibrary: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(spacing: 12) {
             HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("3D 实况").font(.system(size: 21, weight: .bold)).foregroundStyle(.primary)
-                    Text("选择扫描方式，进入独立扫描界面").font(.system(size: 12)).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Image(systemName: "cube.transparent").font(.system(size: 25, weight: .medium)).foregroundStyle(.cyan)
-            }
-            ForEach(SpatialScanQuality.allCases) { quality in
                 Button {
                     HapticFeedback.play(.selection)
-                    onSelect(quality)
+                    onScan()
                 } label: {
-                    HStack(spacing: 13) {
-                        Image(systemName: quality.icon).font(.system(size: 19, weight: .semibold)).foregroundStyle(.cyan)
-                            .frame(width: 42, height: 42).background(Color.cyan.opacity(0.12), in: RoundedRectangle(cornerRadius: 13))
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(quality.title).font(.system(size: 15, weight: .semibold)).foregroundStyle(.primary)
-                            Text(quality.subtitle).font(.system(size: 11)).foregroundStyle(.secondary).multilineTextAlignment(.leading)
-                            Text(quality.duration).font(.system(size: 10, weight: .medium)).foregroundStyle(.tertiary)
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(.tertiary)
+                    VStack(spacing: 12) {
+                        Image(systemName: "viewfinder").font(.system(size: 29, weight: .medium))
+                        Text("物体扫描").font(.system(size: 15, weight: .semibold))
                     }
-                    .padding(13).background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 17))
-                    .contentShape(RoundedRectangle(cornerRadius: 17))
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity).frame(height: 132)
+                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
+                }.buttonStyle(.plain)
+                Button {
+                    HapticFeedback.play(.selection)
+                    onLibrary()
+                } label: {
+                    VStack(spacing: 12) {
+                        Image(systemName: "cube.transparent").font(.system(size: 29, weight: .medium))
+                        Text("3D 模型库").font(.system(size: 15, weight: .semibold))
+                    }
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity).frame(height: 132)
+                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
                 }.buttonStyle(.plain)
             }
-            Text("选择后此面板会自动关闭，并启动独立的 LiDAR 扫描。双摄参数和界面布局保持原样。")
-                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
-        .padding(20).padding(.top, 8)
-        .presentationDetents([.height(310)])
+        .padding(18).padding(.top, 8)
+        .presentationDetents([.height(190)])
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(26)
     }
