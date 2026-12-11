@@ -53,6 +53,9 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
     private var rawGaussianObservations = 0
     private var lastReadinessPublishTimestamp: TimeInterval = 0
     private var lastPublishedReadiness: Bool?
+    // A center-depth anchor keeps reconstruction focused on the object initially framed by the user.
+    private var focusTargetWorldPosition: SIMD3<Float>?
+    private let focusRadiusMeters: Float = 0.95
 
     private let minimumFrameInterval: TimeInterval = 0.22
     let maximumFrames: Int
@@ -262,6 +265,7 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
                 self.lastSampleTimestamp = 0
                 self.lastSurfaceUpdateTimestamp = 0
                 self.lastKeyframeTransform = nil
+                self.focusTargetWorldPosition = nil
                 self.nextFrameIndex = 0
                 self.rawGaussianObservations = 0
                 self.isCapturingOnQueue = true
@@ -552,6 +556,8 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
                 let green = Float(colorBase[colorOffset + 1]) / 255
                 let red = Float(colorBase[colorOffset + 2]) / 255
                 let position = SIMD3<Float>(worldPoint.x, worldPoint.y, worldPoint.z)
+                if let focusTargetWorldPosition,
+                   simd_distance(position, focusTargetWorldPosition) > focusRadiusMeters { continue }
                 let key = voxelKey(for: position)
 
                 if let existingIndex = meshVoxelIndices[key] {
@@ -735,6 +741,47 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
         let colorBase = colorBaseAddress.assumingMemoryBound(to: UInt8.self)
 
         let intrinsics = frame.camera.intrinsics
+        let scaleX = Float(depthWidth) / Float(imageWidth)
+        let scaleY = Float(depthHeight) / Float(imageHeight)
+        let fx = max(intrinsics.columns.0.x * scaleX, 1)
+        let fy = max(intrinsics.columns.1.y * scaleY, 1)
+        let cx = intrinsics.columns.2.x * scaleX
+        let cy = intrinsics.columns.2.y * scaleY
+
+        // Lock the first reliable depth sample near the image center as the single-object focus.
+        // The world-space radius follows the object while the camera moves around it.
+        if focusTargetWorldPosition == nil {
+            let centerX = depthWidth / 2
+            let centerY = depthHeight / 2
+            var targetSample: (x: Int, y: Int, depth: Float)?
+            for radius in [0, 4, 8, 12, 18] where targetSample == nil {
+                for dy in stride(from: -radius, through: radius, by: max(1, radius == 0 ? 1 : radius / 2)) {
+                    for dx in stride(from: -radius, through: radius, by: max(1, radius == 0 ? 1 : radius / 2)) {
+                        guard let sample = filteredDepthSample(
+                            depthBase: depthBase, depthRows: depthRows,
+                            depthWidth: depthWidth, depthHeight: depthHeight,
+                            x: centerX + dx, y: centerY + dy,
+                            confidenceBase: confidencePointer,
+                            confidenceBytesPerRow: confidenceBytesPerRow
+                        ) else { continue }
+                        targetSample = (centerX + dx, centerY + dy, sample)
+                        break
+                    }
+                    if targetSample != nil { break }
+                }
+            }
+            if let targetSample {
+                let localTarget = SIMD4<Float>(
+                    (Float(targetSample.x) + 0.5 - cx) / fx * targetSample.depth,
+                    -(Float(targetSample.y) + 0.5 - cy) / fy * targetSample.depth,
+                    -targetSample.depth,
+                    1
+                )
+                let worldTarget = frame.camera.transform * localTarget
+                focusTargetWorldPosition = SIMD3<Float>(worldTarget.x, worldTarget.y, worldTarget.z)
+            }
+        }
+
         // Fuse temporally accumulated ARKit scene-mesh vertices only after they project
         // into this RGB frame and agree with the current LiDAR depth observation.
         fuseVisibleARMeshPoints(
@@ -752,12 +799,6 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
             imageHeight: imageHeight
         )
 
-        let scaleX = Float(depthWidth) / Float(imageWidth)
-        let scaleY = Float(depthHeight) / Float(imageHeight)
-        let fx = max(intrinsics.columns.0.x * scaleX, 1)
-        let fy = max(intrinsics.columns.1.y * scaleY, 1)
-        let cx = intrinsics.columns.2.x * scaleX
-        let cy = intrinsics.columns.2.y * scaleY
         let cameraTransform = frame.camera.transform
         let cameraRotationMatrix = simd_float3x3(
             SIMD3<Float>(cameraTransform.columns.0.x, cameraTransform.columns.0.y, cameraTransform.columns.0.z),
@@ -825,6 +866,8 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
                 )
                 let worldPoint = cameraTransform * localPoint
                 let center = SIMD3<Float>(worldPoint.x, worldPoint.y, worldPoint.z)
+                if let focusTargetWorldPosition,
+                   simd_distance(center, focusTargetWorldPosition) > focusRadiusMeters { continue }
 
                 let localRight = SIMD4<Float>(
                     (Float(rightX) + 0.5 - cx) / fx * rightDepth,
@@ -974,6 +1017,7 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
                 "voxelSizeMeters": voxelSize,
                 "keyframePolicy": "retain frame after 0.025m translation or 0.061rad view rotation; minimum interval 0.22s",
                 "depthSource": "ARKit sceneDepth / smoothedSceneDepth",
+                "objectFocus": "first reliable center-frame LiDAR depth anchor; world-space spherical crop radius \(focusRadiusMeters) meters",
                 "rgbEncoding": "JPEG quality 0.92 for multi-view photometric training",
                 "coordinateSystem": "ARKit world coordinates, meters",
                 "sceneBounds": [
@@ -1534,8 +1578,8 @@ struct SpatialLiveCaptureView: View {
                         let direct = abs(tick - headingSegment)
                         let distance = min(direct, 24 - direct)
                         let angle = Double(tick) * 2 * .pi / 24
-                        let x = cos(angle) * 49
-                        let y = sin(angle) * 24
+                        let x = cos(angle) * 72
+                        let y = sin(angle) * 36
                         Capsule()
                             .fill(Color.white.opacity(
                                 distance == 0 ? 1.0 :
@@ -1549,7 +1593,7 @@ struct SpatialLiveCaptureView: View {
                             .offset(x: x, y: y)
                     }
                 }
-                .frame(width: 112, height: 58)
+                .frame(width: 164, height: 88)
                 .padding(.bottom, 22)
                 .accessibilityLabel("Current phone orientation")
             }
