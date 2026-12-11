@@ -336,3 +336,74 @@ struct SpatialCaptureResultView: View {
         }
     }
 }
+
+
+struct SpatialSceneLibraryView: View {
+    let onClose: () -> Void
+
+    @StateObject private var library = SpatialSceneLibrary.shared
+    @State private var selectedScene: SpatialSceneRecord?
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if library.scenes.isEmpty {
+                    ContentUnavailableView("暂无 3D 模型", systemImage: "cube.transparent")
+                } else {
+                    List {
+                        ForEach(library.scenes) { scene in
+                            Button {
+                                selectedScene = scene
+                            } label: {
+                                HStack(spacing: 13) {
+                                    Image(systemName: "cube.transparent")
+                                        .font(.system(size: 25, weight: .medium))
+                                        .foregroundStyle(.cyan)
+                                        .frame(width: 54, height: 54)
+                                        .background(Color.cyan.opacity(0.10), in: RoundedRectangle(cornerRadius: 13))
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        Text(scene.title)
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundStyle(.primary)
+                                        Text(scene.formattedDate)
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(.secondary)
+                                        Text("\(scene.frameCount) 帧 · \(scene.gaussianCount) 个点")
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .listRowSeparator(.visible)
+                            .swipeActions {
+                                Button(role: .destructive) {
+                                    library.delete(scene)
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                    .listStyle(.plain)
+                }
+            }
+            .navigationTitle("3D 模型库")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("关闭", action: onClose)
+                }
+            }
+        }
+        .onAppear { library.reload() }
+        .fullScreenCover(item: $selectedScene) { scene in
+            GaussianSplatViewerScreen(url: library.previewURL(for: scene))
+        }
+    }
+}
