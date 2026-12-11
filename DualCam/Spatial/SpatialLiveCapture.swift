@@ -1406,6 +1406,7 @@ struct SpatialLiveCaptureView: View {
     @State private var didAutoStartCapture = false
     @State private var showCaptureResult = false
     @State private var captureResultURL: URL?
+    @State private var progressIsMoving = false
 
     init(scanQuality: SpatialScanQuality = .highDetail, onClose: @escaping () -> Void) {
         self.scanQuality = scanQuality
@@ -1524,6 +1525,7 @@ struct SpatialLiveCaptureView: View {
                                         .fill(Color.white.opacity(0.95))
                                         .frame(width: max(geometry.size.width * 0.22, 36))
                                         .offset(x: progressIsMoving ? geometry.size.width * 0.78 : 0)
+                                        .animation(.linear(duration: 1.2).repeatForever(autoreverses: false), value: progressIsMoving)
                                 }
                             }
                             .clipShape(Capsule())
