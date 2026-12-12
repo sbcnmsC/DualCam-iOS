@@ -1575,22 +1575,22 @@ struct SpatialLiveCaptureView: View {
                         let direct = abs(tick - headingSegment)
                         let distance = min(direct, 24 - direct)
                         let angle = Double(tick) * 2 * .pi / 24
-                        let x = cos(angle) * 72
-                        let y = sin(angle) * 36
+                        let x = cos(angle) * 88
+                        let y = sin(angle) * 48
                         Capsule()
                             .fill(Color.white.opacity(
                                 distance == 0 ? 1.0 :
                                 distance == 1 ? 0.72 :
                                 distance == 2 ? 0.38 : 0.16
                             ))
-                            .frame(width: 3, height: distance == 0 ? 10 : 7)
+                            .frame(width: distance == 0 ? 5 : 4, height: distance == 0 ? 14 : 10)
                             .shadow(color: distance == 0 ? .white.opacity(0.75) : .clear,
-                                    radius: distance == 0 ? 5 : 0)
+                                    radius: distance == 0 ? 7 : 0)
                             // Keep every tick upright; only its position follows the ellipse.
                             .offset(x: x, y: y)
                     }
                 }
-                .frame(width: 164, height: 88)
+                .frame(width: 204, height: 116)
                 .padding(.bottom, 22)
                 .accessibilityLabel("Current phone orientation")
             }
