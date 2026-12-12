@@ -65,6 +65,19 @@ struct GaussianSplatViewerScreen: View {
                 }
             )
             .ignoresSafeArea()
+            // Keep scene gestures on the render surface only. The top-bar and bottom
+            // controls remain independent hit targets instead of competing with a
+            // full-screen DragGesture.
+            .gesture(dragGesture)
+            .simultaneousGesture(magnificationGesture)
+
+            if splatCount == 0 && loadStatus.contains("正在载入") {
+                ProgressView()
+                    .controlSize(.large)
+                    .tint(.white)
+                    .scaleEffect(1.15)
+                    .transition(.opacity)
+            }
 
             LinearGradient(
                 colors: [.black.opacity(0.65), .clear, .black.opacity(0.68)],
@@ -199,8 +212,6 @@ struct GaussianSplatViewerScreen: View {
             }
         }
         .statusBarHidden(true)
-        .gesture(dragGesture)
-        .simultaneousGesture(magnificationGesture)
         .onAppear(perform: setInitialCamera)
     }
 

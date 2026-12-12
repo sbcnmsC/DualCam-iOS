@@ -12,12 +12,13 @@ private enum WirelessSetupSheetRoute: String, Identifiable {
 struct CameraScreen: View {
     @EnvironmentObject private var cam: CameraManager
     @State private var showPanel = false
-    @StateObject private var spatialCapture = SpatialLiveCaptureManager()
-    @State private var isSpatialCapturePresented = false
-    @State private var shouldAutoStartSpatialCapture = false
-    @State private var didPresentSpatialResult = false
-    @State private var selectedSpatialResultURL: URL?
-    @State private var showSpatialResult = false
+    @State private var showSpatialOptions = false
+    @State private var shouldLaunchSpatialCapture = false
+    @State private var shouldShowSpatialLibrary = false
+    @State private var showSpatialLibrary = false
+    @State private var showSpatialCaptureFlow = false
+    @State private var selectedSpatialQuality: SpatialScanQuality = .highDetail
+    @State private var selectedSpatialMode: SpatialScanMode = .object
     @State private var panelTab: PanelTab = .pip
     @AppStorage("dualcam.quickParameterSelected") private var selectedQuickParameterName = "曝光补偿"
     @State private var showTimerSettings = false
@@ -45,6 +46,53 @@ struct CameraScreen: View {
     private let topBarHeight: CGFloat = 56
 
     var body: some View {
+        Group {
+            if showSpatialCaptureFlow {
+                // The scanner is a separate root screen: CameraScreen's camera canvas
+                // is removed from the view tree while ARKit owns the device camera.
+                SpatialLiveCaptureView(scanQuality: selectedSpatialQuality, scanMode: selectedSpatialMode) {
+                    showSpatialCaptureFlow = false
+                }
+                .environmentObject(cam)
+                .transition(.identity)
+            } else {
+                cameraInterface
+            }
+        }
+        .sheet(isPresented: $showSpatialOptions, onDismiss: {
+            if shouldLaunchSpatialCapture {
+                shouldLaunchSpatialCapture = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { showSpatialCaptureFlow = true }
+            } else if shouldShowSpatialLibrary {
+                shouldShowSpatialLibrary = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { showSpatialLibrary = true }
+            }
+        }) {
+            SpatialScanOptionsSheet(
+                onScene: {
+                    selectedSpatialMode = .scene
+                    selectedSpatialQuality = .highDetail
+                    shouldLaunchSpatialCapture = true
+                    showSpatialOptions = false
+                },
+                onObject: {
+                    selectedSpatialMode = .object
+                    selectedSpatialQuality = .highDetail
+                    shouldLaunchSpatialCapture = true
+                    showSpatialOptions = false
+                },
+                onLibrary: {
+                    shouldShowSpatialLibrary = true
+                    showSpatialOptions = false
+                }
+            )
+        }
+        .fullScreenCover(isPresented: $showSpatialLibrary) {
+            SpatialSceneLibraryView { showSpatialLibrary = false }
+        }
+    }
+
+    private var cameraInterface: some View {
         GeometryReader { geo in
             // Preserve the original safe-area camera layout; the sender's stop button is
             // installed at window level (see StopShareWindowOverlayAnchor) and does not affect it.
@@ -132,37 +180,20 @@ struct CameraScreen: View {
 
                     }
 
-                    // During LiDAR capture, use the ARKit camera only inside the original
-                    // preview rectangle. The real camera chrome, shutter and bottom controls stay
-                    // mounted and in their original positions.
-                    if isSpatialCapturePresented {
-                        SpatialARPreview(manager: spatialCapture)
-                            .frame(width: activePreviewSize.width, height: activePreviewSize.height)
-                            .overlay {
-                                SpatialScanHUD(capture: spatialCapture)
-                            }
-                            .clipShape(RoundedRectangle(cornerRadius: fillCornerRadius, style: .continuous))
-                            .frame(width: canvasSize.width, height: canvasSize.height, alignment: .top)
-                            .offset(
-                                x: canvasOffset.width,
-                                y: canvasOffset.height + activePreviewTop
-                            )
-                            .allowsHitTesting(false)
-                    } else {
-                        // PiP and split composition live inside the uniformly scaled preview.
-                        PreviewStage(size: activePreviewSize, iconRotationDegrees: iconRotationDegrees)
-                            .frame(width: activePreviewSize.width, height: activePreviewSize.height)
-                            .frame(width: canvasSize.width, height: canvasSize.height, alignment: .top)
-                            .offset(
-                                x: canvasOffset.width,
-                                y: canvasOffset.height + activePreviewTop
-                            )
-                            .geometryGroup()
-                            .animation(.smooth(duration: 0.38), value: activePreviewSize)
-                            .animation(.smooth(duration: 0.38), value: activePreviewTop)
-                            .animation(.smooth(duration: 0.22), value: screenFillEnabled)
-                            .animation(.easeInOut(duration: 0.18), value: screenFillRingWidth)
-                    }
+                    // The 3D scanner is presented as a separate full-screen feature.
+                    // Keep the dual-camera preview mounted and untouched underneath.
+                    PreviewStage(size: activePreviewSize, iconRotationDegrees: iconRotationDegrees)
+                        .frame(width: activePreviewSize.width, height: activePreviewSize.height)
+                        .frame(width: canvasSize.width, height: canvasSize.height, alignment: .top)
+                        .offset(
+                            x: canvasOffset.width,
+                            y: canvasOffset.height + activePreviewTop
+                        )
+                        .geometryGroup()
+                        .animation(.smooth(duration: 0.38), value: activePreviewSize)
+                        .animation(.smooth(duration: 0.38), value: activePreviewTop)
+                        .animation(.smooth(duration: 0.22), value: screenFillEnabled)
+                        .animation(.easeInOut(duration: 0.18), value: screenFillRingWidth)
                 }
 
                 // Close the illumination panel from the unused preview area. Keep this
@@ -241,7 +272,7 @@ struct CameraScreen: View {
                                 HapticFeedback.play(.selection)
                             },
                             onSpatialLiveTap: toggleSpatialCapture,
-                            isSpatialCaptureActive: isSpatialCapturePresented,
+                            isSpatialCaptureActive: false,
                             onWirelessMonitorTap: {
                                 // A single tap opens the wireless feature's own mode screen.
                                 if wirelessSession.isSecurelyPaired {
@@ -460,13 +491,6 @@ struct CameraScreen: View {
             }
         }
         .background(Color.black.ignoresSafeArea())
-        .fullScreenCover(isPresented: $showSpatialResult, onDismiss: {
-            cam.setLocalCameraCaptureSuspended(false)
-        }) {
-            if let url = selectedSpatialResultURL {
-                SpatialCaptureResultView(previewURL: url)
-            }
-        }
         // The stop button lives in the UIWindow, outside the camera canvas layout, so it never
         // changes preview size, previewTop or safe-area calculations.
         .background {
@@ -588,13 +612,6 @@ struct CameraScreen: View {
             }
         }
         .onDisappear {
-            if isSpatialCapturePresented {
-                isSpatialCapturePresented = false
-                shouldAutoStartSpatialCapture = false
-                spatialCapture.stopSession {
-                    self.cam.setLocalCameraCaptureSuspended(false)
-                }
-            }
             if let original = originalScreenBrightness {
                 UIScreen.main.brightness = original
                 originalScreenBrightness = nil
@@ -605,32 +622,10 @@ struct CameraScreen: View {
             }
         }
         .modifier(HardwareCameraCaptureModifier())
-        .onChange(of: spatialCapture.isSessionReady) { _, ready in
-            guard ready,
-                  isSpatialCapturePresented,
-                  shouldAutoStartSpatialCapture,
-                  spatialCapture.plyURL == nil else { return }
-            shouldAutoStartSpatialCapture = false
-            spatialCapture.startCapture()
-        }
-        .onChange(of: spatialCapture.plyURL) { _, newURL in
-            guard let newURL, isSpatialCapturePresented, !didPresentSpatialResult else { return }
-            presentSpatialResult(newURL)
-        }
     }
 
     private func toggleSpatialCapture() {
         HapticFeedback.play(.selection)
-        if isSpatialCapturePresented {
-            shouldAutoStartSpatialCapture = false
-            if spatialCapture.isCapturing {
-                spatialCapture.stopCapture()
-            } else if spatialCapture.plyURL == nil {
-                closeSpatialCaptureWithoutResult()
-            }
-            return
-        }
-
         guard !cam.isRecording, !cam.isCapturingPhoto else {
             cam.showToast("请先结束当前拍摄")
             return
@@ -639,32 +634,7 @@ struct CameraScreen: View {
             cam.showToast("请先结束无线监看")
             return
         }
-
-        didPresentSpatialResult = false
-        shouldAutoStartSpatialCapture = true
-        isSpatialCapturePresented = true
-        cam.setLocalCameraCaptureSuspended(true) {
-            self.spatialCapture.startSession()
-        }
-    }
-
-    private func closeSpatialCaptureWithoutResult() {
-        shouldAutoStartSpatialCapture = false
-        isSpatialCapturePresented = false
-        spatialCapture.stopSession {
-            self.cam.setLocalCameraCaptureSuspended(false)
-        }
-    }
-
-    private func presentSpatialResult(_ url: URL) {
-        guard !didPresentSpatialResult else { return }
-        didPresentSpatialResult = true
-        shouldAutoStartSpatialCapture = false
-        isSpatialCapturePresented = false
-        spatialCapture.stopSession {
-            self.selectedSpatialResultURL = url
-            self.showSpatialResult = true
-        }
+        showSpatialOptions = true
     }
 
     /// Close the role picker first; onDismiss then resumes this pending role after the sheet
@@ -1948,7 +1918,7 @@ struct TopBar: View {
                 icon: isSpatialCaptureActive ? "stop.circle.fill" : "cube.transparent",
                 active: isSpatialCaptureActive,
                 disabled: cam.isRecording || cam.isCapturingPhoto,
-                label: isSpatialCaptureActive ? "结束 3D 扫描并生成场景" : "开始 3D 实况采集（LiDAR + Gaussian）"
+                label: "打开 3D 扫描选项（LiDAR + Gaussian）"
             ) {
                 HapticFeedback.play(.selection)
                 onSpatialLiveTap()

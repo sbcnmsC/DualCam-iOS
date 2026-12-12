@@ -199,6 +199,50 @@ final class SpatialSceneLibrary: ObservableObject {
     }
 }
 
+private struct SpatialModelBuildTransition: View {
+    @State private var isOrbiting = false
+    @State private var isBreathing = false
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            RadialGradient(colors: [Color.white.opacity(0.10), .clear], center: .center, startRadius: 12, endRadius: 260)
+                .ignoresSafeArea()
+            VStack(spacing: 22) {
+                ZStack {
+                    Circle().stroke(Color.white.opacity(0.12), lineWidth: 1).frame(width: 116, height: 116)
+                    Circle()
+                        .trim(from: 0.08, to: 0.72)
+                        .stroke(AngularGradient(colors: [.white.opacity(0.04), .white.opacity(0.9), .white.opacity(0.12)], center: .center),
+                                style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                        .frame(width: 116, height: 116)
+                        .rotationEffect(.degrees(isOrbiting ? 360 : 0))
+                    Circle().trim(from: 0.18, to: 0.62)
+                        .stroke(Color.white.opacity(0.34), style: StrokeStyle(lineWidth: 1, lineCap: .round))
+                        .frame(width: 88, height: 88)
+                        .rotationEffect(.degrees(isOrbiting ? -360 : 0))
+                    Image(systemName: "cube.transparent")
+                        .font(.system(size: 38, weight: .ultraLight))
+                        .foregroundStyle(.white.opacity(0.94))
+                        .scaleEffect(isBreathing ? 1.08 : 0.92)
+                        .rotation3DEffect(.degrees(isBreathing ? 10 : -10), axis: (x: 0.5, y: 1, z: 0))
+                }
+                .shadow(color: .white.opacity(0.12), radius: 24)
+                VStack(spacing: 8) {
+                    Text("正在生成 3D 模型")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.white)
+                    ProgressView().controlSize(.small).tint(.white.opacity(0.82))
+                }
+            }
+        }
+        .onAppear {
+            withAnimation(.linear(duration: 3.4).repeatForever(autoreverses: false)) { isOrbiting = true }
+            withAnimation(.easeInOut(duration: 1.8).repeatForever(autoreverses: true)) { isBreathing = true }
+        }
+    }
+}
+
 struct SpatialCaptureResultView: View {
     let previewURL: URL
 
@@ -207,6 +251,7 @@ struct SpatialCaptureResultView: View {
     @State private var isSaving = false
     @State private var isSaved = false
     @State private var saveError: String?
+    @State private var isShowingBuildTransition = true
 
     init(previewURL: URL) {
         self.previewURL = previewURL
@@ -222,6 +267,10 @@ struct SpatialCaptureResultView: View {
                 isSaving: isSaving
             )
             .id(selectedViewerURL)
+
+            if isShowingBuildTransition {
+                SpatialModelBuildTransition().transition(.opacity).zIndex(5)
+            }
 
             VStack(spacing: 10) {
                 HStack {
@@ -279,6 +328,12 @@ struct SpatialCaptureResultView: View {
             guard let newURL else { return }
             selectedViewerURL = newURL
         }
+        .onAppear {
+            Task {
+                try? await Task.sleep(nanoseconds: 1_250_000_000)
+                withAnimation(.easeOut(duration: 0.42)) { isShowingBuildTransition = false }
+            }
+        }
     }
 
     private var trainingProgressPanel: some View {
@@ -333,6 +388,77 @@ struct SpatialCaptureResultView: View {
             case .failure(let error):
                 saveError = error.localizedDescription
             }
+        }
+    }
+}
+
+
+struct SpatialSceneLibraryView: View {
+    let onClose: () -> Void
+
+    @StateObject private var library = SpatialSceneLibrary.shared
+    @State private var selectedScene: SpatialSceneRecord?
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if library.scenes.isEmpty {
+                    ContentUnavailableView("暂无 3D 模型", systemImage: "cube.transparent")
+                } else {
+                    List {
+                        ForEach(library.scenes) { scene in
+                            Button {
+                                selectedScene = scene
+                            } label: {
+                                HStack(spacing: 13) {
+                                    Image(systemName: "cube.transparent")
+                                        .font(.system(size: 25, weight: .medium))
+                                        .foregroundStyle(.cyan)
+                                        .frame(width: 54, height: 54)
+                                        .background(Color.cyan.opacity(0.10), in: RoundedRectangle(cornerRadius: 13))
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        Text(scene.title)
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundStyle(.primary)
+                                        Text(scene.formattedDate)
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(.secondary)
+                                        Text("\(scene.frameCount) 帧 · \(scene.gaussianCount) 个点")
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .listRowSeparator(.visible)
+                            .swipeActions {
+                                Button(role: .destructive) {
+                                    library.delete(scene)
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                    .listStyle(.plain)
+                }
+            }
+            .navigationTitle("3D 模型库")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("关闭", action: onClose)
+                }
+            }
+        }
+        .onAppear { library.reload() }
+        .fullScreenCover(item: $selectedScene) { scene in
+            GaussianSplatViewerScreen(url: library.previewURL(for: scene))
         }
     }
 }

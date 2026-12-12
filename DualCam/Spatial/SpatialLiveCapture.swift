@@ -9,12 +9,23 @@ import simd
 import SwiftUI
 import UIKit
 
+enum SpatialScanMode: String, Identifiable {
+    case scene
+    case object
+    var id: String { rawValue }
+    var title: String { self == .scene ? "场景扫描" : "物体扫描" }
+    var maximumFrames: Int { self == .scene ? 144 : 96 }
+    var focusesSingleObject: Bool { self == .object }
+}
+
 /// LiDAR-backed spatial capture. The exported PLY contains depth-initialized Gaussian
 /// primitives in ARKit world space; it is deliberately labelled as an initialisation
 /// rather than a trained/optimised 3DGS reconstruction.
 final class SpatialLiveCaptureManager: NSObject, ObservableObject {
     @Published private(set) var isSupported = false
     @Published private(set) var isCapturing = false
+    @Published private(set) var isPreparingCapture = false
+    @Published private(set) var isFinalizingDataset = false
     @Published private(set) var status = "正在准备空间相机…"
     @Published private(set) var frameCount = 0
     @Published private(set) var splatCount = 0
@@ -23,6 +34,7 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
     @Published private(set) var surfaceSummary = "正在识别空间表面…"
     @Published private(set) var sampledMeshFaces = 0
     @Published private(set) var isSessionReady = false
+    @Published private(set) var headingDegrees: Double = 0
     @Published private(set) var trackingStatus = "正在连接 LiDAR 深度…"
     @Published private(set) var errorMessage: String?
 
@@ -50,9 +62,13 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
     private var rawGaussianObservations = 0
     private var lastReadinessPublishTimestamp: TimeInterval = 0
     private var lastPublishedReadiness: Bool?
+    // A center-depth anchor keeps reconstruction focused on the object initially framed by the user.
+    private var focusTargetWorldPosition: SIMD3<Float>?
+    private let focusRadiusMeters: Float = 0.95
+    private let focusesSingleObject: Bool
 
     private let minimumFrameInterval: TimeInterval = 0.22
-    private let maximumFrames = 96
+    let maximumFrames: Int
     private let maximumSplats = 180_000
     private let maximumMeshPoints = 80_000
     private let meshFusionInterval: TimeInterval = 0.75
@@ -60,6 +76,12 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
     private let minimumTranslationForKeyframe: Float = 0.025
     private let minimumRotationForKeyframe: Float = 0.061
     private let sphericalHarmonicDC: Float = 0.28209479177387814
+
+    init(maximumFrames: Int = 96, focusesSingleObject: Bool = true) {
+        self.maximumFrames = max(24, min(maximumFrames, 160))
+        self.focusesSingleObject = focusesSingleObject
+        super.init()
+    }
 
     private struct VoxelKey: Hashable {
         let x: Int32
@@ -222,7 +244,11 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
     }
 
     func startCapture() {
-        guard isSupported, isSessionReady, !isCapturing else { return }
+        // Reserve the start transition synchronously on the main thread. Without this
+        // guard, rapid taps can enqueue multiple folder/session initialisations before
+        // the capture queue publishes isCapturing = true.
+        guard isSupported, isSessionReady, !isCapturing, !isPreparingCapture else { return }
+        isPreparingCapture = true
         errorMessage = nil
         plyURL = nil
         captureQueue.async {
@@ -250,6 +276,7 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
                 self.lastSampleTimestamp = 0
                 self.lastSurfaceUpdateTimestamp = 0
                 self.lastKeyframeTransform = nil
+                self.focusTargetWorldPosition = nil
                 self.nextFrameIndex = 0
                 self.rawGaussianObservations = 0
                 self.isCapturingOnQueue = true
@@ -259,11 +286,13 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
                     self.frameCount = 0
                     self.splatCount = 0
                     self.meshPointCount = 0
+                    self.isPreparingCapture = false
                     self.isCapturing = true
                     self.status = "正在采集彩色帧、深度与相机位姿…"
                 }
             } catch {
                 DispatchQueue.main.async {
+                    self.isPreparingCapture = false
                     self.errorMessage = error.localizedDescription
                     self.status = "无法创建 3D 实况文件夹"
                 }
@@ -299,6 +328,16 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
 
     private func consumeCurrentFrame() {
         guard let frame = arSession?.currentFrame else { return }
+
+        // Orientation feedback is intentionally independent from scan coverage.
+        // The fixed ring follows the current AR camera heading and never accumulates.
+        let forward = frame.camera.transform.columns.2
+        let rawHeading = atan2(Double(-forward.x), Double(-forward.z)) * 180 / .pi
+        let normalizedHeading = (rawHeading.truncatingRemainder(dividingBy: 360) + 360)
+            .truncatingRemainder(dividingBy: 360)
+        DispatchQueue.main.async {
+            self.headingDegrees = normalizedHeading
+        }
 
         let depthData = frame.smoothedSceneDepth ?? frame.sceneDepth
         let readiness: (Bool, String)
@@ -528,6 +567,8 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
                 let green = Float(colorBase[colorOffset + 1]) / 255
                 let red = Float(colorBase[colorOffset + 2]) / 255
                 let position = SIMD3<Float>(worldPoint.x, worldPoint.y, worldPoint.z)
+                if focusesSingleObject, let focusTargetWorldPosition,
+                   simd_distance(position, focusTargetWorldPosition) > focusRadiusMeters { continue }
                 let key = voxelKey(for: position)
 
                 if let existingIndex = meshVoxelIndices[key] {
@@ -711,6 +752,47 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
         let colorBase = colorBaseAddress.assumingMemoryBound(to: UInt8.self)
 
         let intrinsics = frame.camera.intrinsics
+        let scaleX = Float(depthWidth) / Float(imageWidth)
+        let scaleY = Float(depthHeight) / Float(imageHeight)
+        let fx = max(intrinsics.columns.0.x * scaleX, 1)
+        let fy = max(intrinsics.columns.1.y * scaleY, 1)
+        let cx = intrinsics.columns.2.x * scaleX
+        let cy = intrinsics.columns.2.y * scaleY
+
+        // Lock the first reliable depth sample near the image center as the single-object focus.
+        // The world-space radius follows the object while the camera moves around it.
+        if focusesSingleObject && focusTargetWorldPosition == nil {
+            let centerX = depthWidth / 2
+            let centerY = depthHeight / 2
+            var targetSample: (x: Int, y: Int, depth: Float)?
+            for radius in [0, 4, 8, 12, 18] where targetSample == nil {
+                for dy in stride(from: -radius, through: radius, by: max(1, radius == 0 ? 1 : radius / 2)) {
+                    for dx in stride(from: -radius, through: radius, by: max(1, radius == 0 ? 1 : radius / 2)) {
+                        guard let sample = filteredDepthSample(
+                            depthBase: depthBase, depthRows: depthRows,
+                            depthWidth: depthWidth, depthHeight: depthHeight,
+                            x: centerX + dx, y: centerY + dy,
+                            confidenceBase: confidencePointer,
+                            confidenceBytesPerRow: confidenceBytesPerRow
+                        ) else { continue }
+                        targetSample = (centerX + dx, centerY + dy, sample)
+                        break
+                    }
+                    if targetSample != nil { break }
+                }
+            }
+            if let targetSample {
+                let localTarget = SIMD4<Float>(
+                    (Float(targetSample.x) + 0.5 - cx) / fx * targetSample.depth,
+                    -(Float(targetSample.y) + 0.5 - cy) / fy * targetSample.depth,
+                    -targetSample.depth,
+                    1
+                )
+                let worldTarget = frame.camera.transform * localTarget
+                focusTargetWorldPosition = SIMD3<Float>(worldTarget.x, worldTarget.y, worldTarget.z)
+            }
+        }
+
         // Fuse temporally accumulated ARKit scene-mesh vertices only after they project
         // into this RGB frame and agree with the current LiDAR depth observation.
         fuseVisibleARMeshPoints(
@@ -728,12 +810,6 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
             imageHeight: imageHeight
         )
 
-        let scaleX = Float(depthWidth) / Float(imageWidth)
-        let scaleY = Float(depthHeight) / Float(imageHeight)
-        let fx = max(intrinsics.columns.0.x * scaleX, 1)
-        let fy = max(intrinsics.columns.1.y * scaleY, 1)
-        let cx = intrinsics.columns.2.x * scaleX
-        let cy = intrinsics.columns.2.y * scaleY
         let cameraTransform = frame.camera.transform
         let cameraRotationMatrix = simd_float3x3(
             SIMD3<Float>(cameraTransform.columns.0.x, cameraTransform.columns.0.y, cameraTransform.columns.0.z),
@@ -801,6 +877,8 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
                 )
                 let worldPoint = cameraTransform * localPoint
                 let center = SIMD3<Float>(worldPoint.x, worldPoint.y, worldPoint.z)
+                if focusesSingleObject, let focusTargetWorldPosition,
+                   simd_distance(center, focusTargetWorldPosition) > focusRadiusMeters { continue }
 
                 let localRight = SIMD4<Float>(
                     (Float(rightX) + 0.5 - cx) / fx * rightDepth,
@@ -909,8 +987,13 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
     }
 
     private func finishDataset() {
+        DispatchQueue.main.async {
+            self.isFinalizingDataset = true
+            self.status = "正在整理扫描数据…"
+        }
         guard let folder = sessionDirectory else {
             DispatchQueue.main.async {
+                self.isFinalizingDataset = false
                 self.isCapturing = false
                 self.status = "没有可导出的采集数据"
             }
@@ -945,6 +1028,8 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
                 "voxelSizeMeters": voxelSize,
                 "keyframePolicy": "retain frame after 0.025m translation or 0.061rad view rotation; minimum interval 0.22s",
                 "depthSource": "ARKit sceneDepth / smoothedSceneDepth",
+                "scanMode": focusesSingleObject ? "object" : "scene",
+                "objectFocus": focusesSingleObject ? "first reliable center-frame LiDAR depth anchor; world-space spherical crop radius \(focusRadiusMeters) meters" : "disabled for wide-area scene capture",
                 "rgbEncoding": "JPEG quality 0.92 for multi-view photometric training",
                 "coordinateSystem": "ARKit world coordinates, meters",
                 "sceneBounds": [
@@ -964,6 +1049,7 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
 
             DispatchQueue.main.async {
                 self.plyURL = plyURL
+                self.isFinalizingDataset = false
                 self.frameCount = self.frameRecords.count
                 self.splatCount = self.gaussianSeeds.count
                 self.isCapturing = false
@@ -974,6 +1060,7 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
         } catch {
             DispatchQueue.main.async {
                 self.errorMessage = error.localizedDescription
+                self.isFinalizingDataset = false
                 self.isCapturing = false
                 self.status = "3D 文件导出失败"
             }
@@ -1203,60 +1290,91 @@ struct SpatialScanHUD: View {
     @ObservedObject var capture: SpatialLiveCaptureManager
 
     private var progress: Double {
-        min(Double(capture.frameCount) / 96.0, 1)
+        min(Double(capture.frameCount) / Double(capture.maximumFrames), 1)
+    }
+
+    private var statusTitle: String {
+        if capture.errorMessage != nil { return "需要调整" }
+        if capture.isCapturing {
+            return capture.isSessionReady ? "正在扫描" : "跟踪受限"
+        }
+        if capture.plyURL != nil { return "采集完成" }
+        return capture.isSessionReady ? "扫描已就绪" : "空间定位中"
+    }
+
+    private var statusColor: Color {
+        if capture.errorMessage != nil { return .orange }
+        if capture.isCapturing { return capture.isSessionReady ? .green : .orange }
+        return capture.isSessionReady ? .cyan : .orange
     }
 
     private var guidance: String {
-        if !capture.isSessionReady { return capture.trackingStatus }
-        if capture.frameCount < 16 { return "先采集正面和两侧，保持主体完整入镜" }
-        if capture.frameCount < 48 { return "缓慢环绕主体，确保相邻视角有重叠" }
-        return "补充顶部、底部和细节，减少遮挡区域"
+        guard capture.isSessionReady else { return capture.trackingStatus }
+        guard capture.isCapturing else { return "让主体完整入镜，点击顶部 3D 按钮开始环绕扫描" }
+        if capture.frameCount < 16 {
+            return "第一步 · 正面与两侧，保持主体完整入镜"
+        }
+        if capture.frameCount < 48 {
+            return "第二步 · 缓慢环绕主体，让相邻视角保持重叠"
+        }
+        return "第三步 · 补充顶部、底部和遮挡区域的细节"
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 7) {
+            HStack(spacing: 8) {
+                Image(systemName: "viewfinder")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.cyan)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("DUALCAM · 3D LIVE")
+                        .font(.system(size: 9, weight: .bold, design: .rounded))
+                        .tracking(0.8)
+                        .foregroundStyle(.white.opacity(0.62))
+                    Text(statusTitle)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+                Spacer(minLength: 8)
                 Circle()
-                    .fill(capture.isCapturing && capture.isSessionReady ? Color.green : Color.orange)
+                    .fill(statusColor)
                     .frame(width: 7, height: 7)
-                Text(capture.isCapturing ? "3D 正在采集" : "3D 扫描准备")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white)
-                Spacer()
-                Text("\(capture.frameCount)/96 视角")
+                Text("\(capture.frameCount)/\(capture.maximumFrames) 视角")
                     .font(.system(size: 10, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(.white.opacity(0.88))
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 9)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
             .background(.ultraThinMaterial, in: Capsule())
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 10)
 
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "viewfinder")
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(alignment: .top, spacing: 7) {
+                    Image(systemName: "scope")
                         .foregroundStyle(.cyan)
                     Text(guidance)
                         .foregroundStyle(.white)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
                 }
                 .font(.system(size: 11, weight: .medium))
 
                 ProgressView(value: progress)
-                    .tint(.cyan)
+                    .tint(capture.isCapturing ? .green : .cyan)
 
                 HStack(spacing: 12) {
                     Label(capture.splatCount.formatted(), systemImage: "point.3.connected.trianglepath.dotted")
                     Label(capture.meshPointCount.formatted(), systemImage: "square.3.layers.3d")
                     Spacer(minLength: 0)
-                    Text("\(Int(progress * 100))%")
-                        .monospacedDigit()
+                    Text("采集帧数")
+                        .foregroundStyle(.white.opacity(0.48))
                 }
                 .font(.system(size: 9, weight: .medium, design: .rounded))
-                .foregroundStyle(.white.opacity(0.76))
+                .monospacedDigit()
+                .foregroundStyle(.white.opacity(0.78))
 
                 if let error = capture.errorMessage {
                     Text(error)
@@ -1274,17 +1392,95 @@ struct SpatialScanHUD: View {
     }
 }
 
+enum SpatialScanQuality: String, CaseIterable, Identifiable {
+    case quick
+    case highDetail
+
+    var id: String { rawValue }
+    var maximumFrames: Int { self == .quick ? 48 : 96 }
+    var title: String { self == .quick ? "快速扫描" : "高精度扫描" }
+    var subtitle: String {
+        self == .quick
+            ? "较少视角，适合简单物体和快速预览"
+            : "更多视角与细节，适合完整环绕重建"
+    }
+    var icon: String { self == .quick ? "hare.fill" : "viewfinder" }
+    var duration: String { self == .quick ? "约 48 个有效视角" : "约 96 个有效视角" }
+}
+
+struct SpatialScanOptionsSheet: View {
+    let onScene: () -> Void
+    let onObject: () -> Void
+    let onLibrary: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            option(title: "场景扫描", icon: "view.3d", action: onScene)
+            option(title: "物体扫描", icon: "cube.transparent", action: onObject)
+            option(title: "3D 模型库", icon: "square.stack.3d.up", action: onLibrary)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 18)
+        .padding(.bottom, 14)
+        .presentationDetents([.height(174)])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(28)
+    }
+
+    private func option(title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button {
+            HapticFeedback.play(.selection)
+            action()
+        } label: {
+            VStack(spacing: 13) {
+                Image(systemName: icon)
+                    .font(.system(size: 27, weight: .regular))
+                    .symbolRenderingMode(.hierarchical)
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+            }
+            .foregroundStyle(.primary)
+            .frame(maxWidth: .infinity)
+            .frame(height: 126)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .stroke(Color.primary.opacity(0.055), lineWidth: 1)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 struct SpatialLiveCaptureView: View {
     @EnvironmentObject private var camera: CameraManager
-    @Environment(\.dismiss) private var dismiss
-    @StateObject private var capture = SpatialLiveCaptureManager()
+    let scanQuality: SpatialScanQuality
+    let scanMode: SpatialScanMode
+    let onClose: () -> Void
+    @StateObject private var capture: SpatialLiveCaptureManager
     @StateObject private var training = GaussianTrainingManager()
     @State private var showGaussianViewer = false
     @State private var selectedViewerURL: URL?
     @State private var isClosingCapture = false
+    @State private var didAutoStartCapture = false
+    @State private var showCaptureResult = false
+    @State private var captureResultURL: URL?
+    @State private var progressIsMoving = false
+
+    init(scanQuality: SpatialScanQuality = .highDetail, scanMode: SpatialScanMode = .object, onClose: @escaping () -> Void) {
+        self.scanQuality = scanQuality
+        self.scanMode = scanMode
+        self.onClose = onClose
+        _capture = StateObject(wrappedValue: SpatialLiveCaptureManager(
+            maximumFrames: scanMode == .scene ? max(scanQuality.maximumFrames, scanMode.maximumFrames) : scanQuality.maximumFrames,
+            focusesSingleObject: scanMode.focusesSingleObject
+        ))
+    }
 
     private var scanProgress: Double {
-        min(Double(capture.frameCount) / 96.0, 1)
+        min(Double(capture.frameCount) / Double(capture.maximumFrames), 1)
     }
 
     private var scanStage: Int {
@@ -1344,279 +1540,172 @@ struct SpatialLiveCaptureView: View {
         return capture.isSessionReady ? "扫描已就绪" : "空间定位中"
     }
 
+    private var headingSegment: Int {
+        Int((capture.headingDegrees / 360 * 24).rounded()) % 24
+    }
+
+    private var isGenerating: Bool {
+        capture.isFinalizingDataset || training.isWorking
+    }
+
+    private var bottomProgress: Double {
+        if training.isWorking { return min(max(training.progress, 0), 1) }
+        return min(max(scanProgress, 0), 1)
+    }
+
+    private var showsDeterminateProgress: Bool {
+        training.isWorking || capture.isCapturing || capture.plyURL != nil
+    }
     var body: some View {
         ZStack {
-            SpatialARPreview(manager: capture)
-                .ignoresSafeArea()
-
-            LinearGradient(
-                colors: [.black.opacity(0.48), .clear, .black.opacity(0.74)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea()
-            .allowsHitTesting(false)
+            SpatialARPreview(manager: capture).ignoresSafeArea()
+            LinearGradient(colors: [.black.opacity(0.22), .clear, .black.opacity(0.18)], startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea().allowsHitTesting(false)
 
             VStack(spacing: 0) {
-                header
-                Spacer(minLength: 18)
-                scannerPanel
+                HStack {
+                    Button { onClose() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 42, height: 42)
+                            .background(.ultraThinMaterial, in: Circle())
+                            .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                    }
+                    .accessibilityLabel("关闭扫描")
+                    .disabled(training.isWorking)
+                    Spacer()
+                    Text(scanMode.title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.94))
+                    Spacer()
+                    Circle()
+                        .fill(capture.errorMessage == nil ? (capture.isSessionReady ? Color.green : Color.orange) : Color.orange)
+                        .frame(width: 7, height: 7)
+                        .frame(width: 42, height: 42)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .overlay(Circle().stroke(Color.white.opacity(0.12), lineWidth: 1))
+                }
+                .padding(.top, 8)
+
+                Spacer()
+
+                if isGenerating {
+                    VStack(spacing: 14) {
+                        ProgressView().controlSize(.large).tint(.white)
+                        Text(training.isWorking ? "正在优化模型" : "正在整理空间数据")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.86))
+                    }
+                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                } else if scanMode == .scene {
+                    SpatialSceneCornerGuide()
+                        .stroke(Color.white.opacity(capture.isCapturing ? 0.82 : 0.52),
+                                style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
+                        .frame(width: 228, height: 228)
+                        .overlay { Circle().fill(Color.white.opacity(0.72)).frame(width: 4, height: 4) }
+                        .shadow(color: .white.opacity(0.16), radius: 18)
+                        .transition(.opacity)
+                } else {
+                    Spacer().frame(height: 104)
+                }
+
+                Spacer()
+
+                if scanMode == .object && !isGenerating {
+                    ZStack {
+                        ForEach(0..<24, id: \.self) { tick in
+                            let direct = abs(tick - headingSegment)
+                            let distance = min(direct, 24 - direct)
+                            let angle = Double(tick) * 2 * .pi / 24
+                            let x = cos(angle) * 88
+                            let y = sin(angle) * 48
+                            Capsule()
+                                .fill(Color.white.opacity(distance == 0 ? 1.0 : distance == 1 ? 0.72 : distance == 2 ? 0.38 : 0.16))
+                                .frame(width: distance == 0 ? 5 : 4, height: distance == 0 ? 14 : 10)
+                                .shadow(color: distance == 0 ? .white.opacity(0.75) : .clear, radius: distance == 0 ? 7 : 0)
+                                .offset(x: x, y: y)
+                        }
+                    }
+                    .frame(width: 204, height: 116)
+                    .padding(.bottom, 22)
+                    .accessibilityLabel("当前手机朝向")
+                } else if scanMode == .scene && !isGenerating {
+                    HStack(spacing: 7) {
+                        Image(systemName: capture.isCapturing ? "dot.radiowaves.left.and.right" : "view.3d")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(capture.isCapturing ? "正在采集空间" : (capture.isSessionReady ? "空间定位已就绪" : "正在建立空间定位"))
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundStyle(.white.opacity(0.86))
+                    .padding(.horizontal, 13).padding(.vertical, 9)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .padding(.bottom, 22)
+                }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 10)
+            .padding(.horizontal, 18)
+            .padding(.bottom, 8)
         }
         .background(Color.black)
-        .statusBarHidden(true)
-        .interactiveDismissDisabled(training.isWorking)
-        .sheet(
-            isPresented: $showGaussianViewer,
-            onDismiss: { capture.resumeSpatialSessionAfterViewer() }
-        ) {
-            if let url = selectedViewerURL {
-                GaussianSplatViewerScreen(url: url)
+        .overlay(alignment: .bottom) {
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.18))
+                    if showsDeterminateProgress {
+                        Capsule().fill(Color.white.opacity(0.96))
+                            .frame(width: max(geometry.size.width * bottomProgress, 2))
+                            .animation(.linear(duration: 0.18), value: bottomProgress)
+                    } else if isGenerating {
+                        Capsule().fill(Color.white.opacity(0.96))
+                            .frame(width: max(geometry.size.width * 0.20, 28))
+                            .offset(x: progressIsMoving ? geometry.size.width * 0.80 : 0)
+                            .animation(.linear(duration: 1.2).repeatForever(autoreverses: false), value: progressIsMoving)
+                    }
+                }
+                .clipShape(Capsule())
             }
+            .frame(height: 2).padding(.horizontal, 18).padding(.bottom, 8)
+            .allowsHitTesting(false)
+        }
+        .statusBarHidden(true)
+        .sheet(isPresented: $showGaussianViewer, onDismiss: { capture.resumeSpatialSessionAfterViewer() }) {
+            if let url = selectedViewerURL { GaussianSplatViewerScreen(url: url) }
         }
         .onChange(of: training.phase) { oldPhase, newPhase in
             let wasWorking = oldPhase == .loading || oldPhase == .training
             let isWorking = newPhase == .loading || newPhase == .training
-            if wasWorking && !isWorking && !isClosingCapture {
-                capture.resumeSpatialSessionAfterViewer()
-            }
+            if wasWorking && !isWorking && !isClosingCapture { capture.resumeSpatialSessionAfterViewer() }
         }
         .onAppear {
-            camera.setLocalCameraCaptureSuspended(true) {
-                capture.startSession()
+            progressIsMoving = true
+            camera.setLocalCameraCaptureSuspended(true) { capture.startSession() }
+        }
+        .onChange(of: capture.isSessionReady) { _, ready in
+            guard ready, !didAutoStartCapture, capture.plyURL == nil else { return }
+            didAutoStartCapture = true
+            capture.startCapture()
+        }
+        .onChange(of: capture.plyURL) { _, newURL in
+            guard let newURL, !showCaptureResult else { return }
+            capture.stopSession {
+                captureResultURL = newURL
+                showCaptureResult = true
             }
+        }
+        .fullScreenCover(isPresented: $showCaptureResult, onDismiss: { onClose() }) {
+            if let captureResultURL { SpatialCaptureResultView(previewURL: captureResultURL) }
         }
         .onDisappear {
             if training.isWorking {
                 isClosingCapture = true
                 training.onTrainingFinished = {
-                    capture.stopSession {
-                        camera.setLocalCameraCaptureSuspended(false)
-                    }
+                    capture.stopSession { camera.setLocalCameraCaptureSuspended(false) }
                 }
                 training.cancelTraining()
             } else {
-                capture.stopSession {
-                    camera.setLocalCameraCaptureSuspended(false)
-                }
+                capture.stopSession { camera.setLocalCameraCaptureSuspended(false) }
             }
         }
-    }
-
-    private var header: some View {
-        HStack(spacing: 12) {
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 42, height: 42)
-                    .background(.ultraThinMaterial, in: Circle())
-            }
-            .accessibilityLabel("关闭 3D 实况")
-            .disabled(training.isWorking)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text("3D 实况")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.white)
-                Text("LiDAR 深度 · AR 网格 · Gaussian")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.65))
-            }
-
-            Spacer(minLength: 8)
-
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(readinessColor)
-                    .frame(width: 7, height: 7)
-                Text(readinessTitle)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 9)
-            .background(.ultraThinMaterial, in: Capsule())
-        }
-    }
-
-    private var scannerPanel: some View {
-        ScrollView(.vertical) {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .center) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(capture.isCapturing ? "空间采集中" : capture.plyURL == nil ? "扫描工作台" : "采集数据已准备")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(.white)
-                        Text(capture.status)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.68))
-                            .lineLimit(2)
-                    }
-                    Spacer()
-                    Image(systemName: capture.isCapturing ? "dot.radiowaves.left.and.right" : "cube.transparent")
-                        .font(.system(size: 21, weight: .medium))
-                        .foregroundStyle(readinessColor)
-                        .frame(width: 42, height: 42)
-                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
-                }
-
-                HStack(spacing: 8) {
-                    metricCard(
-                        value: "\(capture.frameCount)/96",
-                        title: "有效视角",
-                        icon: "camera.viewfinder"
-                    )
-                    metricCard(
-                        value: capture.splatCount.formatted(),
-                        title: "LiDAR 深度点",
-                        icon: "point.3.connected.trianglepath.dotted"
-                    )
-                    metricCard(
-                        value: capture.meshPointCount.formatted(),
-                        title: "融合网格点",
-                        icon: "square.3.layers.3d"
-                    )
-                }
-
-                VStack(alignment: .leading, spacing: 7) {
-                    HStack {
-                        Text("采集帧进度")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.84))
-                        Spacer()
-                        Text("\(Int(scanProgress * 100))%")
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(.white)
-                    }
-                    ProgressView(value: scanProgress)
-                        .tint(capture.isCapturing ? .green : .cyan)
-                    Text("按有效视角帧计数，不代表空间覆盖率；建议环绕主体并补扫高低角度。")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.white.opacity(0.52))
-                }
-
-                HStack(alignment: .top, spacing: 11) {
-                    Image(systemName: instructionIcon)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.cyan)
-                        .frame(width: 34, height: 34)
-                        .background(Color.cyan.opacity(0.12), in: RoundedRectangle(cornerRadius: 11))
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Text("扫描建议")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.cyan)
-                            if capture.isCapturing {
-                                Text("第 \(scanStage + 1) 阶段")
-                                    .font(.system(size: 9, weight: .medium))
-                                    .foregroundStyle(.white.opacity(0.5))
-                            }
-                        }
-                        Text(instructionTitle)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white)
-                        Text(instructionDetail)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.white.opacity(0.68))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "square.3.layers.3d")
-                        .foregroundStyle(.cyan)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("场景表面识别")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.78))
-                        Text(capture.surfaceSummary)
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.62))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 0)
-                }
-
-                if let error = capture.errorMessage {
-                    Label(error, systemImage: "exclamationmark.triangle.fill")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Button {
-                    if capture.isCapturing {
-                        capture.stopCapture()
-                    } else {
-                        capture.startCapture()
-                    }
-                } label: {
-                    HStack(spacing: 9) {
-                        Image(systemName: capture.isCapturing ? "stop.fill" : "record.circle")
-                        Text(capture.isCapturing ? "结束采集并生成场景" : "开始 3D 扫描")
-                    }
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.black)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 50)
-                    .background(capture.isCapturing ? Color.orange : Color.white, in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .disabled(
-                    training.isWorking
-                        || (!capture.isSupported && !capture.isCapturing)
-                        || (!capture.isCapturing && !capture.isSessionReady)
-                )
-                .opacity((capture.isSupported && capture.isSessionReady) || capture.isCapturing ? 1 : 0.45)
-
-                if let initialPLY = capture.plyURL {
-                    trainingPanel(initialPLY: initialPLY)
-                }
-            }
-            .padding(16)
-        }
-        .frame(maxHeight: 480)
-        .scrollIndicators(.hidden)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .overlay(alignment: .top) {
-            Capsule()
-                .fill(Color.white.opacity(0.30))
-                .frame(width: 34, height: 4)
-                .padding(.top, 7)
-        }
-    }
-
-    private func metricCard(value: String, title: String, icon: String) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Image(systemName: icon)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.cyan)
-            Text(value)
-                .font(.system(size: 15, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-            Text(title)
-                .font(.system(size: 9, weight: .medium))
-                .foregroundStyle(.white.opacity(0.58))
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(Color.white.opacity(0.075), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private func trainingPanel(initialPLY: URL) -> some View {
@@ -1668,6 +1757,19 @@ struct SpatialLiveCaptureView: View {
             .disabled(training.phase == .loading || capture.frameCount < 6 || capture.splatCount < 100)
 
             if training.isWorking {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(.cyan)
+                    Text(training.phase == .loading ? "正在加载训练数据…" : "Gaussian 优化处理中")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.78))
+                    Spacer()
+                    Text("\(Int(training.progress * 100))%")
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                }
                 ProgressView(value: training.progress)
                     .tint(.cyan)
                 HStack {
@@ -1734,5 +1836,19 @@ struct SpatialLiveCaptureView: View {
         .padding(13)
         .background(Color.black.opacity(0.18), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.white.opacity(0.10), lineWidth: 1))
+    }
+}
+
+
+private struct SpatialSceneCornerGuide: Shape {
+    func path(in rect: CGRect) -> Path {
+        let length = min(rect.width, rect.height) * 0.19
+        let inset: CGFloat = 2
+        var path = Path()
+        path.move(to: CGPoint(x: inset, y: length)); path.addLine(to: CGPoint(x: inset, y: inset)); path.addLine(to: CGPoint(x: length, y: inset))
+        path.move(to: CGPoint(x: rect.maxX - length, y: inset)); path.addLine(to: CGPoint(x: rect.maxX - inset, y: inset)); path.addLine(to: CGPoint(x: rect.maxX - inset, y: length))
+        path.move(to: CGPoint(x: rect.maxX - inset, y: rect.maxY - length)); path.addLine(to: CGPoint(x: rect.maxX - inset, y: rect.maxY - inset)); path.addLine(to: CGPoint(x: rect.maxX - length, y: rect.maxY - inset))
+        path.move(to: CGPoint(x: length, y: rect.maxY - inset)); path.addLine(to: CGPoint(x: inset, y: rect.maxY - inset)); path.addLine(to: CGPoint(x: inset, y: rect.maxY - length))
+        return path
     }
 }

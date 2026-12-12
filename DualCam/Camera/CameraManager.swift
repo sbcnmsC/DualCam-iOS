@@ -211,7 +211,9 @@ final class CameraManager: NSObject, ObservableObject {
         cfg = updatedConfig
     }
 
-    /// Suspend local capture when this device is only displaying a remote monitor stream.
+    /// Suspend local capture while ARKit owns the device camera, then restore the
+    /// existing MultiCam graph. If AVFoundation fails to restart the retained graph,
+    /// rebuild it once using the current lens combo and persisted camera configuration.
     /// AVCaptureSession lifecycle is owned by sessionQueue.
     func setLocalCameraCaptureSuspended(_ suspended: Bool, completion: (() -> Void)? = nil) {
         sessionQueue.async {
@@ -223,16 +225,33 @@ final class CameraManager: NSObject, ObservableObject {
                     self.statusText = "空间实况采集中"
                     completion?()
                 }
-            } else if self.currentCombo != nil, !self.session.isRunning {
-                self.session.startRunning()
-                let running = self.session.isRunning
+                return
+            }
+
+            guard self.currentCombo != nil else {
                 DispatchQueue.main.async {
-                    self.ready = running
-                    self.statusText = running ? "" : "相机未能恢复"
+                    self.ready = false
+                    self.statusText = "相机配置不可用"
                     completion?()
                 }
-            } else {
-                DispatchQueue.main.async { completion?() }
+                return
+            }
+
+            if !self.session.isRunning {
+                self.session.startRunning()
+            }
+
+            // A session can remain stopped after ARKit releases the camera. Rebuild
+            // the same dual-camera graph rather than leaving the UI in "switching".
+            if !self.session.isRunning {
+                self.rebuild(resetStates: false)
+            }
+
+            let running = self.session.isRunning
+            DispatchQueue.main.async {
+                self.ready = running
+                self.statusText = running ? "" : "相机未能恢复，请重新进入相机"
+                completion?()
             }
         }
     }
