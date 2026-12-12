@@ -18,6 +18,7 @@ struct CameraScreen: View {
     @State private var showSpatialLibrary = false
     @State private var showSpatialCaptureFlow = false
     @State private var selectedSpatialQuality: SpatialScanQuality = .highDetail
+    @State private var selectedSpatialMode: SpatialScanMode = .object
     @State private var panelTab: PanelTab = .pip
     @AppStorage("dualcam.quickParameterSelected") private var selectedQuickParameterName = "曝光补偿"
     @State private var showTimerSettings = false
@@ -49,7 +50,7 @@ struct CameraScreen: View {
             if showSpatialCaptureFlow {
                 // The scanner is a separate root screen: CameraScreen's camera canvas
                 // is removed from the view tree while ARKit owns the device camera.
-                SpatialLiveCaptureView(scanQuality: selectedSpatialQuality) {
+                SpatialLiveCaptureView(scanQuality: selectedSpatialQuality, scanMode: selectedSpatialMode) {
                     showSpatialCaptureFlow = false
                 }
                 .environmentObject(cam)
@@ -68,7 +69,14 @@ struct CameraScreen: View {
             }
         }) {
             SpatialScanOptionsSheet(
-                onScan: {
+                onScene: {
+                    selectedSpatialMode = .scene
+                    selectedSpatialQuality = .highDetail
+                    shouldLaunchSpatialCapture = true
+                    showSpatialOptions = false
+                },
+                onObject: {
+                    selectedSpatialMode = .object
                     selectedSpatialQuality = .highDetail
                     shouldLaunchSpatialCapture = true
                     showSpatialOptions = false
