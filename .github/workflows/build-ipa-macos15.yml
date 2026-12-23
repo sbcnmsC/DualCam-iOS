@@ -1,4 +1,4 @@
-# retry 1: recover from hosted runner capacity failure
+# retry 2: recover from hosted runner capacity failure
 name: Build IPA Xcode26
 
 on:
