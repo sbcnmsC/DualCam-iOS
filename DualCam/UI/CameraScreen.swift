@@ -2227,6 +2227,7 @@ struct BottomBar: View {
                 .foregroundStyle(Color.white)
                 .frame(width: sideButtonSize, height: sideButtonSize)
                 .liquidGlassCircle(prominence: 1)
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .disabled(cam.isCapturingPhoto)
@@ -2258,6 +2259,7 @@ struct BottomBar: View {
                 .foregroundStyle(showPanel && panelTab == .params ? Color.yellow : Color.white)
                 .frame(width: sideButtonSize, height: sideButtonSize)
                 .liquidGlassCircle(tint: showPanel && panelTab == .params ? Color.yellow : nil, prominence: 1)
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("快捷参数")
@@ -2308,7 +2310,7 @@ struct BottomBar: View {
                         })
                     Spacer(minLength: 0)
                 }
-                HStack(alignment: .center, spacing: 8) {
+                HStack(alignment: .center, spacing: 10) {
                     // Left cluster: gallery then photo/video mode toggle.
                     ThumbnailButton(
                         action: onAlbumTap,
@@ -2320,13 +2322,12 @@ struct BottomBar: View {
                     Spacer(minLength: 4)
 
                     // Right cluster: split layout and quick parameters stay together.
-                    HStack(spacing: 4) {
+                    HStack(spacing: 10) {
                         splitButton
                         paramsButton
                     }
                 }
                 .padding(.horizontal, 12)
-                .liquidGlassGroup(spacing: 18)
             }
             .frame(height: 84)
         }
@@ -2336,12 +2337,17 @@ struct BottomBar: View {
         // applying this inside the dock also extends its gradient behind the safe margin.
         .padding(.bottom, bottomDockPadding)
         .background {
-            LinearGradient(
-                colors: [Color.black.opacity(0.0), Color.black.opacity(0.55)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .allowsHitTesting(false)
+            ZStack {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {}
+                LinearGradient(
+                    colors: [Color.black.opacity(0.0), Color.black.opacity(0.55)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .allowsHitTesting(false)
+            }
         }
         .background(GeometryReader { proxy in
             Color.clear.preference(key: CameraBottomBarHeightPreferenceKey.self, value: proxy.size.height)
@@ -2419,35 +2425,104 @@ struct ThumbnailButton: View {
     }
 }
 
-/// 焦段条：.5  1×  2  5。选中那一档是黄色数字 + 深色圆底；捏合变焦到两档之间时，选中档显示当前倍率。
-struct ZoomChips: View {
+/// 焦段条：.5  1×  2  5。支持点按与横向滑动切换；横向拖动超过阈值才切换焦段，避免误触。
+struct ZoomChips: View { // ZoomScrub v2
     @EnvironmentObject private var cam: CameraManager
+    @State private var pressedIndex: Int? = nil
+    @State private var didCrossDragThreshold = false
+    @State private var lastCommittedIndex: Int? = nil
+
+    private let slotSize: CGFloat = 44
+    private let barPadding: CGFloat = 4
+    private let dragThreshold: CGFloat = 8
+
     var body: some View {
         let stops = cam.zoomStops
         let current = cam.displayZoom(slot: 0)
         let active = activeIndex(stops: stops, current: current)
-        HStack(spacing: 4) {
+        let highlighted = pressedIndex ?? active
+        HStack(spacing: 0) {
             ForEach(Array(stops.enumerated()), id: \.element.id) { index, stop in
-                let selected = index == active
-                Button { cam.selectStop(stop) } label: {
-                    Text(selected ? selectedText(stop: stop, current: current) : plainText(stop.value))
-                        .font(.system(size: selected ? 14 : 13, weight: .semibold))
-                        .foregroundStyle(selected ? Color.yellow : Color.white)
-                        .frame(width: selected ? 46 : 38, height: selected ? 46 : 38)
-                        .background {
-                            if selected {
-                                LiquidGlassSurface(shape: Circle(), tint: Color.yellow, prominence: 0.7)
-                            }
+                let selected = index == highlighted
+                Text(selected ? selectedText(stop: stop, current: current) : plainText(stop.value))
+                    .font(.system(size: selected ? 14 : 13, weight: .semibold))
+                    .foregroundStyle(selected ? Color.yellow : Color.white)
+                    .frame(width: slotSize, height: slotSize)
+                    .background {
+                        if selected {
+                            LiquidGlassSurface(shape: Circle(), tint: Color.yellow, prominence: 0.7)
                         }
-                }
-                .buttonStyle(.plain)
-                .disabled(cam.isRecording)
+                    }
+                    .contentShape(Circle())
             }
         }
-        .padding(4)
+        .padding(barPadding)
         .liquidGlassCapsule(prominence: 1.0)
-        .liquidGlassGroup(spacing: 4)
+        .contentShape(Capsule())
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                .onChanged { value in handleChanged(value, stops: stops) }
+                .onEnded { value in handleEnded(value, stops: stops) }
+        )
+        .opacity(cam.isRecording ? 0.45 : (stops.isEmpty ? 0 : 1))
+        .allowsHitTesting(!cam.isRecording && !stops.isEmpty)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("焦距")
+        .accessibilityValue(active.map { selectedText(stop: stops[$0], current: current) } ?? "")
+        .accessibilityAdjustableAction { direction in
+            guard !cam.isRecording, !stops.isEmpty else { return }
+            let currentIndex = active ?? 0
+            let next: Int
+            switch direction {
+            case .increment: next = min(currentIndex + 1, stops.count - 1)
+            case .decrement: next = max(currentIndex - 1, 0)
+            @unknown default: return
+            }
+            if next != currentIndex { cam.selectStop(stops[next]) }
+        }
     }
+
+    private func index(at point: CGPoint, count: Int) -> Int {
+        guard count > 0 else { return 0 }
+        let raw = Int((point.x - barPadding) / slotSize)
+        return min(max(raw, 0), count - 1)
+    }
+
+    private func handleChanged(_ value: DragGesture.Value, stops: [ZoomStop]) {
+        guard !stops.isEmpty else { return }
+        if pressedIndex == nil {
+            pressedIndex = index(at: value.startLocation, count: stops.count)
+            didCrossDragThreshold = false
+            lastCommittedIndex = nil
+        }
+        if abs(value.translation.width) > dragThreshold {
+            didCrossDragThreshold = true
+        }
+        guard didCrossDragThreshold else { return }
+        let idx = index(at: value.location, count: stops.count)
+        pressedIndex = idx
+        guard idx != lastCommittedIndex else { return }
+        lastCommittedIndex = idx
+        cam.selectStop(stops[idx])
+    }
+
+    private func handleEnded(_ value: DragGesture.Value, stops: [ZoomStop]) {
+        defer {
+            pressedIndex = nil
+            didCrossDragThreshold = false
+            lastCommittedIndex = nil
+        }
+        guard !stops.isEmpty else { return }
+        let idx: Int
+        if didCrossDragThreshold {
+            idx = index(at: value.location, count: stops.count)
+        } else {
+            idx = index(at: value.startLocation, count: stops.count)
+        }
+        guard idx != lastCommittedIndex else { return }
+        cam.selectStop(stops[idx])
+    }
+
     private func activeIndex(stops: [ZoomStop], current: CGFloat) -> Int? {
         guard !stops.isEmpty else { return nil }
         var best = 0, distance = CGFloat.greatestFiniteMagnitude
@@ -2462,6 +2537,7 @@ struct ZoomChips: View {
         return String(format: "%.1f×", Double(value))
     }
 }
+
 /// 按下时快门整体缩一点，松开回弹。
 private struct ShutterPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {

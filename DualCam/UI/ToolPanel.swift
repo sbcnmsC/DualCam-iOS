@@ -170,16 +170,15 @@ struct ToolPanel: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 5)
                     .liquidGlassCapsule(prominence: 0.8)
-                    .liquidGlassGroup(spacing: 6)
                     .padding(.horizontal, 10)
                     .padding(.top, 10)
 
                     ScrollView {
                         selectedContent
-                            .padding(.horizontal, 14)
-                            .padding(.bottom, 12)
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 14)
                     }
-                    .frame(height: 230)
+                    .frame(height: 264)
                 }
             }
         }
@@ -187,13 +186,13 @@ struct ToolPanel: View {
         .environment(\.toolPanelIconRotationDegrees, 0)
         .labelStyle(RotatingSymbolLabelStyle(degrees: 0))
         .foregroundStyle(Color.white)
-        .liquidGlassCard(cornerRadius: 22, prominence: 1.25)
+        .liquidGlassCard(cornerRadius: 26, prominence: 1.25)
         .padding(.horizontal, isLandscape ? 4 : 8)
         .padding(.bottom, 4)
     }
 }
 
-struct LabeledSlider: View {
+struct LabeledSlider: View { // GlassSlider v2
     @Environment(\.toolPanelIconRotationDegrees) private var iconRotationDegrees
     var icon: String? = nil
     let title: String
@@ -201,36 +200,104 @@ struct LabeledSlider: View {
     let range: ClosedRange<Double>
     let valueText: String
     var disabled = false
+    @State private var dragging = false
+
+    private var fraction: CGFloat {
+        let span = range.upperBound - range.lowerBound
+        guard span > 0 else { return 0 }
+        return CGFloat(min(max((value - range.lowerBound) / span, 0), 1))
+    }
 
     var body: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
                 if let icon {
                     Image(systemName: icon)
                         .rotationEffect(.degrees(iconRotationDegrees))
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Color.yellow)
-                        .frame(width: 16)
+                        .frame(width: 26, height: 26)
+                        .background(Color.yellow.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
                 Text(title)
-                    .font(.system(size: 13))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.white)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
+                Spacer(minLength: 8)
+                Text(valueText)
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(Color.white.opacity(0.92))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.white.opacity(0.08), in: Capsule())
+                    .lineLimit(1)
             }
-            .frame(width: icon == nil ? 64 : 84, alignment: .leading)
-            Slider(value: $value, in: range, onEditingChanged: { editing in
-                // Give one short confirmation when the adjustment finishes, never on every drag frame.
-                if !editing { HapticFeedback.play(.selection) }
-            })
-                .tint(Color.yellow)
-                .accessibilityLabel(title)
-                .accessibilityValue(valueText)
-            Text(valueText)
-                .font(.system(size: 13, design: .monospaced))
-                .frame(width: 56, alignment: .trailing)
+
+            GeometryReader { geo in
+                let trackWidth = max(geo.size.width, 1)
+                let knobX = min(max(fraction * trackWidth, 11), max(trackWidth - 11, 11))
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.12))
+                        .frame(height: 6)
+                    Capsule()
+                        .fill(Color.yellow)
+                        .frame(width: max(6, fraction * trackWidth), height: 6)
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: dragging ? 26 : 22, height: dragging ? 26 : 22)
+                        .shadow(color: Color.black.opacity(0.28), radius: dragging ? 8 : 4, x: 0, y: 2)
+                        .overlay(Circle().stroke(Color.white.opacity(0.85), lineWidth: 0.5))
+                        .position(x: knobX, y: geo.size.height / 2)
+                        .animation(.spring(response: 0.24, dampingFraction: 0.78), value: dragging)
+                }
+                .frame(width: trackWidth, height: geo.size.height)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                        .onChanged { gesture in
+                            guard !disabled else { return }
+                            if !dragging {
+                                dragging = true
+                                HapticFeedback.play(.selection)
+                            }
+                            let f = min(max(Double(gesture.location.x / trackWidth), 0), 1)
+                            value = range.lowerBound + f * (range.upperBound - range.lowerBound)
+                        }
+                        .onEnded { _ in
+                            if dragging {
+                                dragging = false
+                                HapticFeedback.play(.selection)
+                            }
+                        }
+                )
+            }
+            .frame(height: 34)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(title)
+            .accessibilityValue(valueText)
+            .accessibilityAdjustableAction { direction in
+                guard !disabled else { return }
+                let span = range.upperBound - range.lowerBound
+                let step = span * 0.05
+                switch direction {
+                case .increment: value = min(value + step, range.upperBound)
+                case .decrement: value = max(value - step, range.lowerBound)
+                @unknown default: break
+                }
+            }
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Color.white.opacity(0.12), lineWidth: 0.8)
+        )
         .opacity(disabled ? 0.4 : 1)
-        .disabled(disabled)
+        .allowsHitTesting(!disabled)
+        .animation(.easeOut(duration: 0.16), value: dragging)
     }
 }
 
@@ -1255,60 +1322,75 @@ struct QuickParamsTab: View {
                 }
     }
 
+    // QuickParams v2
     private func portraitContent(slot: Int, parameter: QuickParameter) -> some View {
-VStack(alignment: .leading, spacing: 9) {
-                    HStack(spacing: 6) {
-                        Text("快捷控制").font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Color.white.opacity(0.6))
-                        Spacer()
-                        Picker("镜头", selection: $cam.paramTarget) {
-                            Text(cam.slotInfos[0].name).tag(0)
-                            Text(cam.slotInfos[1].name).tag(1)
-                        }
-                        .pickerStyle(.menu)
-                        .tint(.yellow)
-                        .frame(maxWidth: 150)
-                    }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("快捷参数")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color.white)
+                    Text("滑动调节 · 实时生效")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.white.opacity(0.6))
+                }
+                Spacer(minLength: 8)
+                Picker("镜头", selection: $cam.paramTarget) {
+                    Text(cam.slotInfos[0].name).tag(0)
+                    Text(cam.slotInfos[1].name).tag(1)
+                }
+                .pickerStyle(.menu)
+                .tint(.yellow)
+                .frame(maxWidth: 136)
+            }
 
-                    parameterActionBar(slot: slot)
+            parameterActionBar(slot: slot)
 
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 7) {
-                            ForEach(visibleItems) { item in
-                                Button {
-                                    HapticFeedback.play(.selection)
-                                    withAnimation(.easeOut(duration: 0.15)) { selectedParameterName = item.rawValue }
-                                } label: {
-                                    VStack(spacing: 4) {
-                                        Image(systemName: item.icon)
-                                            .rotationEffect(.degrees(rotationDegrees))
-                                            .animation(.smooth(duration: 0.28), value: rotationDegrees)
-                                            .font(.system(size: 17, weight: .semibold))
-                                        Text(item.rawValue).font(.system(size: 11, weight: .medium))
-                                    }
-                                    .foregroundStyle(parameter == item ? Color.yellow : Color.white.opacity(0.85))
-                                    .frame(width: 59, height: 49)
-                                    .liquidGlassCard(
-                                        cornerRadius: 10,
-                                        tint: parameter == item ? Color.yellow : nil,
-                                        prominence: parameter == item ? 0.95 : 0.65
-                                    )
-                                }
-                                .buttonStyle(.plain)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(visibleItems) { item in
+                        let isSelected = parameter == item
+                        Button {
+                            if !isSelected { HapticFeedback.play(.selection) }
+                            withAnimation(.easeOut(duration: 0.16)) { selectedParameterName = item.rawValue }
+                        } label: {
+                            VStack(spacing: 4) {
+                                Image(systemName: item.icon)
+                                    .rotationEffect(.degrees(rotationDegrees))
+                                    .animation(.smooth(duration: 0.28), value: rotationDegrees)
+                                    .font(.system(size: 16, weight: .semibold))
+                                Text(item.rawValue)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
                             }
+                            .foregroundStyle(isSelected ? Color.yellow : Color.white.opacity(0.82))
+                            .frame(width: 62, height: 52)
+                            .background(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(isSelected ? Color.yellow.opacity(0.16) : Color.white.opacity(0.06))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .stroke(isSelected ? Color.yellow.opacity(0.65) : Color.white.opacity(0.12), lineWidth: 0.8)
+                            )
                         }
-                        .padding(.vertical, 2)
-                    }
-
-                    if visibleItems.isEmpty {
-                        Text("没有启用的快捷参数。请在「设置 → 快捷栏优先显示」中开启至少一项。")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Color.white.opacity(0.6))
-                    } else {
-                        controlBody(slot: slot, parameter: parameter)
-                            .disabled(controlsLocked)
+                        .buttonStyle(LiquidGlassPressStyle())
                     }
                 }
+                .padding(.vertical, 1)
+            }
+
+            if visibleItems.isEmpty {
+                Text("没有启用的快捷参数。请在设置中开启至少一项。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.white.opacity(0.6))
+            } else {
+                controlBody(slot: slot, parameter: parameter)
+                    .disabled(controlsLocked)
+                    .padding(.top, 1)
+            }
+        }
     }
 
     private func parameterActionBar(slot: Int) -> some View {
@@ -1320,11 +1402,13 @@ VStack(alignment: .leading, spacing: 9) {
             } label: {
                 Label("恢复默认", systemImage: "arrow.counterclockwise")
                     .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.85))
                     .frame(maxWidth: .infinity)
-                    .frame(height: 32)
-                    .liquidGlassCapsule(prominence: 0.7)
+                    .frame(height: 30)
+                    .background(Capsule().fill(Color.white.opacity(0.06)))
+                    .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 0.8))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(LiquidGlassPressStyle())
             .disabled(cam.isRecording)
 
             Button {
@@ -1336,10 +1420,11 @@ VStack(alignment: .leading, spacing: 9) {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(controlsLocked ? Color.yellow : Color.white.opacity(0.85))
                     .frame(maxWidth: .infinity)
-                    .frame(height: 32)
-                    .background(Capsule().fill(controlsLocked ? Color.yellow.opacity(0.13) : Color.white.opacity(0.06)))
+                    .frame(height: 30)
+                    .background(Capsule().fill(controlsLocked ? Color.yellow.opacity(0.16) : Color.white.opacity(0.06)))
+                    .overlay(Capsule().stroke(controlsLocked ? Color.yellow.opacity(0.4) : Color.white.opacity(0.12), lineWidth: 0.8))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(LiquidGlassPressStyle())
             .accessibilityHint(controlsLocked ? "重新启用快捷参数调节" : "禁用快捷参数调节，避免误触")
         }
     }
