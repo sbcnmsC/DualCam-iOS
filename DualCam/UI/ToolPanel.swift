@@ -193,6 +193,7 @@ struct ToolPanel: View {
                     withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) { tab = .settings }
                 }
             }
+            .liquidGlassGroup(spacing: 2)
         }
         .padding(.horizontal, 18)
         .padding(.bottom, 16)
@@ -1622,6 +1623,7 @@ struct QuickParamsTab: View {
                         .buttonStyle(LiquidGlassPressStyle())
                     }
                 }
+                .liquidGlassGroup(spacing: 2)
                 .padding(.vertical, 1)
             }
 

@@ -2355,6 +2355,7 @@ struct BottomBar: View {
                 .padding(.horizontal, 12)
             }
             .frame(height: 84)
+            .liquidGlassGroup(spacing: 4)
         }
         .padding(.top, isLandscape ? 2 : 8)
         .padding(.bottom, isLandscape ? 4 : 8)
