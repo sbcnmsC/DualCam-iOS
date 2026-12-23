@@ -1,1 +1,1 @@
-retry build after macos-26 runner acquisition failure
+retry 2 after macos-26 runner acquisition failure
