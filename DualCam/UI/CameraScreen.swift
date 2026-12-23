@@ -327,7 +327,7 @@ struct CameraScreen: View {
                                 }
                             }
                         )
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                            .transition(.move(edge: .bottom).combined(with: .opacity).combined(with: .scale(scale: 0.94, anchor: .bottom)))
                     }
 
                     BottomBar(
@@ -2268,7 +2268,7 @@ struct BottomBar: View {
     private var paramsButton: some View {
         Button {
             HapticFeedback.play(.button)
-            withAnimation(.easeInOut(duration: 0.22)) {
+            withAnimation(.spring(response: 0.40, dampingFraction: 0.76)) {
                 if showPanel && panelTab == .home {
                     showPanel = false
                 } else {
@@ -2295,7 +2295,7 @@ struct BottomBar: View {
         Button {
             guard !cam.isRecording else { return }
             HapticFeedback.play(.selection)
-            withAnimation(.easeInOut(duration: 0.15)) {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.68)) {
                 cam.captureMode = cam.captureMode == .photo ? .video : .photo
             }
         } label: {
@@ -2366,12 +2366,7 @@ struct BottomBar: View {
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture {}
-                LinearGradient(
-                    colors: [Color.black.opacity(0.0), Color.black.opacity(0.55)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .allowsHitTesting(false)
+                LiquidGlassDockBackground()
             }
         }
         .background(GeometryReader { proxy in
@@ -2567,8 +2562,10 @@ struct ZoomChips: View { // ZoomScrub v2
 private struct ShutterPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.9 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed ? 0.90 : 1)
+            .brightness(configuration.isPressed ? 0.06 : 0)
+            .shadow(color: Color.white.opacity(configuration.isPressed ? 0.20 : 0), radius: configuration.isPressed ? 10 : 0)
+            .animation(.spring(response: 0.34, dampingFraction: 0.62), value: configuration.isPressed)
     }
 }
 
@@ -2600,7 +2597,33 @@ struct ShutterButton: View {
                     .fill(Color.clear)
                     .frame(width: 76, height: 76)
                     .liquidGlassCircle(prominence: 1.2, interactive: true)
-                Circle().stroke(Color.white.opacity(0.85), lineWidth: 3).frame(width: 64, height: 64)
+                Circle()
+                    .stroke(
+                        LinearGradient(
+                            colors: [
+                                LiquidGlassOptics.rose.opacity(0.48),
+                                Color.white.opacity(0.42),
+                                LiquidGlassOptics.cyan.opacity(0.48)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 1.5
+                    )
+                    .frame(width: 75, height: 75)
+                    .blur(radius: 0.45)
+                    .offset(x: 0.5, y: -0.4)
+                    .allowsHitTesting(false)
+                Circle()
+                    .stroke(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.96), Color.white.opacity(0.76)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 3
+                    )
+                    .frame(width: 64, height: 64)
                 // Keep one shape identity across photo/video/recording states. Switching from
                 // a circle to a different shape type caused the shutter to pop instead of morph.
                 RoundedRectangle(

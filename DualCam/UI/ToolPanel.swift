@@ -69,13 +69,15 @@ struct ToolPanel: View {
         } label: {
             VStack(spacing: 6) {
                 ZStack {
-                    Circle()
-                        .fill(active ? Color.yellow.opacity(0.16) : Color.white.opacity(0.08))
-                    Circle()
-                        .strokeBorder(active ? Color.yellow.opacity(0.65) : Color.white.opacity(0.12), lineWidth: 0.8)
+                    LiquidGlassSurface(
+                        shape: Circle(),
+                        tint: active ? Color.yellow : nil,
+                        prominence: active ? 0.9 : 0.58
+                    )
                     Image(systemName: icon)
                         .font(.system(size: 22, weight: .semibold))
                         .foregroundStyle(active ? Color.yellow : Color.white)
+                        .shadow(color: active ? Color.yellow.opacity(0.35) : Color.white.opacity(0.18), radius: 5)
                 }
                 .frame(width: 56, height: 56)
                 Text(title)
@@ -155,7 +157,7 @@ struct ToolPanel: View {
                 gridButton(icon: "sun.max.fill", title: "曝光") {
                     HapticFeedback.play(.selection)
                     UserDefaults.standard.set(QuickParameter.exposure.rawValue, forKey: "dualcam.quickParameterSelected")
-                    withAnimation(.easeInOut(duration: 0.18)) { tab = .params }
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) { tab = .params }
                 }
 
                 gridButton(
@@ -164,7 +166,7 @@ struct ToolPanel: View {
                     active: cam.cfg.filter != .original
                 ) {
                     HapticFeedback.play(.selection)
-                    withAnimation(.easeInOut(duration: 0.18)) { tab = .filter }
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) { tab = .filter }
                 }
 
                 gridButton(
@@ -173,7 +175,7 @@ struct ToolPanel: View {
                     active: cam.cfg.layout != .single
                 ) {
                     HapticFeedback.play(.selection)
-                    withAnimation(.easeInOut(duration: 0.18)) { tab = .pip }
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) { tab = .pip }
                 }
 
                 gridButton(icon: "moon.stars.fill", title: "夜间") {
@@ -188,7 +190,7 @@ struct ToolPanel: View {
 
                 gridButton(icon: "gearshape.fill", title: "设置") {
                     HapticFeedback.play(.selection)
-                    withAnimation(.easeInOut(duration: 0.18)) { tab = .settings }
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) { tab = .settings }
                 }
             }
         }
@@ -204,13 +206,13 @@ struct ToolPanel: View {
                 HStack(spacing: 8) {
                     Button {
                         HapticFeedback.play(.button)
-                        withAnimation(.easeInOut(duration: 0.18)) { tab = .home }
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) { tab = .home }
                     } label: {
                         Image(systemName: "chevron.left")
                             .font(.system(size: 15, weight: .bold))
                             .foregroundStyle(Color.white)
                             .frame(width: 36, height: 36)
-                            .background(Circle().fill(Color.white.opacity(0.08)))
+                            .liquidGlassCircle(prominence: 0.6)
                     }
                     .buttonStyle(LiquidGlassPressStyle())
                     .accessibilityLabel("返回控制")
@@ -230,7 +232,7 @@ struct ToolPanel: View {
                                 .font(.system(size: 13, weight: .bold))
                                 .foregroundStyle(Color.white.opacity(0.8))
                                 .frame(width: 32, height: 32)
-                                .background(Circle().fill(Color.white.opacity(0.08)))
+                                .liquidGlassCircle(prominence: 0.6)
                         }
                         .buttonStyle(LiquidGlassPressStyle())
                         .accessibilityLabel("关闭面板")
@@ -258,7 +260,7 @@ struct ToolPanel: View {
                         ForEach(PanelTab.allCases) { item in
                             Button {
                                 if tab != item { HapticFeedback.play(.selection) }
-                                withAnimation(.easeInOut(duration: 0.18)) { tab = item }
+                                withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) { tab = item }
                             } label: {
                                 HStack(spacing: 8) {
                                     Image(systemName: item.icon)
@@ -366,7 +368,13 @@ struct LabeledSlider: View { // DialWheel v3
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Color.yellow)
                         .frame(width: 26, height: 26)
-                        .background(Color.yellow.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .background {
+                            LiquidGlassSurface(
+                                shape: RoundedRectangle(cornerRadius: 8, style: .continuous),
+                                tint: Color.yellow,
+                                prominence: 0.65
+                            )
+                        }
                 }
                 Text(title)
                     .font(.system(size: 13, weight: .semibold))
@@ -379,15 +387,17 @@ struct LabeledSlider: View { // DialWheel v3
                     .foregroundStyle(Color.white.opacity(0.92))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(Color.white.opacity(0.08), in: Capsule())
+                    .background { LiquidGlassSurface(shape: Capsule(), prominence: 0.55) }
                     .lineLimit(1)
             }
 
             GeometryReader { geo in
                 let width = max(geo.size.width, 1)
                 ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.white.opacity(0.04))
+                    LiquidGlassSurface(
+                        shape: RoundedRectangle(cornerRadius: 16, style: .continuous),
+                        prominence: 0.55
+                    )
 
                     Canvas { context, size in
                         let centerX = size.width / 2
@@ -430,13 +440,54 @@ struct LabeledSlider: View { // DialWheel v3
                         )
                     )
 
+                    // Frosted lens under the pointer: swells with press and carries chromatic edges.
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(dragging ? 0.24 : 0.14),
+                                    Color.white.opacity(dragging ? 0.08 : 0.04)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .frame(width: dragging ? 34 : 26, height: 60)
+                        .overlay {
+                            Capsule()
+                                .stroke(
+                                    LinearGradient(
+                                        colors: [
+                                            LiquidGlassOptics.rose.opacity(dragging ? 0.55 : 0.28),
+                                            Color.white.opacity(0.45),
+                                            LiquidGlassOptics.cyan.opacity(dragging ? 0.55 : 0.28)
+                                        ],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    ),
+                                    lineWidth: 1
+                                )
+                        }
+                        .blur(radius: 0.25)
+                        .shadow(color: Color.white.opacity(dragging ? 0.24 : 0.08), radius: dragging ? 10 : 4)
+                        .scaleEffect(y: dragging ? 1.04 : 1, anchor: .center)
+                        .animation(.spring(response: 0.28, dampingFraction: 0.62), value: dragging)
+                        .allowsHitTesting(false)
+
                     VStack(spacing: 2) {
                         Image(systemName: "arrowtriangle.down.fill")
                             .font(.system(size: 7, weight: .bold))
                             .foregroundStyle(Color.yellow)
                         Capsule()
-                            .fill(Color.yellow)
-                            .frame(width: 2, height: dragging ? 30 : 24)
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.95), Color.yellow, Color.yellow.opacity(0.82)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                            .frame(width: dragging ? 2.6 : 2, height: dragging ? 32 : 24)
+                            .shadow(color: Color.yellow.opacity(0.55), radius: dragging ? 7 : 3)
                     }
                     .animation(.spring(response: 0.22, dampingFraction: 0.8), value: dragging)
                 }
@@ -490,11 +541,7 @@ struct LabeledSlider: View { // DialWheel v3
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Color.white.opacity(0.12), lineWidth: 0.8)
-        )
+        .liquidGlassCard(cornerRadius: 18, prominence: 0.85, interactive: true)
         .opacity(disabled ? 0.4 : 1)
         .allowsHitTesting(!disabled)
     }
@@ -1565,14 +1612,13 @@ struct QuickParamsTab: View {
                             }
                             .foregroundStyle(isSelected ? Color.yellow : Color.white.opacity(0.82))
                             .frame(width: 62, height: 52)
-                            .background(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .fill(isSelected ? Color.yellow.opacity(0.16) : Color.white.opacity(0.06))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .stroke(isSelected ? Color.yellow.opacity(0.65) : Color.white.opacity(0.12), lineWidth: 0.8)
-                            )
+                            .background {
+                                LiquidGlassSurface(
+                                    shape: RoundedRectangle(cornerRadius: 14, style: .continuous),
+                                    tint: isSelected ? Color.yellow : nil,
+                                    prominence: isSelected ? 0.9 : 0.55
+                                )
+                            }
                         }
                         .buttonStyle(LiquidGlassPressStyle())
                     }
@@ -1604,8 +1650,7 @@ struct QuickParamsTab: View {
                     .foregroundStyle(Color.white.opacity(0.85))
                     .frame(maxWidth: .infinity)
                     .frame(height: 30)
-                    .background(Capsule().fill(Color.white.opacity(0.06)))
-                    .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 0.8))
+                    .background { LiquidGlassSurface(shape: Capsule(), prominence: 0.55) }
             }
             .buttonStyle(LiquidGlassPressStyle())
             .disabled(cam.isRecording)
@@ -1620,8 +1665,13 @@ struct QuickParamsTab: View {
                     .foregroundStyle(controlsLocked ? Color.yellow : Color.white.opacity(0.85))
                     .frame(maxWidth: .infinity)
                     .frame(height: 30)
-                    .background(Capsule().fill(controlsLocked ? Color.yellow.opacity(0.16) : Color.white.opacity(0.06)))
-                    .overlay(Capsule().stroke(controlsLocked ? Color.yellow.opacity(0.4) : Color.white.opacity(0.12), lineWidth: 0.8))
+                    .background {
+                        LiquidGlassSurface(
+                            shape: Capsule(),
+                            tint: controlsLocked ? Color.yellow : nil,
+                            prominence: controlsLocked ? 0.85 : 0.55
+                        )
+                    }
             }
             .buttonStyle(LiquidGlassPressStyle())
             .accessibilityHint(controlsLocked ? "重新启用快捷参数调节" : "禁用快捷参数调节，避免误触")
