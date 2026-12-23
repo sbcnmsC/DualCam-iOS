@@ -47,6 +47,7 @@ struct GaussianSplatViewerScreen: View {
     @State private var isAutoRotate = false
     @State private var loadStatus = "正在载入 Gaussian 场景…"
     @State private var splatCount = 0
+    @State private var sceneBounds: GaussianSceneBounds?
 
     var body: some View {
         ZStack {
@@ -57,7 +58,7 @@ struct GaussianSplatViewerScreen: View {
                 yaw: yaw,
                 pitch: pitch,
                 distance: distance,
-                target: target + SIMD3<Float>(pan.x, pan.y, 0),
+                target: cameraTarget,
                 isAutoRotate: isAutoRotate,
                 onStatus: { status, count in
                     loadStatus = status
@@ -254,8 +255,25 @@ struct GaussianSplatViewerScreen: View {
         .buttonStyle(.plain)
     }
 
+    /// 屏幕对齐的平移目标点：把平面拖动量投影到当前相机的右 / 上轴。
+    /// 之前的实现把 pan 直接加到世界 X / Y 上，环绕（yaw / pitch）之后水平拖动会斜着漂移甚至变成推拉，
+    /// 现在无论转到哪个角度，平移都严格贴着手指的屏幕方向走。
+    private var cameraTarget: SIMD3<Float> {
+        let cp = cos(pitch)
+        let forward = SIMD3<Float>(-sin(yaw) * cp, -sin(pitch), -cos(yaw) * cp)
+        let right = simd_normalize(simd_cross(forward, SIMD3<Float>(0, 1, 0)))
+        let up = simd_cross(right, forward)
+        return target + right * pan.x + up * pan.y
+    }
+
     private func setInitialCamera() {
-        let bounds = GaussianSceneBounds.read(from: url)
+        let bounds: GaussianSceneBounds
+        if let cached = sceneBounds {
+            bounds = cached
+        } else {
+            bounds = GaussianSceneBounds.read(from: url)
+            sceneBounds = bounds
+        }
         target = bounds.center
         distance = max(bounds.radius * 2.8, 0.25)
         baseDistance = distance
@@ -300,8 +318,10 @@ private struct GaussianSplatMetalView: UIViewRepresentable {
         view.depthStencilPixelFormat = .depth32Float
         view.sampleCount = 1
         view.framebufferOnly = true
-        view.enableSetNeedsDisplay = false
-        view.isPaused = false
+        // 按需渲染：只有视角变化（拖动 / 捏合 / 重置）或开启自动旋转时才出帧。
+        // 之前是常驻 60 fps 的空转循环，静止看模型、甚至被训练面板遮挡时也在持续占用 GPU。
+        view.enableSetNeedsDisplay = true
+        view.isPaused = true
         view.preferredFramesPerSecond = 60
         view.clearColor = MTLClearColor(red: 0.012, green: 0.016, blue: 0.026, alpha: 1)
 
@@ -340,6 +360,7 @@ private final class GaussianSplatMetalRenderer: NSObject, MTKViewDelegate {
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
     private let inFlight = DispatchSemaphore(value: 2)
+    private weak var view: MTKView?
 
     private var splatRenderer: SplatRenderer?
     private var drawableSize = CGSize.zero
@@ -360,6 +381,7 @@ private final class GaussianSplatMetalRenderer: NSObject, MTKViewDelegate {
         self.commandQueue = commandQueue
         self.onStatus = onStatus
         super.init()
+        self.view = view
 
         Task { [weak self] in
             await self?.loadScene(url)
@@ -367,11 +389,31 @@ private final class GaussianSplatMetalRenderer: NSObject, MTKViewDelegate {
     }
 
     func updateCamera(yaw: Float, pitch: Float, distance: Float, target: SIMD3<Float>, autoRotate: Bool) {
+        // SwiftUI 的其它状态变化（例如载入状态文案、训练进度）同样会走到 updateUIView；
+        // 只有相机参数真的变了才请求重绘，避免无意义的整帧重算。
+        let cameraChanged = abs(yaw - self.yaw) > 0.00001
+            || abs(pitch - self.pitch) > 0.00001
+            || abs(distance - self.distance) > 0.00001
+            || simd_distance(target, self.target) > 0.00001
+        let autoRotateChanged = autoRotate != self.autoRotate
+        guard cameraChanged || autoRotateChanged else { return }
+
         self.yaw = yaw
         self.pitch = pitch
         self.distance = distance
         self.target = target
         self.autoRotate = autoRotate
+
+        guard let view = self.view else { return }
+        if autoRotateChanged {
+            // 自动旋转需要连续出帧：临时切回常驻循环；关闭后再回到按需渲染。
+            lastFrameTime = CACurrentMediaTime()
+            view.enableSetNeedsDisplay = !autoRotate
+            view.isPaused = autoRotate
+        }
+        if !autoRotate {
+            view.setNeedsDisplay()
+        }
     }
 
     func stop() {
@@ -393,6 +435,7 @@ private final class GaussianSplatMetalRenderer: NSObject, MTKViewDelegate {
             try await renderer.read(from: url)
             guard !stopped else { return }
             splatRenderer = renderer
+            view?.setNeedsDisplay()
             onStatus("Metal Gaussian 渲染已就绪", renderer.splatCount)
         } catch {
             onStatus("PLY 载入失败：\(error.localizedDescription)", 0)
@@ -400,8 +443,19 @@ private final class GaussianSplatMetalRenderer: NSObject, MTKViewDelegate {
     }
 
     func draw(in view: MTKView) {
-        guard !stopped, let splatRenderer, let drawable = view.currentDrawable else { return }
-        guard inFlight.wait(timeout: .now()) == .success else { return }
+        guard !stopped else { return }
+        // 场景还在上传时先不出帧，loadScene 完成后会主动 setNeedsDisplay。
+        guard let splatRenderer else { return }
+        guard let drawable = view.currentDrawable else {
+            // 按需模式下这次请求被消耗掉了，drawable 暂不可用时补一次，避免停在旧画面。
+            if !autoRotate { view.setNeedsDisplay() }
+            return
+        }
+        guard inFlight.wait(timeout: .now()) == .success else {
+            // 前两帧还没在 GPU 上结束：下一轮再画，不丢最后一次拖动请求。
+            if !autoRotate { view.setNeedsDisplay() }
+            return
+        }
         guard let commandBuffer = commandQueue.makeCommandBuffer() else {
             inFlight.signal()
             return
@@ -468,6 +522,8 @@ private final class GaussianSplatMetalRenderer: NSObject, MTKViewDelegate {
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
         drawableSize = size
+        // 分屏 / 旋转导致 drawable 尺寸变化时，按需模式下补一帧。
+        if !autoRotate { view.setNeedsDisplay() }
     }
 
     private func cameraPosition() -> SIMD3<Float> {
