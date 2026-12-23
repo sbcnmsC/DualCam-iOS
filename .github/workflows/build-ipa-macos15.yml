@@ -1,0 +1,120 @@
+name: Build IPA Xcode26
+
+on:
+  push:
+    branches: [feat/apple-camera-redesign-2026-12-23]
+    paths:
+      - '.github/workflows/build-ipa-macos15.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: dualcam-ipa-xcode26-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 70
+    env:
+      APP_NAME: DualCam
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode 26
+        run: |
+          set -euo pipefail
+          XCODE_APP=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1 || true)
+          if [ -z "$XCODE_APP" ]; then
+            echo "::error::No Xcode 26 found on runner"
+            ls /Applications | grep -i xcode || true
+            exit 1
+          fi
+          echo "Selecting $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+
+      - name: Install build tools
+        run: brew install cmake xcodegen librsvg
+
+      - name: Build pinned on-device 3DGS engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p Vendor
+          git clone https://github.com/frs0n/msplat-ios.git Vendor/msplat-ios
+          git -C Vendor/msplat-ios checkout e8611098583059b82e0b7d35259fb4e9c42df248
+          sed -i '' 's/set(MSPLAT_METAL_LANGUAGE_STANDARD "metal4.0" CACHE STRING/set(MSPLAT_METAL_LANGUAGE_STANDARD "metal3.2" CACHE STRING/' Vendor/msplat-ios/CMakeLists.txt
+          BUILD_JOBS=4 IOS_DEPLOYMENT_TARGET=18.0 bash Vendor/msplat-ios/scripts/build-xcframework.sh
+          test -d Vendor/msplat-ios/MsplatCore.xcframework
+          test -f Vendor/msplat-ios/swift/Sources/Msplat/Resources/default-ios.metallib
+
+      - name: Render App Icon
+        run: ./scripts/generate-app-icon.sh
+
+      - name: Generate Xcode project
+        run: |
+          xcodegen generate
+          sed -i '' -E 's/objectVersion = 77;/objectVersion = 60;/; s/preferredProjectObjectVersion = 77;/preferredProjectObjectVersion = 60;/' "$APP_NAME.xcodeproj/project.pbxproj"
+
+      - name: Build unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project "$APP_NAME.xcodeproj" \
+            -scheme "$APP_NAME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build.log
+
+          APP=$(find build/DerivedData/Build/Products -maxdepth 3 -name "$APP_NAME.app" | head -n 1)
+          echo "App bundle: $APP"
+
+          BEFORE=$(du -sk "$APP" | cut -f1)
+          echo "::notice::App bundle before slimming: ${BEFORE} KB"
+          for BIN in "$APP/$APP_NAME" "$APP"/PlugIns/*.appex/*; do
+            [ -f "$BIN" ] || continue
+            if file -b "$BIN" | grep -q 'Mach-O'; then
+              echo "strip -x $BIN"
+              xcrun strip -x "$BIN"
+            fi
+          done
+          find "$APP" -type f -name '*.metallib' \( -name '*simulator*' -o -name '*macos*' \) -print -delete
+
+          AFTER=$(du -sk "$APP" | cut -f1)
+          echo "::notice::App bundle after slimming: ${AFTER} KB (saved $((BEFORE - AFTER)) KB)"
+
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry "$APP_NAME.ipa" Payload
+          ls -l "$APP_NAME.ipa" | awk '{printf "::notice::IPA size: %.2f MB\n", $5/1048576}'
+
+      - name: Annotate compiler errors
+        if: failure()
+        run: |
+          if [ -f build.log ]; then
+            grep -E "error" build.log | sort -u | head -40 | while IFS= read -r line; do echo "::error::${line}"; done
+          fi
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcode-build-log-xcode26
+          path: build.log
+          if-no-files-found: ignore
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: DualCam-ipa
+          path: DualCam.ipa
