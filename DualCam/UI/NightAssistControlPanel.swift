@@ -91,6 +91,6 @@ struct NightAssistControlPanel: View {
         }
         .padding(14)
         .frame(width: 248)
-        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .liquidGlassCard(cornerRadius: 22, prominence: 1.1)
     }
 }

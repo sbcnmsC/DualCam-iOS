@@ -668,7 +668,7 @@ struct WirelessMonitorSheet: View {
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
-            .background(Color(uiColor: .systemGroupedBackground))
+            .background(Color.clear)
             .navigationTitle("连接设备")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -739,7 +739,7 @@ struct WirelessMonitorRolePickerSheet: View {
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
-            .background(Color(uiColor: .systemGroupedBackground))
+            .background(Color.clear)
             .navigationTitle("选择共享方式")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -79,8 +79,10 @@ struct ToolPanel: View {
             .foregroundStyle(tab == item ? Color.yellow : Color.white.opacity(0.6))
             .background {
                 if tab == item {
-                    RoundedRectangle(cornerRadius: vertical ? 8 : 14)
-                        .fill(Color.white.opacity(0.12))
+                    LiquidGlassSurface(
+                        shape: RoundedRectangle(cornerRadius: vertical ? 10 : 14, style: .continuous),
+                        prominence: 0.7
+                    )
                 }
             }
         }
@@ -113,8 +115,10 @@ struct ToolPanel: View {
                                 .frame(width: 96, height: 34)
                                 .background {
                                     if tab == item {
-                                        RoundedRectangle(cornerRadius: 10)
-                                            .fill(Color.white.opacity(0.12))
+                                        LiquidGlassSurface(
+                                            shape: RoundedRectangle(cornerRadius: 10, style: .continuous),
+                                            prominence: 0.7
+                                        )
                                     }
                                 }
                             }
@@ -163,7 +167,10 @@ struct ToolPanel: View {
                             tabButton(item, vertical: false)
                         }
                     }
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 5)
+                    .liquidGlassCapsule(prominence: 0.8)
+                    .padding(.horizontal, 10)
                     .padding(.top, 10)
 
                     ScrollView {
@@ -179,7 +186,12 @@ struct ToolPanel: View {
         .environment(\.toolPanelIconRotationDegrees, 0)
         .labelStyle(RotatingSymbolLabelStyle(degrees: 0))
         .foregroundStyle(Color.white)
-        .background(RoundedRectangle(cornerRadius: 22).fill(.ultraThinMaterial))
+        .background {
+            LiquidGlassSurface(
+                shape: RoundedRectangle(cornerRadius: 22, style: .continuous),
+                prominence: 1.3
+            )
+        }
         .padding(.horizontal, isLandscape ? 4 : 8)
         .padding(.bottom, 4)
     }
@@ -214,6 +226,7 @@ struct LabeledSlider: View {
                 // Give one short confirmation when the adjustment finishes, never on every drag frame.
                 if !editing { HapticFeedback.play(.selection) }
             })
+                .tint(Color.yellow)
                 .accessibilityLabel(title)
                 .accessibilityValue(valueText)
             Text(valueText)
@@ -283,7 +296,7 @@ struct PiPTab: View {
                         .font(.system(size: 13, weight: .semibold))
                         .frame(maxWidth: .infinity)
                         .frame(height: 34)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.12)))
+                        .liquidGlassCard(cornerRadius: 10, prominence: 0.75)
                 }
                 .buttonStyle(.plain)
             }
@@ -357,7 +370,7 @@ struct FilterTab: View {
                         .foregroundStyle(Color.white.opacity(0.85))
                         .frame(maxWidth: .infinity)
                         .frame(height: 36)
-                        .background(Capsule().fill(Color.white.opacity(0.12)))
+                        .liquidGlassCapsule(prominence: 0.75)
                 }
                 .buttonStyle(.plain)
                 .disabled(!hasPendingChanges)
@@ -371,7 +384,13 @@ struct FilterTab: View {
                         .foregroundStyle(hasPendingChanges ? Color.black : Color.white.opacity(0.6))
                         .frame(maxWidth: .infinity)
                         .frame(height: 36)
-                        .background(Capsule().fill(hasPendingChanges ? Color.yellow : Color.white.opacity(0.12)))
+                        .background {
+                            if hasPendingChanges {
+                                Capsule().fill(Color.yellow)
+                            } else {
+                                LiquidGlassSurface(shape: Capsule(), prominence: 0.75)
+                            }
+                        }
                 }
                 .buttonStyle(.plain)
                 .disabled(!hasPendingChanges)
@@ -605,7 +624,7 @@ struct ParamsTab: View {
                 }
             }
             .padding(10)
-            .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.06)))
+            .liquidGlassCard(cornerRadius: 14, prominence: 0.8)
 
             VStack(alignment: .leading, spacing: 9) {
                 HStack {
@@ -644,7 +663,7 @@ struct ParamsTab: View {
                     .foregroundStyle(Color.white.opacity(0.6))
             }
             .padding(10)
-            .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.06)))
+            .liquidGlassCard(cornerRadius: 14, prominence: 0.8)
 
             VStack(alignment: .leading, spacing: 9) {
                 Label("白平衡", systemImage: "thermometer.medium")
@@ -663,7 +682,7 @@ struct ParamsTab: View {
                 }
             }
             .padding(10)
-            .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.06)))
+            .liquidGlassCard(cornerRadius: 14, prominence: 0.8)
 
             LabeledSlider(icon: "plus.magnifyingglass", title: "变焦",
                           value: Binding(
@@ -729,8 +748,7 @@ private struct NativeSettingsSection<Content: View>: View {
             VStack(spacing: 0) {
                 content
             }
-            .background(Color(uiColor: .secondarySystemGroupedBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .liquidGlassCard(cornerRadius: 10, prominence: 0.7)
             if let footer {
                 Text(footer)
                     .font(.system(size: 13))
@@ -857,7 +875,6 @@ struct SettingsTab: View {
     @AppStorage("dualcam.sound.shutter") private var shutterSoundEnabled = true
     @AppStorage("dualcam.sound.recordingStart") private var recordingStartSoundEnabled = true
     @AppStorage("dualcam.sound.recordingStop") private var recordingStopSoundEnabled = true
-    @AppStorage("dualcam.sound.shutterStyle") private var shutterStyleRaw = ShutterSoundStyle.native.rawValue
     @AppStorage("dualcam.haptics.enabled") private var hapticsEnabled = true
     @AppStorage("dualcam.dismissOnBlankTap") private var dismissOnBlankTap = true
     @AppStorage("dualcam.adjustmentHandedness") private var leftHandedAdjustments = false
@@ -950,14 +967,8 @@ struct SettingsTab: View {
                 NativeSettingsToggle(title: "三分参考线", isOn: $cam.cfg.showGrid, showsDivider: false)
             }
 
-            NativeSettingsSection("提示音", footer: "关闭总开关会静音所有操作提示，不影响视频麦克风录音。选择快门提示声后会立即试听。") {
+            NativeSettingsSection("提示音", footer: "关闭总开关会静音所有操作提示，不影响视频麦克风录音。快门、开始录像和结束录像均使用 iOS 系统原生音效。") {
                 NativeSettingsToggle(title: "启用全部提示音", isOn: $cueSoundsEnabled)
-                NativeSettingsPickerRow(
-                    title: "快门提示声",
-                    options: ShutterSoundStyle.allCases.map { (value: $0.rawValue, label: $0.rawValue) },
-                    selection: $shutterStyleRaw,
-                    disabled: !cueSoundsEnabled
-                )
                 NativeSettingsButtonRow(title: "试听快门提示声", icon: "play.circle.fill") {
                     CaptureCuePlayer.shared.previewShutter()
                 }
@@ -991,10 +1002,6 @@ struct SettingsTab: View {
         .onChange(of: cam.cfg.showGrid) { _, _ in HapticFeedback.play(.selection) }
         .onChange(of: hapticsEnabled) { _, enabled in
             if enabled { HapticFeedback.play(.selection) }
-        }
-        .onChange(of: shutterStyleRaw) { _, _ in
-            HapticFeedback.play(.selection)
-            CaptureCuePlayer.shared.previewShutter()
         }
     }
 }
@@ -1224,10 +1231,11 @@ struct QuickParamsTab: View {
                                     .foregroundStyle(parameter == item ? Color.yellow : Color.white.opacity(0.85))
                                     .padding(.horizontal, 13)
                                     .frame(height: 42)
-                                    .background(RoundedRectangle(cornerRadius: 14)
-                                        .fill(parameter == item ? Color.yellow.opacity(0.14) : Color.white.opacity(0.06)))
-                                    .overlay(RoundedRectangle(cornerRadius: 14)
-                                        .stroke(parameter == item ? Color.yellow.opacity(0.7) : Color.clear, lineWidth: 1))
+                                    .liquidGlassCard(
+                                        cornerRadius: 14,
+                                        tint: parameter == item ? Color.yellow : nil,
+                                        prominence: parameter == item ? 0.95 : 0.65
+                                    )
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -1284,10 +1292,11 @@ VStack(alignment: .leading, spacing: 9) {
                                     }
                                     .foregroundStyle(parameter == item ? Color.yellow : Color.white.opacity(0.85))
                                     .frame(width: 59, height: 49)
-                                    .background(RoundedRectangle(cornerRadius: 10)
-                                        .fill(parameter == item ? Color.yellow.opacity(0.14) : Color.white.opacity(0.06)))
-                                    .overlay(RoundedRectangle(cornerRadius: 10)
-                                        .stroke(parameter == item ? Color.yellow.opacity(0.75) : Color.clear, lineWidth: 1))
+                                    .liquidGlassCard(
+                                        cornerRadius: 10,
+                                        tint: parameter == item ? Color.yellow : nil,
+                                        prominence: parameter == item ? 0.95 : 0.65
+                                    )
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -1317,7 +1326,7 @@ VStack(alignment: .leading, spacing: 9) {
                     .font(.system(size: 11, weight: .semibold))
                     .frame(maxWidth: .infinity)
                     .frame(height: 32)
-                    .background(Capsule().fill(Color.white.opacity(0.06)))
+                    .liquidGlassCapsule(prominence: 0.7)
             }
             .buttonStyle(.plain)
             .disabled(cam.isRecording)
@@ -1439,7 +1448,7 @@ VStack(alignment: .leading, spacing: 9) {
                         .opacity(info.supportsManualFocus ? 1 : 0.4)
                     }
                     .padding(3)
-                    .background(Capsule().fill(Color.white.opacity(0.06)))
+                    .liquidGlassCapsule(prominence: 0.7)
                 }
 
                 if st.manualFocus {
@@ -1458,7 +1467,7 @@ VStack(alignment: .leading, spacing: 9) {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 9)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.06)))
+                    .liquidGlassCard(cornerRadius: 10, prominence: 0.7)
                 }
             }
         case .whiteBalance:
@@ -1480,7 +1489,7 @@ VStack(alignment: .leading, spacing: 9) {
                     .font(.system(size: 11, weight: .medium))
                     .frame(maxWidth: .infinity)
                     .frame(height: 30)
-                    .background(Capsule().fill(Color.white.opacity(0.06)))
+                    .liquidGlassCapsule(prominence: 0.7)
             }
             .buttonStyle(.plain)
         case .zoom:

@@ -435,8 +435,7 @@ struct CameraScreen: View {
                                 .font(.system(size: 15, weight: .bold))
                                 .foregroundStyle(.white)
                                 .frame(width: 44, height: 44)
-                                .background(.ultraThinMaterial, in: Circle())
-                                .overlay(Circle().stroke(Color.white.opacity(0.3), lineWidth: 1))
+                                .liquidGlassCircle(prominence: 1)
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
@@ -546,7 +545,8 @@ struct CameraScreen: View {
                 .environmentObject(cam)
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
-                .presentationCornerRadius(28)
+                .presentationCornerRadius(40)
+                .presentationBackground(.ultraThinMaterial)
 
             case .rolePicker:
                 WirelessMonitorRolePickerSheet(
@@ -568,7 +568,8 @@ struct CameraScreen: View {
                 )
                 .presentationDetents([.medium, .large], selection: $wirelessRolePickerDetent)
                 .presentationDragIndicator(.visible)
-                .presentationCornerRadius(28)
+                .presentationCornerRadius(40)
+                .presentationBackground(.ultraThinMaterial)
             }
         }
         .fullScreenCover(isPresented: $showCreativeGallery) {
@@ -1449,8 +1450,8 @@ struct PiPOverlay: View {
                 .animation(.smooth(duration: 0.28), value: iconRotationDegrees)
                 .font(.system(size: 11, weight: .bold))
                 .foregroundStyle(Color.white)
-                .frame(width: 24, height: 24)
-                .background(Circle().fill(Color.black.opacity(0.45)))
+                .frame(width: 28, height: 28)
+                .liquidGlassCircle(prominence: 0.7)
                 .padding(4)
                 .contentShape(Circle())
                 .gesture(resizeGesture)
@@ -1698,7 +1699,8 @@ struct TimerSettingsOverlay: View {
                         Image(systemName: "minus")
                             .rotationEffect(.degrees(iconRotationDegrees))
                             .animation(.smooth(duration: 0.28), value: iconRotationDegrees)
-                            .frame(width: 40, height: 40)
+                                    .frame(width: 40, height: 40)
+                            .liquidGlassCircle(prominence: 0.8)
                     }
                     Text("\(timerDraft) 秒")
                         .font(.system(size: 28, weight: .semibold, design: .rounded))
@@ -1712,6 +1714,7 @@ struct TimerSettingsOverlay: View {
                             .rotationEffect(.degrees(iconRotationDegrees))
                             .animation(.smooth(duration: 0.28), value: iconRotationDegrees)
                             .frame(width: 40, height: 40)
+                            .liquidGlassCircle(prominence: 0.8)
                     }
                 }
                 Slider(
@@ -1728,7 +1731,7 @@ struct TimerSettingsOverlay: View {
                         isPresented = false
                     }
                     .frame(maxWidth: .infinity).padding(.vertical, 11)
-                    .background(Color.white.opacity(0.12), in: Capsule())
+                    .liquidGlassCapsule(prominence: 0.85)
                     Button("确定") {
                         HapticFeedback.play(.success)
                         cam.timerSeconds = timerDraft
@@ -1737,12 +1740,12 @@ struct TimerSettingsOverlay: View {
                     .frame(maxWidth: .infinity).padding(.vertical, 11)
                     .background(Color.yellow, in: Capsule())
                     .foregroundStyle(Color.black)
+                    .shadow(color: Color.yellow.opacity(0.3), radius: 10, x: 0, y: 4)
                 }
             }
             .padding(20)
             .frame(maxWidth: 310)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22))
-            .overlay(RoundedRectangle(cornerRadius: 22).stroke(Color.white.opacity(0.12), lineWidth: 1))
+            .liquidGlassCard(cornerRadius: 22, prominence: 1.25)
             .padding(.horizontal, 28)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1809,7 +1812,7 @@ struct TopBar: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, 12)
                 .frame(height: 30)
-                .background(Capsule().fill(Color.red.opacity(0.85)))
+                .liquidGlassCapsule(tint: Color.red, prominence: 0.9)
             } else {
                 GeometryReader { geometry in
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -1844,7 +1847,7 @@ struct TopBar: View {
                                         .font(.system(size: compactLayout ? 23 : 27, weight: .semibold))
                                         .foregroundStyle(Color.white)
                                         .frame(width: compactLayout ? 28 : 32, height: compactLayout ? 28 : 32)
-                                        .background(Circle().fill(Color.white.opacity(0.06)))
+                                        .liquidGlassCircle(prominence: 0.75)
                                 }
                                 .disabled(availableActionKeys.isEmpty)
                                 .accessibilityLabel("添加按钮或独立参数")
@@ -2041,8 +2044,8 @@ struct TopBar: View {
                 .font(.system(size: compactLayout ? 16 : 18, weight: .semibold))
                 .foregroundStyle(active ? activeTint : Color.white)
                 .frame(width: actionIconSize, height: actionIconSize)
-                // 极简：常态是裸图标（无圆底、无描边），只有进入自定义可拖拽态时才给浅圆底。
-                .background(Circle().fill(isCustomizing ? Color.white.opacity(0.12) : Color.clear))
+                // iOS 26 液态玻璃：顶栏工具是独立悬浮的玻璃圆形按钮。
+                .liquidGlassCircle(tint: active ? activeTint : nil, prominence: isCustomizing ? 0.95 : 0.8)
                 .overlay(alignment: .topTrailing) {
                     if let badge, !isCustomizing {
                         Text(badge).font(.system(size: 11, weight: .bold, design: .rounded))
@@ -2221,7 +2224,7 @@ struct BottomBar: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(Color.white)
                 .frame(width: sideButtonSize, height: sideButtonSize)
-                .background(Circle().fill(Color.white.opacity(0.12)))
+                .liquidGlassCircle(prominence: 1)
         }
         .buttonStyle(.plain)
         .disabled(cam.isCapturingPhoto)
@@ -2252,7 +2255,7 @@ struct BottomBar: View {
                 .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(showPanel && panelTab == .params ? Color.yellow : Color.white)
                 .frame(width: sideButtonSize, height: sideButtonSize)
-                .background(Circle().fill(Color.white.opacity(0.12)))
+                .liquidGlassCircle(tint: showPanel && panelTab == .params ? Color.yellow : nil, prominence: 1)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("快捷参数")
@@ -2275,7 +2278,7 @@ struct BottomBar: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(cam.captureMode == .photo ? Color.white : Color.red)
                 .frame(width: sideButtonSize, height: sideButtonSize)
-                .background(Circle().fill(Color.white.opacity(0.12)))
+                .liquidGlassCircle(tint: cam.captureMode == .photo ? nil : Color.red, prominence: 1)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -2331,7 +2334,7 @@ struct BottomBar: View {
         .padding(.bottom, bottomDockPadding)
         .background {
             LinearGradient(
-                colors: [Color.black.opacity(0.02), Color.black.opacity(0.72)],
+                colors: [Color.black.opacity(0.0), Color.black.opacity(0.55)],
                 startPoint: .top,
                 endPoint: .bottom
             )
@@ -2360,18 +2363,20 @@ struct ThumbnailButton: View {
                     if let img = cam.lastThumb {
                         Image(uiImage: img).resizable().scaledToFill()
                     } else {
-                        Color.white.opacity(0.12)
+                        Color.clear
                             .overlay {
                                 Image(systemName: "photo.on.rectangle.angled")
                                     .rotationEffect(.degrees(iconRotationDegrees))
                                     .animation(.smooth(duration: 0.28), value: iconRotationDegrees)
                                     .font(.system(size: 20, weight: .medium))
-                                    .foregroundStyle(Color.white.opacity(0.6))
+                                    .foregroundStyle(Color.white.opacity(0.85))
                             }
                     }
                 }
                 .frame(width: 48, height: 48)
                 .clipShape(Circle())
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.3), lineWidth: 1))
+                .liquidGlassCircle(prominence: 0.85)
 
                 Image(systemName: "square.stack")
                     .rotationEffect(.degrees(iconRotationDegrees))
@@ -2426,14 +2431,22 @@ struct ZoomChips: View {
                         .font(.system(size: selected ? 14 : 13, weight: .semibold))
                         .foregroundStyle(selected ? Color.yellow : Color.white)
                         .frame(width: selected ? 46 : 38, height: selected ? 46 : 38)
-                        .background(Circle().fill(Color.black.opacity(selected ? 0.55 : 0)))
+                        .background {
+                            if selected {
+                                LiquidGlassSurface(shape: Circle(), tint: Color.yellow, prominence: 0.7)
+                            }
+                        }
                 }
                 .buttonStyle(.plain)
                 .disabled(cam.isRecording)
             }
         }
         .padding(4)
-        .background(Capsule().fill(Color.black.opacity(stops.isEmpty ? 0 : 0.28)))
+        .background {
+            if !stops.isEmpty {
+                LiquidGlassSurface(shape: Capsule(), prominence: 0.95)
+            }
+        }
     }
     private func activeIndex(stops: [ZoomStop], current: CGFloat) -> Int? {
         guard !stops.isEmpty else { return nil }
@@ -2482,7 +2495,21 @@ struct ShutterButton: View {
             }
         } label: {
             ZStack {
-                Circle().stroke(Color.white, lineWidth: 4).frame(width: 76, height: 76)
+                Circle()
+                    .fill(.ultraThinMaterial)
+                    .frame(width: 76, height: 76)
+                    .overlay(
+                        Circle().strokeBorder(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.85), Color.white.opacity(0.3), Color.white.opacity(0.6)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1.5
+                        )
+                    )
+                    .shadow(color: Color.black.opacity(0.35), radius: 14, x: 0, y: 6)
+                Circle().stroke(Color.white.opacity(0.85), lineWidth: 3).frame(width: 64, height: 64)
                 // Keep one shape identity across photo/video/recording states. Switching from
                 // a circle to a different shape type caused the shutter to pop instead of morph.
                 RoundedRectangle(
@@ -2577,9 +2604,11 @@ struct OverlayLayer: View {
                     Text(text)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Color.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(Capsule().fill(Color.black.opacity(0.7)))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .liquidGlassCapsule(prominence: 1.1)
+                        .padding(.horizontal, 24)
                         .padding(.top, topSafeAreaInset + 64)
                     Spacer()
                 }
