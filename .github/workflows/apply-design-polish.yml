@@ -11,6 +11,7 @@ on:
       - design/apple-minimal-2026-12-23
       - feat/photo-max-resolution-2026-12-23
       - feat/native-settings-ccd-2026-12-23
+      - feat/liquid-glass-native-cues-2026-12-23
     paths:
       - 'scripts/design_patches/**'
       - '.github/workflows/apply-design-polish.yml'
@@ -38,7 +39,14 @@ jobs:
           python-version: '3.12'
 
       - name: Apply design patches
-        run: python3 scripts/design_patches/run_all.py
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_NAME}" = "feat/liquid-glass-native-cues-2026-12-23" ]; then
+            python3 scripts/design_patches/09_liquid_glass.py
+            python3 scripts/design_patches/10_native_cues.py
+          else
+            python3 scripts/design_patches/run_all.py
+          fi
 
       - name: Show change summary
         run: |
@@ -50,7 +58,12 @@ jobs:
         run: |
           set -euo pipefail
           before=$(git diff | sha256sum)
-          python3 scripts/design_patches/run_all.py
+          if [ "${GITHUB_REF_NAME}" = "feat/liquid-glass-native-cues-2026-12-23" ]; then
+            python3 scripts/design_patches/09_liquid_glass.py
+            python3 scripts/design_patches/10_native_cues.py
+          else
+            python3 scripts/design_patches/run_all.py
+          fi
           after=$(git diff | sha256sum)
           if [ "$before" != "$after" ]; then
             echo "::error title=design-patch::second pass produced additional changes"

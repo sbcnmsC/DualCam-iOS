@@ -13,8 +13,10 @@ commits the patched `DualCam/**` sources back to the branch, then dispatches `bu
 | `06_ccd_filters.py` | 新增滤镜：`CCD 复古`、`CCD 暖调`、`拍立得`、`千禧`（高光/阴影压缩、鲜艳度、色彩矩阵偏色与暗角，自动进入滤镜条、缩略图与无线监看） |
 | `07_shutter_sound.py` | 快门提示声多风格：系统原生快门（AudioServices 1108）、机械快门、复古 CCD、清脆；程序化合成双帘瞬态/带通噪声/衰减共振并缓存 WAV；新增 `previewShutter()` 供设置页试听，录像起止提示音保持不变 |
 | `08_native_settings.py` | 设置页改为 iPhone 原生设置风格：inset grouped 卡片、系统语义色、系统绿开关、系统蓝菜单选择与蓝色操作行、脚注说明；新增「提示音」分组（总开关 / 快门提示声选择 / 试听 / 拍照与录像提示音）；快捷栏偏好分组同步原生风格 |
+| `09_liquid_glass.py` | iOS 26 液态玻璃设计系统（`LiquidGlass.swift`：动态模糊、顶部高光、折射描边、柔和投影）；相机顶栏/底栏、变焦条、快门光环、Toast、定时器、画中画手柄、工具面板、设置卡片、夜间补光与无线面板统一为悬浮玻璃质感；滑块使用系统黄强调色 |
+| `10_native_cues.py` | 所有提示音改为 iOS 原生系统音效：快门 1108、开始录像 1113、结束录像 1114（AudioServices），移除程序化合成与快门风格选择，设置页仅保留提示音开关与原生试听 |
 
 Re-running is safe: every edit is a fixed point, so an already patched tree produces no diff.
 To request a fresh IPA without editing code, bump the `Touch to rebuild` date below and push.
 
-Touch to rebuild: 2026-12-23 · rebuild 3
+Touch to rebuild: 2026-12-23 · rebuild 4
