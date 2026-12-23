@@ -2446,11 +2446,15 @@ struct ThumbnailButton: View {
 }
 
 /// 焦段条：.5  1×  2  5。支持点按与横向滑动切换；横向拖动超过阈值才切换焦段，避免误触。
-struct ZoomChips: View { // ZoomScrub v2
+struct ZoomChips: View { // ZoomScrub v18: liquid lens
     @EnvironmentObject private var cam: CameraManager
     @State private var pressedIndex: Int? = nil
     @State private var didCrossDragThreshold = false
     @State private var lastCommittedIndex: Int? = nil
+    // Liquid lens state: follows the finger continuously, stretches while travelling, then
+    // springs onto the chosen zoom stop on release.
+    @State private var dragX: CGFloat? = nil
+    @State private var dragStretch: CGFloat = 0
 
     private let slotSize: CGFloat = 44
     private let barPadding: CGFloat = 4
@@ -2468,15 +2472,56 @@ struct ZoomChips: View { // ZoomScrub v2
                     .font(.system(size: selected ? 14 : 13, weight: .semibold))
                     .foregroundStyle(selected ? Color.yellow : Color.white)
                     .frame(width: slotSize, height: slotSize)
-                    .background {
-                        if selected {
-                            LiquidGlassSurface(shape: Circle(), prominence: 0.72)
-                        }
-                    }
                     .contentShape(Circle())
             }
         }
         .padding(barPadding)
+        .background {
+            GeometryReader { geo in
+                let fallbackIndex = CGFloat(active ?? 0)
+                let restingX = barPadding + slotSize * (fallbackIndex + 0.5)
+                let blobX = dragX ?? restingX
+                let stretch = min(dragStretch, 10)
+                let blobWidth = slotSize - 3 + stretch
+                let blobHeight = slotSize - 3 - stretch * 0.45
+                ZStack {
+                    LiquidGlassSurface(shape: Capsule(), prominence: 0.82)
+                    // Wet specular highlight and thin prism rim: gives the mover a liquid-lens
+                    // body instead of a flat on/off selection circle.
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.24), Color.clear, Color.white.opacity(0.05)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                    Capsule()
+                        .stroke(
+                            LinearGradient(
+                                colors: [
+                                    LiquidGlassOptics.rose.opacity(0.42),
+                                    Color.white.opacity(0.58),
+                                    LiquidGlassOptics.cyan.opacity(0.42)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 0.9
+                        )
+                }
+                .frame(width: blobWidth, height: blobHeight)
+                .scaleEffect(y: dragX == nil ? 1 : 0.97)
+                .position(x: blobX, y: geo.size.height / 2)
+                .animation(
+                    dragX == nil
+                        ? .spring(response: 0.34, dampingFraction: 0.68)
+                        : .interactiveSpring(response: 0.16, dampingFraction: 0.84),
+                    value: blobX
+                )
+                .animation(.spring(response: 0.28, dampingFraction: 0.7), value: stretch)
+            }
+        }
         .liquidGlassCapsule(prominence: 1.0)
         .contentShape(Capsule())
         .highPriorityGesture(
@@ -2508,10 +2553,19 @@ struct ZoomChips: View { // ZoomScrub v2
         return min(max(raw, 0), count - 1)
     }
 
+    private func clampedX(_ x: CGFloat, count: Int) -> CGFloat {
+        guard count > 0 else { return barPadding + slotSize / 2 }
+        let lower = barPadding + slotSize / 2
+        let upper = barPadding + slotSize * (CGFloat(count) - 0.5)
+        return min(max(x, lower), upper)
+    }
+
     private func handleChanged(_ value: DragGesture.Value, stops: [ZoomStop]) {
         guard !stops.isEmpty else { return }
         if pressedIndex == nil {
             pressedIndex = index(at: value.startLocation, count: stops.count)
+            dragX = clampedX(value.startLocation.x, count: stops.count)
+            dragStretch = 0
             didCrossDragThreshold = false
             lastCommittedIndex = nil
         }
@@ -2521,6 +2575,13 @@ struct ZoomChips: View { // ZoomScrub v2
         guard didCrossDragThreshold else { return }
         let idx = index(at: value.location, count: stops.count)
         pressedIndex = idx
+        let nextX = clampedX(value.location.x, count: stops.count)
+        if let previousX = dragX {
+            // Momentum-like stretch: fast travel draws the glass into a capsule, stopping lets
+            // it relax back into a circle without needing a timer.
+            dragStretch = min(max(dragStretch * 0.5 + abs(nextX - previousX) * 0.7, 0), 10)
+        }
+        dragX = nextX
         guard idx != lastCommittedIndex else { return }
         lastCommittedIndex = idx
         cam.selectStop(stops[idx])
@@ -2529,6 +2590,8 @@ struct ZoomChips: View { // ZoomScrub v2
     private func handleEnded(_ value: DragGesture.Value, stops: [ZoomStop]) {
         defer {
             pressedIndex = nil
+            dragX = nil
+            dragStretch = 0
             didCrossDragThreshold = false
             lastCommittedIndex = nil
         }

@@ -1466,6 +1466,7 @@ struct QuickParamsTab: View {
     @AppStorage("dualcam.haptics.enabled") private var hapticsEnabled = true
     @State private var pendingFilter: FilterKind = .original
     @State private var pendingFilterIntensity: Double = 1
+    @Namespace private var tileSelectionNamespace
 
     private var selected: QuickParameter { QuickParameter(rawValue: selectedParameterName) ?? .exposure }
 
@@ -1622,7 +1623,9 @@ struct QuickParamsTab: View {
                         let isSelected = parameter == item
                         Button {
                             if !isSelected { HapticFeedback.play(.selection) }
-                            withAnimation(.easeOut(duration: 0.16)) { selectedParameterName = item.rawValue }
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
+                                selectedParameterName = item.rawValue
+                            }
                         } label: {
                             VStack(spacing: 3) {
                                 Image(systemName: item.icon)
@@ -1637,10 +1640,15 @@ struct QuickParamsTab: View {
                             .foregroundStyle(isSelected ? Color.yellow : Color.white.opacity(0.78))
                             .frame(width: 58, height: 46)
                             .background {
-                                LiquidGlassSurface(
-                                    shape: RoundedRectangle(cornerRadius: 13, style: .continuous),
-                                    prominence: isSelected ? 0.9 : 0.52
-                                )
+                                if isSelected {
+                                    // One glass lens slides between tiles as categories switch,
+                                    // instead of each tile flashing its own static background.
+                                    LiquidGlassSurface(
+                                        shape: RoundedRectangle(cornerRadius: 13, style: .continuous),
+                                        prominence: 0.9
+                                    )
+                                    .matchedGeometryEffect(id: "quickParamSelectedTile", in: tileSelectionNamespace)
+                                }
                             }
                         }
                         .buttonStyle(LiquidGlassPressStyle())
