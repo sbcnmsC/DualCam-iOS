@@ -39,21 +39,28 @@ struct ToolPanel: View {
         switch tab {
         case .home: return "控制"
         case .pip: return "双摄"
-        case .filter: return "滤镜"
-        case .params: return "参数"
-        case .settings: return "设置"
+        default: return tab.rawValue
         }
     }
 
+    @ViewBuilder
     private var selectedContent: some View {
-        Group {
-            switch tab {
-            case .home: EmptyView()
-            case .pip: PiPTab()
-            case .filter: FilterTab()
-            case .params: QuickParamsTab(isLandscape: isLandscape, rotationDegrees: rotationDegrees)
-            case .settings: SettingsTab()
-            }
+        switch tab {
+        case .home: EmptyView()
+        case .capture: CaptureGridPage(
+            isLandscape: isLandscape,
+            onTimerTap: onTimerTap,
+            onNightAssistTap: onNightAssistTap,
+            onClose: onClose
+        )
+        case .pip: PiPTab()
+        case .filter: FilterTab()
+        case .params: QuickParamsTab(isLandscape: isLandscape, rotationDegrees: rotationDegrees)
+        case .settings: SettingsHubPage(tab: $tab)
+        case .settingsCapture: SettingsCapturePage()
+        case .sound: SoundSettingsPage()
+        case .interaction: InteractionSettingsPage()
+        case .quickBar: QuickBarSettingsPage()
         }
     }
 
@@ -94,108 +101,7 @@ struct ToolPanel: View {
     }
 
     private var gridContent: some View {
-        VStack(spacing: 12) {
-            Capsule()
-                .fill(Color.white.opacity(0.3))
-                .frame(width: 36, height: 4)
-                .padding(.top, 8)
-
-            LazyVGrid(
-                columns: [
-                    GridItem(.flexible(), spacing: 10),
-                    GridItem(.flexible(), spacing: 10),
-                    GridItem(.flexible(), spacing: 10)
-                ],
-                spacing: 14
-            ) {
-                gridButton(
-                    icon: cam.flashEnabled ? "bolt.fill" : "bolt.slash.fill",
-                    title: "闪光灯",
-                    active: cam.flashEnabled
-                ) {
-                    HapticFeedback.play(.button)
-                    cam.flashEnabled.toggle()
-                }
-
-                gridButton(
-                    icon: cam.cfg.livePhoto ? "livephoto" : "livephoto.slash",
-                    title: "实况",
-                    active: cam.cfg.livePhoto && cam.captureMode == .photo,
-                    disabled: !cam.canToggleLivePhoto
-                ) {
-                    HapticFeedback.play(.selection)
-                    cam.setLivePhotoEnabled(!cam.cfg.livePhoto)
-                }
-
-                gridButton(
-                    icon: "aspectratio",
-                    title: "宽高比",
-                    active: cam.cfg.aspect != .free
-                ) {
-                    let all = CanvasAspect.allCases
-                    let index = all.firstIndex(of: cam.cfg.aspect) ?? 0
-                    let next = all[(index + 1) % all.count]
-                    cam.cfg.aspect = next
-                    HapticFeedback.play(.selection)
-                    cam.showToast("画幅：\(next.rawValue)")
-                }
-
-                gridButton(
-                    icon: "timer",
-                    title: "计时器",
-                    active: cam.timerSeconds > 0
-                ) {
-                    HapticFeedback.play(.button)
-                    if let onTimerTap {
-                        onClose?()
-                        onTimerTap()
-                    } else {
-                        cam.timerSeconds = cam.timerSeconds == 0 ? 3 : (cam.timerSeconds == 3 ? 10 : 0)
-                    }
-                }
-
-                gridButton(icon: "sun.max.fill", title: "曝光") {
-                    HapticFeedback.play(.selection)
-                    UserDefaults.standard.set(QuickParameter.exposure.rawValue, forKey: "dualcam.quickParameterSelected")
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) { tab = .params }
-                }
-
-                gridButton(
-                    icon: "camera.filters",
-                    title: "滤镜",
-                    active: cam.cfg.filter != .original
-                ) {
-                    HapticFeedback.play(.selection)
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) { tab = .filter }
-                }
-
-                gridButton(
-                    icon: "pip",
-                    title: "双摄",
-                    active: cam.cfg.layout != .single
-                ) {
-                    HapticFeedback.play(.selection)
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) { tab = .pip }
-                }
-
-                gridButton(icon: "moon.stars.fill", title: "夜间") {
-                    HapticFeedback.play(.selection)
-                    if let onNightAssistTap {
-                        onClose?()
-                        onNightAssistTap()
-                    } else {
-                        cam.flashEnabled.toggle()
-                    }
-                }
-
-                gridButton(icon: "gearshape.fill", title: "设置") {
-                    HapticFeedback.play(.selection)
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) { tab = .settings }
-                }
-            }
-        }
-        .padding(.horizontal, 18)
-        .padding(.bottom, 16)
+        ControlCenterHubGrid(tab: $tab)
     }
 
     private var portraitContent: some View {
@@ -206,7 +112,9 @@ struct ToolPanel: View {
                 HStack(spacing: 8) {
                     Button {
                         HapticFeedback.play(.button)
-                        withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) { tab = .home }
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                            tab = tab.isSettingsChild ? .settings : .home
+                        }
                     } label: {
                         Image(systemName: "chevron.left")
                             .font(.system(size: 15, weight: .bold))
@@ -257,7 +165,7 @@ struct ToolPanel: View {
             if isLandscape {
                 HStack(spacing: 8) {
                     VStack(spacing: 5) {
-                        ForEach(PanelTab.allCases) { item in
+                        ForEach(PanelTab.primaryTabs) { item in
                             Button {
                                 if tab != item { HapticFeedback.play(.selection) }
                                 withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) { tab = item }
@@ -338,6 +246,385 @@ struct ToolPanel: View {
         .liquidGlassCard(cornerRadius: 28, prominence: 1.2)
         .padding(.horizontal, isLandscape ? 4 : 8)
         .padding(.bottom, 4)
+    }
+}
+
+// MARK: - 控制中心多页面导航（v19）
+
+/// Root page opened by the bottom-bar sliders button: a clean 3×3 hub where every tile
+/// opens its own dedicated page instead of mixing controls and settings in one panel.
+private struct ControlCenterHubGrid: View {
+    @EnvironmentObject private var cam: CameraManager
+    @Binding var tab: PanelTab
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Capsule()
+                .fill(Color.white.opacity(0.3))
+                .frame(width: 36, height: 4)
+                .padding(.top, 8)
+
+            LazyVGrid(
+                columns: [
+                    GridItem(.flexible(), spacing: 10),
+                    GridItem(.flexible(), spacing: 10),
+                    GridItem(.flexible(), spacing: 10)
+                ],
+                spacing: 10
+            ) {
+                ForEach(PanelTab.hubPages) { item in
+                    Button {
+                        HapticFeedback.play(.selection)
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                            tab = item
+                        }
+                    } label: {
+                        VStack(spacing: 5) {
+                            Image(systemName: item.icon)
+                                .font(.system(size: 19, weight: .semibold))
+                                .foregroundStyle(Color.white)
+                            Text(item.rawValue)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(Color.white.opacity(0.9))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 54)
+                        .background {
+                            LiquidGlassSurface(
+                                shape: RoundedRectangle(cornerRadius: 16, style: .continuous),
+                                prominence: 0.58
+                            )
+                        }
+                    }
+                    .buttonStyle(LiquidGlassPressStyle())
+                }
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.bottom, 16)
+    }
+}
+
+/// Dedicated capture page: a compact 3×3 multi-grid of on/off camera controls.
+struct CaptureGridPage: View {
+    @EnvironmentObject private var cam: CameraManager
+    var isLandscape: Bool = false
+    var onTimerTap: (() -> Void)? = nil
+    var onNightAssistTap: (() -> Void)? = nil
+    var onClose: (() -> Void)? = nil
+
+    var body: some View {
+        LazyVGrid(
+            columns: [
+                GridItem(.flexible(), spacing: 8),
+                GridItem(.flexible(), spacing: 8),
+                GridItem(.flexible(), spacing: 8)
+            ],
+            spacing: 8
+        ) {
+            tile(icon: cam.flashEnabled ? "bolt.fill" : "bolt.slash.fill",
+                 title: "闪光灯", detail: cam.flashEnabled ? "开" : "关",
+                 active: cam.flashEnabled) {
+                cam.flashEnabled.toggle()
+            }
+            tile(icon: cam.cfg.livePhoto ? "livephoto" : "livephoto.slash",
+                 title: "实况", detail: cam.cfg.livePhoto ? "开" : "关",
+                 active: cam.cfg.livePhoto && cam.captureMode == .photo,
+                 disabled: !cam.canToggleLivePhoto) {
+                cam.setLivePhotoEnabled(!cam.cfg.livePhoto)
+            }
+            tile(icon: "timer", title: "计时器",
+                 detail: cam.timerSeconds == 0 ? "关" : "\(cam.timerSeconds)s",
+                 active: cam.timerSeconds > 0) {
+                if let onTimerTap {
+                    onClose?()
+                    onTimerTap()
+                } else {
+                    cam.timerSeconds = cam.timerSeconds == 0 ? 3 : (cam.timerSeconds == 3 ? 10 : 0)
+                }
+            }
+            tile(icon: "aspectratio", title: "画幅",
+                 detail: cam.cfg.aspect.rawValue,
+                 active: cam.cfg.aspect != .free) {
+                let all = CanvasAspect.allCases
+                let index = all.firstIndex(of: cam.cfg.aspect) ?? 0
+                let next = all[(index + 1) % all.count]
+                cam.cfg.aspect = next
+            }
+            tile(icon: "grid", title: "参考线",
+                 detail: cam.cfg.showGrid ? "开" : "关",
+                 active: cam.cfg.showGrid) {
+                cam.cfg.showGrid.toggle()
+            }
+            tile(icon: "arrow.left.and.right", title: "前置镜像",
+                 detail: cam.cfg.mirrorFront ? "开" : "关",
+                 active: cam.cfg.mirrorFront) {
+                cam.cfg.mirrorFront.toggle()
+            }
+            tile(icon: "moon.fill", title: "弱光",
+                 detail: cam.cfg.lowLight ? "开" : "关",
+                 active: cam.cfg.lowLight) {
+                cam.cfg.lowLight.toggle()
+            }
+            tile(icon: "moon.stars.fill", title: "夜间", detail: "助手",
+                 active: false) {
+                if let onNightAssistTap {
+                    onClose?()
+                    onNightAssistTap()
+                } else {
+                    cam.flashEnabled.toggle()
+                }
+            }
+            tile(icon: "hand.raised.fill", title: "防抖",
+                 detail: cam.cfg.stabilization ? "开" : "关",
+                 active: cam.cfg.stabilization,
+                 disabled: cam.isRecording) {
+                cam.cfg.stabilization.toggle()
+            }
+        }
+        .padding(.top, 2)
+        .padding(.bottom, 8)
+    }
+
+    private func tile(
+        icon: String,
+        title: String,
+        detail: String,
+        active: Bool,
+        disabled: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            guard !disabled else { return }
+            HapticFeedback.play(.selection)
+            action()
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(active ? Color.yellow : Color.white.opacity(0.9))
+                Text(title)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(disabled ? 0.35 : 0.9))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                Text(detail)
+                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                    .foregroundStyle(active ? Color.yellow.opacity(0.95) : Color.white.opacity(0.5))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 58)
+            .background {
+                LiquidGlassSurface(
+                    shape: RoundedRectangle(cornerRadius: 13, style: .continuous),
+                    prominence: active ? 0.82 : 0.5
+                )
+            }
+        }
+        .buttonStyle(LiquidGlassPressStyle())
+        .disabled(disabled)
+    }
+}
+
+/// Settings landing page: 2×2 grid, each tile opens its own focused settings page.
+private struct SettingsHubPage: View {
+    @Binding var tab: PanelTab
+
+    private let pages: [PanelTab] = [.settingsCapture, .sound, .interaction, .quickBar]
+
+    private func title(for page: PanelTab) -> String {
+        switch page {
+        case .settingsCapture: return "拍摄规格"
+        case .sound: return "提示音"
+        case .interaction: return "触感交互"
+        case .quickBar: return "快捷栏"
+        default: return page.rawValue
+        }
+    }
+
+    var body: some View {
+        LazyVGrid(
+            columns: [
+                GridItem(.flexible(), spacing: 10),
+                GridItem(.flexible(), spacing: 10)
+            ],
+            spacing: 10
+        ) {
+            ForEach(pages, id: \.self) { page in
+                Button {
+                    HapticFeedback.play(.selection)
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                        tab = page
+                    }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: page.icon)
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(Color.white)
+                            .frame(width: 34, height: 34)
+                            .background { LiquidGlassSurface(shape: Circle(), prominence: 0.62) }
+                        Text(title(for: page))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Color.white.opacity(0.92))
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 64)
+                    .background {
+                        LiquidGlassSurface(
+                            shape: RoundedRectangle(cornerRadius: 16, style: .continuous),
+                            prominence: 0.56
+                        )
+                    }
+                }
+                .buttonStyle(LiquidGlassPressStyle())
+            }
+        }
+        .padding(.top, 2)
+        .padding(.bottom, 6)
+    }
+}
+
+/// Focused capture-settings page (no long footer copy).
+private struct SettingsCapturePage: View {
+    @EnvironmentObject private var cam: CameraManager
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            NativeSettingsSection("拍摄") {
+                NativeSettingsPickerRow(
+                    title: "画幅",
+                    options: CanvasAspect.allCases.map { (value: $0, label: $0.rawValue) },
+                    selection: Binding(
+                        get: { cam.cfg.aspect },
+                        set: { newValue in
+                            withAnimation(.smooth(duration: 0.3)) { cam.cfg.aspect = newValue }
+                        }
+                    )
+                )
+                NativeSettingsPickerRow(
+                    title: "分辨率",
+                    options: ResolutionOption.allCases.map { (value: $0, label: $0.rawValue) },
+                    selection: $cam.cfg.resolution,
+                    disabled: cam.isRecording
+                )
+                NativeSettingsPickerRow(
+                    title: "帧率",
+                    options: [(value: 30, label: "30 fps"), (value: 60, label: "60 fps")],
+                    selection: $cam.cfg.fps,
+                    disabled: cam.isRecording
+                )
+                NativeSettingsPickerRow(
+                    title: "保存",
+                    options: OutputMode.allCases.map { (value: $0, label: $0.rawValue) },
+                    selection: $cam.cfg.outputMode,
+                    disabled: cam.isRecording
+                )
+                NativeSettingsToggle(
+                    title: "实况照片",
+                    isOn: Binding(
+                        get: { cam.cfg.livePhoto },
+                        set: { cam.setLivePhotoEnabled($0) }
+                    ),
+                    disabled: !cam.canChangeLivePhotoSetting
+                )
+                if cam.cfg.livePhoto {
+                    NativeSettingsPickerRow(
+                        title: "实况动态",
+                        options: LiveMotionSource.allCases.map { (value: $0, label: $0.rawValue) },
+                        selection: Binding(
+                            get: { cam.cfg.liveMotion },
+                            set: { newValue in
+                                if newValue != cam.cfg.liveMotion { HapticFeedback.play(.selection) }
+                                cam.cfg.liveMotion = newValue
+                            }
+                        ),
+                        disabled: cam.cfg.outputMode == .original
+                    )
+                }
+                NativeSettingsPickerRow(
+                    title: "定时器",
+                    options: [(value: 0, label: "关"), (value: 3, label: "3 秒"), (value: 10, label: "10 秒")],
+                    selection: $cam.timerSeconds
+                )
+                if cam.combos.count > 1 {
+                    NativeSettingsPickerRow(
+                        title: "镜头组合",
+                        options: cam.combos.indices.map { (value: $0, label: cam.combos[$0].title) },
+                        selection: Binding(get: { cam.comboIndex }, set: { cam.selectCombo($0) }),
+                        disabled: cam.isRecording
+                    )
+                }
+                NativeSettingsToggle(title: "弱光增亮", isOn: $cam.cfg.lowLight)
+                NativeSettingsToggle(title: "视频防抖", isOn: $cam.cfg.stabilization)
+                NativeSettingsToggle(title: "前置镜像", isOn: $cam.cfg.mirrorFront)
+                NativeSettingsToggle(title: "三分参考线", isOn: $cam.cfg.showGrid, showsDivider: false)
+            }
+            .onChange(of: cam.cfg.aspect) { _, _ in HapticFeedback.play(.selection) }
+            .onChange(of: cam.cfg.resolution) { _, _ in HapticFeedback.play(.selection) }
+            .onChange(of: cam.cfg.fps) { _, _ in HapticFeedback.play(.selection) }
+        }
+        .padding(.bottom, 8)
+    }
+}
+
+/// Focused sound-settings page.
+private struct SoundSettingsPage: View {
+    @AppStorage("dualcam.sound.enabled") private var cueSoundsEnabled = true
+    @AppStorage("dualcam.sound.shutter") private var shutterSoundEnabled = true
+    @AppStorage("dualcam.sound.recordingStart") private var recordingStartSoundEnabled = true
+    @AppStorage("dualcam.sound.recordingStop") private var recordingStopSoundEnabled = true
+
+    var body: some View {
+        NativeSettingsSection("提示音") {
+            NativeSettingsToggle(title: "启用全部提示音", isOn: $cueSoundsEnabled)
+            NativeSettingsButtonRow(title: "试听快门提示声", icon: "play.circle.fill") {
+                CaptureCuePlayer.shared.previewShutter()
+            }
+            NativeSettingsToggle(title: "拍照快门提示音", isOn: $shutterSoundEnabled, disabled: !cueSoundsEnabled)
+            NativeSettingsToggle(title: "开始录像提示音", isOn: $recordingStartSoundEnabled, disabled: !cueSoundsEnabled)
+            NativeSettingsToggle(title: "结束录像提示音", isOn: $recordingStopSoundEnabled, disabled: !cueSoundsEnabled, showsDivider: false)
+        }
+        .padding(.bottom, 8)
+    }
+}
+
+/// Focused haptics / interaction settings page.
+private struct InteractionSettingsPage: View {
+    @AppStorage("dualcam.haptics.enabled") private var hapticsEnabled = true
+    @AppStorage("dualcam.dismissOnBlankTap") private var dismissOnBlankTap = true
+    @AppStorage("dualcam.adjustmentHandedness") private var leftHandedAdjustments = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            NativeSettingsSection("触感与交互") {
+                NativeSettingsToggle(title: "启用相机触感", isOn: $hapticsEnabled)
+                NativeSettingsToggle(title: "点击空白处关闭面板", isOn: $dismissOnBlankTap)
+                NativeSettingsPickerRow(
+                    title: "调节刻度位置",
+                    options: [(value: false, label: "右手"), (value: true, label: "左手")],
+                    selection: $leftHandedAdjustments,
+                    showsDivider: false
+                )
+            }
+            .onChange(of: hapticsEnabled) { _, enabled in
+                if enabled { HapticFeedback.play(.selection) }
+            }
+        }
+        .padding(.bottom, 8)
+    }
+}
+
+/// Focused quick-bar order/visibility page.
+private struct QuickBarSettingsPage: View {
+    var body: some View {
+        QuickParameterPreferencesSection()
+            .padding(.bottom, 8)
     }
 }
 

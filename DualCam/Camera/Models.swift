@@ -114,19 +114,47 @@ enum LiveMotionSource: String, CaseIterable, Identifiable, Codable {
 
 enum PanelTab: String, CaseIterable, Identifiable {
     case home = "控制"
-    case pip = "小窗"
-    case filter = "滤镜"
+    case capture = "拍摄"
     case params = "参数"
+    case filter = "滤镜"
+    case pip = "双摄"
     case settings = "设置"
+    case settingsCapture = "画质"
+    case sound = "声音"
+    case interaction = "触感"
+    case quickBar = "快捷栏"
     var id: String { rawValue }
 
     var icon: String {
         switch self {
         case .home: return "circle.grid.3x3.fill"
+        case .capture: return "camera.fill"
         case .pip: return "pip"
         case .filter: return "camera.filters"
         case .params: return "slider.horizontal.3"
-        case .settings: return "gearshape"
+        case .settings: return "gearshape.fill"
+        case .settingsCapture: return "camera.aperture"
+        case .sound: return "speaker.wave.2.fill"
+        case .interaction: return "hand.tap.fill"
+        case .quickBar: return "square.grid.2x2.fill"
+        }
+    }
+
+    /// Root 3×3 hub page: each tile opens a dedicated sub-page.
+    static let hubPages: [PanelTab] = [
+        .capture, .params, .filter,
+        .pip, .settingsCapture, .sound,
+        .interaction, .quickBar, .settings
+    ]
+
+    /// The five top-level tabs stay visible in the landscape sidebar.
+    static let primaryTabs: [PanelTab] = [.home, .pip, .filter, .params, .settings]
+
+    /// Nested pages inside the Settings hub go back to Settings instead of the hub.
+    var isSettingsChild: Bool {
+        switch self {
+        case .settingsCapture, .sound, .interaction, .quickBar: return true
+        default: return false
         }
     }
 }
