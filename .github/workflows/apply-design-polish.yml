@@ -57,6 +57,7 @@ jobs:
           elif [ "${GITHUB_REF_NAME}" = "feat/liquidglass-vue-style-2026-12-23" ]; then
             python3 scripts/design_patches/14_liquidglass_vue_style.py
             python3 scripts/design_patches/15_neutral_glass_color.py
+            python3 scripts/design_patches/16_apple_native_quality.py
           else
             python3 scripts/design_patches/run_all.py
           fi
@@ -83,6 +84,7 @@ jobs:
           elif [ "${GITHUB_REF_NAME}" = "feat/liquidglass-vue-style-2026-12-23" ]; then
             python3 scripts/design_patches/14_liquidglass_vue_style.py
             python3 scripts/design_patches/15_neutral_glass_color.py
+            python3 scripts/design_patches/16_apple_native_quality.py
           else
             python3 scripts/design_patches/run_all.py
           fi
