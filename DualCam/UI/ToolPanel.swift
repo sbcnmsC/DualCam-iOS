@@ -706,209 +706,277 @@ struct ParamsTab: View {
 
 // MARK: - 设置
 
+// MARK: - iOS 原生风格设置组件
+
+/// iOS 设置 App 风格的分组：灰色小标题 + 圆角卡片 + 可选脚注。
+private struct NativeSettingsSection<Content: View>: View {
+    let title: String
+    let footer: String?
+    let content: Content
+
+    init(_ title: String, footer: String? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.footer = footer
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.system(size: 13))
+                .foregroundStyle(Color(uiColor: .secondaryLabel))
+                .padding(.horizontal, 16)
+            VStack(spacing: 0) {
+                content
+            }
+            .background(Color(uiColor: .secondarySystemGroupedBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            if let footer {
+                Text(footer)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color(uiColor: .secondaryLabel))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 16)
+            }
+        }
+    }
+}
+
+/// iOS 设置行：统一内边距、最小行高与内缩分隔线。
+private struct NativeSettingsRow<Content: View>: View {
+    let showsDivider: Bool
+    let content: Content
+
+    init(showsDivider: Bool = true, @ViewBuilder content: () -> Content) {
+        self.showsDivider = showsDivider
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            content
+                .padding(.horizontal, 16)
+                .frame(minHeight: 42)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if showsDivider {
+                Rectangle()
+                    .fill(Color(uiColor: .separator).opacity(0.6))
+                    .frame(height: 0.5)
+                    .padding(.leading, 16)
+            }
+        }
+    }
+}
+
+private struct NativeSettingsToggle: View {
+    let title: String
+    @Binding var isOn: Bool
+    var disabled = false
+    var showsDivider = true
+
+    var body: some View {
+        NativeSettingsRow(showsDivider: showsDivider) {
+            Toggle(title, isOn: $isOn)
+                .font(.system(size: 15))
+                .foregroundStyle(Color(uiColor: .label))
+                .tint(Color(uiColor: .systemGreen))
+                .disabled(disabled)
+        }
+    }
+}
+
+/// 菜单选择行：左侧标题，右侧系统蓝当前值与上下箭头，贴近 iOS 设置里的选项行。
+private struct NativeSettingsPickerRow<Value: Hashable>: View {
+    let title: String
+    let options: [(value: Value, label: String)]
+    @Binding var selection: Value
+    var disabled = false
+    var showsDivider = true
+
+    var body: some View {
+        NativeSettingsRow(showsDivider: showsDivider) {
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color(uiColor: .label))
+                Spacer(minLength: 4)
+                Picker(title, selection: $selection) {
+                    ForEach(options.indices, id: \.self) { index in
+                        Text(options[index].label).tag(options[index].value)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .tint(Color(uiColor: .systemBlue))
+                .disabled(disabled)
+            }
+        }
+    }
+}
+
+private struct NativeSettingsButtonRow: View {
+    let title: String
+    var icon: String? = nil
+    var showsDivider = true
+    var disabled = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 17))
+                }
+                Text(title)
+                    .font(.system(size: 15))
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(disabled ? Color(uiColor: .tertiaryLabel) : Color(uiColor: .systemBlue))
+            .padding(.horizontal, 16)
+            .frame(minHeight: 42)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .overlay(alignment: .bottom) {
+            if showsDivider {
+                Rectangle()
+                    .fill(Color(uiColor: .separator).opacity(0.6))
+                    .frame(height: 0.5)
+                    .padding(.leading, 16)
+            }
+        }
+    }
+}
+
 struct SettingsTab: View {
     @EnvironmentObject private var cam: CameraManager
-    @Environment(\.toolPanelIconRotationDegrees) private var iconRotationDegrees
     @AppStorage("dualcam.sound.enabled") private var cueSoundsEnabled = true
     @AppStorage("dualcam.sound.shutter") private var shutterSoundEnabled = true
     @AppStorage("dualcam.sound.recordingStart") private var recordingStartSoundEnabled = true
     @AppStorage("dualcam.sound.recordingStop") private var recordingStopSoundEnabled = true
+    @AppStorage("dualcam.sound.shutterStyle") private var shutterStyleRaw = ShutterSoundStyle.native.rawValue
     @AppStorage("dualcam.haptics.enabled") private var hapticsEnabled = true
     @AppStorage("dualcam.dismissOnBlankTap") private var dismissOnBlankTap = true
     @AppStorage("dualcam.adjustmentHandedness") private var leftHandedAdjustments = false
 
+    private var captureFooter: String {
+        var lines: [String] = []
+        if cam.cfg.aspect == .free {
+            lines.append("全屏自由会随屏幕方向与可用尺寸自动调整输出比例。")
+        }
+        if cam.cfg.livePhoto {
+            lines.append("高清实况：动态片段录完后，静态帧会自动升级为传感器原生高像素；设备不支持时保留兼容帧。")
+            lines.append(cam.cfg.outputMode == .original
+                         ? "原图直出没有合成图，动态片段取自各自镜头。"
+                         : "系统相册长按播放的动态片段取自上面选择的画面。")
+        } else {
+            lines.append("静态照片始终走单摄传感器原生最高像素通道，不受分辨率档位限制。")
+        }
+        return lines.joined(separator: " ")
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 7) {
-                Text("画幅").font(.system(size: 13, weight: .medium))
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
-                    ForEach(CanvasAspect.allCases) { aspect in
-                        let selected = cam.cfg.aspect == aspect
-                        Button {
-                            // 预览框、小窗、分屏方向随比例一起平滑过渡
-                            withAnimation(.smooth(duration: 0.3)) {
-                                cam.cfg.aspect = aspect
-                            }
-                        } label: {
-                            Text(aspect.rawValue)
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(selected ? Color.yellow : Color.white.opacity(0.85))
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 32)
-                                .background(Capsule().fill(selected ? Color.yellow.opacity(0.15) : Color.white.opacity(0.06)))
-                                .overlay(Capsule().stroke(selected ? Color.yellow.opacity(0.55) : Color.clear, lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                if cam.cfg.aspect == .free {
-                    Text("全屏自由会覆盖当前预览区域，并随屏幕方向与可用尺寸自动调整输出比例。")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color.white.opacity(0.6))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            HStack {
-                Text("分辨率").font(.system(size: 13)).frame(width: 64, alignment: .leading)
-                Picker("", selection: $cam.cfg.resolution) {
-                    ForEach(ResolutionOption.allCases) { r in Text(r.rawValue).tag(r) }
-                }
-                .pickerStyle(.segmented)
-                .disabled(cam.isRecording)
-            }
-            HStack {
-                Text("帧率").font(.system(size: 13)).frame(width: 64, alignment: .leading)
-                Picker("", selection: $cam.cfg.fps) {
-                    Text("30 fps").tag(30)
-                    Text("60 fps").tag(60)
-                }
-                .pickerStyle(.segmented)
-                .disabled(cam.isRecording)
-            }
-            Text(cam.cfg.resolution == .maximum
-                 ? "录像与实时预览优先使用设备支持的最高双摄兼容格式；静态照片不跟随此档位，始终走单摄传感器原生最高像素通道。"
-                 : "此选项只限制双摄预览、录像与实况动态片段；静态照片仍走独立单摄原生高像素通道，不受 720p / 1080p 限制。")
-                .font(.system(size: 11))
-                .foregroundStyle(Color.white.opacity(0.6))
-                .fixedSize(horizontal: false, vertical: true)
-
-            HStack {
-                Text("保存").font(.system(size: 13)).frame(width: 64, alignment: .leading)
-                Picker("", selection: $cam.cfg.outputMode) {
-                    ForEach(OutputMode.allCases) { m in Text(m.rawValue).tag(m) }
-                }
-                .pickerStyle(.segmented)
-                .disabled(cam.isRecording)
-            }
-            Text(cam.cfg.livePhoto
-                 ? "高清实况：动态片段录完后，静态帧会自动切换单摄通道升级为传感器原生高像素（设备不支持时保留兼容帧）。关闭实况后，静态照片直接走单摄高像素通道。"
-                 : "高像素模式：原图模式分别拍摄两路传感器的原生高像素照片；合成模式以两路高清照片为底图，细节不再受视频规格限制。")
-                .font(.system(size: 11))
-                .foregroundStyle(Color.white.opacity(0.6))
-                .fixedSize(horizontal: false, vertical: true)
-
-            Toggle("实况照片（静态帧自动升级高清）", isOn: Binding(
-                get: { cam.cfg.livePhoto },
-                set: { cam.setLivePhotoEnabled($0) }
-            ))
-            .font(.system(size: 13))
-            .disabled(!cam.canChangeLivePhotoSetting)
-            if cam.cfg.livePhoto {
-                HStack {
-                    Text("动态").font(.system(size: 13)).frame(width: 64, alignment: .leading)
-                    Picker("", selection: Binding(
-                        get: { cam.cfg.liveMotion },
+        VStack(alignment: .leading, spacing: 18) {
+            NativeSettingsSection("拍摄", footer: captureFooter) {
+                NativeSettingsPickerRow(
+                    title: "画幅",
+                    options: CanvasAspect.allCases.map { (value: $0, label: $0.rawValue) },
+                    selection: Binding(
+                        get: { cam.cfg.aspect },
                         set: { newValue in
-                            if newValue != cam.cfg.liveMotion { HapticFeedback.play(.selection) }
-                            cam.cfg.liveMotion = newValue
+                            withAnimation(.smooth(duration: 0.3)) { cam.cfg.aspect = newValue }
                         }
-                    )) {
-                        ForEach(LiveMotionSource.allCases) { source in Text(source.rawValue).tag(source) }
-                    }
-                    .pickerStyle(.segmented)
-                    .disabled(cam.cfg.outputMode == .original)
+                    )
+                )
+                NativeSettingsPickerRow(
+                    title: "分辨率",
+                    options: ResolutionOption.allCases.map { (value: $0, label: $0.rawValue) },
+                    selection: $cam.cfg.resolution,
+                    disabled: cam.isRecording
+                )
+                NativeSettingsPickerRow(
+                    title: "帧率",
+                    options: [(value: 30, label: "30 fps"), (value: 60, label: "60 fps")],
+                    selection: $cam.cfg.fps,
+                    disabled: cam.isRecording
+                )
+                NativeSettingsPickerRow(
+                    title: "保存",
+                    options: OutputMode.allCases.map { (value: $0, label: $0.rawValue) },
+                    selection: $cam.cfg.outputMode,
+                    disabled: cam.isRecording
+                )
+                NativeSettingsToggle(
+                    title: "实况照片",
+                    isOn: Binding(
+                        get: { cam.cfg.livePhoto },
+                        set: { cam.setLivePhotoEnabled($0) }
+                    ),
+                    disabled: !cam.canChangeLivePhotoSetting
+                )
+                if cam.cfg.livePhoto {
+                    NativeSettingsPickerRow(
+                        title: "实况动态",
+                        options: LiveMotionSource.allCases.map { (value: $0, label: $0.rawValue) },
+                        selection: Binding(
+                            get: { cam.cfg.liveMotion },
+                            set: { newValue in
+                                if newValue != cam.cfg.liveMotion { HapticFeedback.play(.selection) }
+                                cam.cfg.liveMotion = newValue
+                            }
+                        ),
+                        disabled: cam.cfg.outputMode == .original
+                    )
                 }
-                Text(cam.cfg.outputMode == .original
-                     ? "「原图直出」没有合成图，每张原片的动态片段取自各自的镜头，这里的选择不生效。"
-                     : "静态图始终是合成图；在系统相册里长按播放的 1.6 秒取自这里选的画面。选「副摄」就能在系统相册里长按看到小窗那颗镜头，画面是视频规格，不是高清照片。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.white.opacity(0.6))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack {
-                Text("定时器").font(.system(size: 13)).frame(width: 64, alignment: .leading)
-                Picker("", selection: $cam.timerSeconds) {
-                    Text("关").tag(0)
-                    Text("3 秒").tag(3)
-                    Text("10 秒").tag(10)
+                NativeSettingsPickerRow(
+                    title: "定时器",
+                    options: [(value: 0, label: "关"), (value: 3, label: "3 秒"), (value: 10, label: "10 秒")],
+                    selection: $cam.timerSeconds
+                )
+                if cam.combos.count > 1 {
+                    NativeSettingsPickerRow(
+                        title: "镜头组合",
+                        options: cam.combos.indices.map { (value: $0, label: cam.combos[$0].title) },
+                        selection: Binding(get: { cam.comboIndex }, set: { cam.selectCombo($0) }),
+                        disabled: cam.isRecording
+                    )
                 }
-                .pickerStyle(.segmented)
+                NativeSettingsToggle(title: "弱光增亮", isOn: $cam.cfg.lowLight)
+                NativeSettingsToggle(title: "视频防抖", isOn: $cam.cfg.stabilization)
+                NativeSettingsToggle(title: "前置镜像（左右翻转）", isOn: $cam.cfg.mirrorFront)
+                NativeSettingsToggle(title: "三分参考线", isOn: $cam.cfg.showGrid, showsDivider: false)
             }
-            if cam.combos.count > 1 {
-                HStack {
-                    Text("镜头组合").font(.system(size: 13)).frame(width: 64, alignment: .leading)
-                    Picker("", selection: Binding(get: { cam.comboIndex }, set: { cam.selectCombo($0) })) {
-                        ForEach(cam.combos.indices, id: \.self) { i in
-                            Text(cam.combos[i].title).tag(i)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .disabled(cam.isRecording)
-                    Spacer()
+
+            NativeSettingsSection("提示音", footer: "关闭总开关会静音所有操作提示，不影响视频麦克风录音。选择快门提示声后会立即试听。") {
+                NativeSettingsToggle(title: "启用全部提示音", isOn: $cueSoundsEnabled)
+                NativeSettingsPickerRow(
+                    title: "快门提示声",
+                    options: ShutterSoundStyle.allCases.map { (value: $0.rawValue, label: $0.rawValue) },
+                    selection: $shutterStyleRaw,
+                    disabled: !cueSoundsEnabled
+                )
+                NativeSettingsButtonRow(title: "试听快门提示声", icon: "play.circle.fill") {
+                    CaptureCuePlayer.shared.previewShutter()
                 }
+                NativeSettingsToggle(title: "拍照快门提示音", isOn: $shutterSoundEnabled, disabled: !cueSoundsEnabled)
+                NativeSettingsToggle(title: "开始录像提示音", isOn: $recordingStartSoundEnabled, disabled: !cueSoundsEnabled)
+                NativeSettingsToggle(title: "结束录像提示音", isOn: $recordingStopSoundEnabled, disabled: !cueSoundsEnabled, showsDivider: false)
             }
-            Toggle("弱光增亮", isOn: $cam.cfg.lowLight).font(.system(size: 13))
-            Toggle("视频防抖（开启会增加预览延迟）", isOn: $cam.cfg.stabilization).font(.system(size: 13))
-            Toggle("前置镜像（左右翻转）", isOn: $cam.cfg.mirrorFront).font(.system(size: 13))
-            Toggle("三分参考线", isOn: $cam.cfg.showGrid).font(.system(size: 13))
 
-            VStack(alignment: .leading, spacing: 8) {
-                Label("触觉反馈", systemImage: "hand.tap.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                Toggle("启用按钮与相机触感", isOn: $hapticsEnabled)
-                    .font(.system(size: 13))
-                    .tint(.yellow)
-                Text("快门、录像、切换镜头、画中画吸附和参数调整使用不同力度的震感。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.white.opacity(0.6))
-                    .fixedSize(horizontal: false, vertical: true)
+            NativeSettingsSection("触觉与交互", footer: "快门、录像、切换镜头、画中画吸附和参数调整使用不同力度的震感；调节刻度位置决定刻度条的可拖动侧。") {
+                NativeSettingsToggle(title: "启用按钮与相机触感", isOn: $hapticsEnabled)
+                NativeSettingsToggle(title: "点击空白处关闭弹窗", isOn: $dismissOnBlankTap)
+                NativeSettingsPickerRow(
+                    title: "调节刻度位置",
+                    options: [(value: false, label: "右手"), (value: true, label: "左手")],
+                    selection: $leftHandedAdjustments,
+                    showsDivider: false
+                )
             }
-            .padding(10)
-            .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.06)))
 
-            VStack(alignment: .leading, spacing: 8) {
-                Label("界面交互", systemImage: "hand.tap.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                Toggle("点击空白处关闭弹窗", isOn: $dismissOnBlankTap)
-                    .font(.system(size: 13))
-                    .tint(.yellow)
-                HStack {
-                    Text("调节刻度位置").font(.system(size: 13))
-                    Spacer()
-                    Picker("调节刻度位置", selection: $leftHandedAdjustments) {
-                        Text("右手").tag(false)
-                        Text("左手").tag(true)
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 132)
-                }
-                Text(dismissOnBlankTap
-                     ? "点击弹窗外的空白区域即可关闭。"
-                     : "已关闭空白处关闭；请使用弹窗内的关闭、取消或确定按钮。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.white.opacity(0.6))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(10)
-            .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.06)))
-
-            VStack(alignment: .leading, spacing: 8) {
-                Label("提示音", systemImage: "speaker.wave.2.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                Toggle("启用全部提示音", isOn: $cueSoundsEnabled)
-                    .font(.system(size: 13))
-                    .tint(.yellow)
-                Toggle("拍照快门提示音", isOn: $shutterSoundEnabled)
-                    .font(.system(size: 13))
-                    .tint(.yellow)
-                    .disabled(!cueSoundsEnabled)
-                Toggle("开始录像提示音", isOn: $recordingStartSoundEnabled)
-                    .font(.system(size: 13))
-                    .tint(.yellow)
-                    .disabled(!cueSoundsEnabled)
-                Toggle("结束录像提示音", isOn: $recordingStopSoundEnabled)
-                    .font(.system(size: 13))
-                    .tint(.yellow)
-                    .disabled(!cueSoundsEnabled)
-                Text("关闭总开关会静音所有操作提示，不影响视频麦克风录音。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.white.opacity(0.6))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(10)
-            .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.06)))
-
-            Divider().overlay(Color.white.opacity(0.12))
             QuickParameterPreferencesSection()
         }
         .onChange(of: cam.cfg.aspect) { _, _ in HapticFeedback.play(.selection) }
@@ -923,6 +991,10 @@ struct SettingsTab: View {
         .onChange(of: cam.cfg.showGrid) { _, _ in HapticFeedback.play(.selection) }
         .onChange(of: hapticsEnabled) { _, enabled in
             if enabled { HapticFeedback.play(.selection) }
+        }
+        .onChange(of: shutterStyleRaw) { _, _ in
+            HapticFeedback.play(.selection)
+            CaptureCuePlayer.shared.previewShutter()
         }
     }
 }
@@ -1707,79 +1779,67 @@ private struct QuickParameterPreferencesSection: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label("快捷栏优先显示", systemImage: "slider.horizontal.3")
-                    .font(.system(size: 13, weight: .semibold))
-                Spacer()
-                Text("\(visibleSet.count)/\(QuickParameter.allCases.count)")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(Color.white.opacity(0.6))
-            }
-            Text("开关控制显示；↑↓调整快捷栏从左到右的优先顺序。设置会自动保存。")
-                .font(.system(size: 11))
-                .foregroundStyle(Color.white.opacity(0.6))
-                .fixedSize(horizontal: false, vertical: true)
-
+        NativeSettingsSection("快捷栏优先显示（\(visibleSet.count)/\(QuickParameter.allCases.count)）",
+                              footer: "开关控制显示；上下箭头调整快捷栏从左到右的优先顺序，设置会自动保存。") {
             ForEach(Array(orderedItems.enumerated()), id: \.element.id) { index, item in
-                HStack(spacing: 8) {
-                    Image(systemName: item.icon)
-                        .rotationEffect(.degrees(iconRotationDegrees))
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Color.yellow)
-                        .frame(width: 22)
-                    Text(item.rawValue)
-                        .font(.system(size: 13))
-                    Spacer()
-                    Toggle("显示", isOn: Binding(
-                        get: { visibleSet.contains(item.rawValue) },
-                        set: { setVisible(item, enabled: $0) }
-                    ))
-                    .labelsHidden()
-                    .tint(.yellow)
-                    .scaleEffect(0.85)
-
-                    Button { move(item, offset: -1) } label: {
-                        Image(systemName: "arrow.up")
+                NativeSettingsRow {
+                    HStack(spacing: 8) {
+                        Image(systemName: item.icon)
                             .rotationEffect(.degrees(iconRotationDegrees))
-                            .font(.system(size: 11, weight: .semibold))
-                            .frame(width: 26, height: 28)
-                            .background(Capsule().fill(Color.white.opacity(0.06)))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(index == 0)
-                    .opacity(index == 0 ? 0.25 : 1)
-                    .accessibilityLabel("将\(item.rawValue)提前")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Color(uiColor: .systemBlue))
+                            .frame(width: 22)
+                        Text(item.rawValue)
+                            .font(.system(size: 15))
+                            .foregroundStyle(Color(uiColor: .label))
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Toggle("显示", isOn: Binding(
+                            get: { visibleSet.contains(item.rawValue) },
+                            set: { setVisible(item, enabled: $0) }
+                        ))
+                        .labelsHidden()
+                        .tint(Color(uiColor: .systemGreen))
+                        .scaleEffect(0.85)
 
-                    Button { move(item, offset: 1) } label: {
-                        Image(systemName: "arrow.down")
-                            .rotationEffect(.degrees(iconRotationDegrees))
-                            .font(.system(size: 11, weight: .semibold))
-                            .frame(width: 26, height: 28)
-                            .background(Capsule().fill(Color.white.opacity(0.06)))
+                        Button { move(item, offset: -1) } label: {
+                            Image(systemName: "chevron.up")
+                                .rotationEffect(.degrees(iconRotationDegrees))
+                                .font(.system(size: 13, weight: .semibold))
+                                .frame(width: 28, height: 28)
+                                .foregroundStyle(index == 0 ? Color(uiColor: .tertiaryLabel) : Color(uiColor: .systemBlue))
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(Color(uiColor: .tertiarySystemFill))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(index == 0)
+                        .accessibilityLabel("将\(item.rawValue)提前")
+
+                        Button { move(item, offset: 1) } label: {
+                            Image(systemName: "chevron.down")
+                                .rotationEffect(.degrees(iconRotationDegrees))
+                                .font(.system(size: 13, weight: .semibold))
+                                .frame(width: 28, height: 28)
+                                .foregroundStyle(index == orderedItems.count - 1 ? Color(uiColor: .tertiaryLabel) : Color(uiColor: .systemBlue))
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(Color(uiColor: .tertiarySystemFill))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(index == orderedItems.count - 1)
+                        .accessibilityLabel("将\(item.rawValue)后移")
                     }
-                    .buttonStyle(.plain)
-                    .disabled(index == orderedItems.count - 1)
-                    .opacity(index == orderedItems.count - 1 ? 0.25 : 1)
-                    .accessibilityLabel("将\(item.rawValue)后移")
                 }
-                .padding(.vertical, 2)
             }
 
-            Button {
+            NativeSettingsButtonRow(title: "恢复默认快捷栏", icon: "arrow.counterclockwise", showsDivider: false) {
                 parameterOrder = QuickParameter.allCases.map(\.rawValue).joined(separator: ",")
                 visibleParameters = QuickParameter.allCases.map(\.rawValue).joined(separator: ",")
-            } label: {
-                Label("恢复默认快捷栏", systemImage: "arrow.uturn.backward")
-                    .font(.system(size: 11, weight: .semibold))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 32)
-                    .background(Capsule().fill(Color.white.opacity(0.06)))
             }
-            .buttonStyle(.plain)
         }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.06)))
     }
 
     private func setVisible(_ item: QuickParameter, enabled: Bool) {
@@ -1799,3 +1859,4 @@ private struct QuickParameterPreferencesSection: View {
         parameterOrder = items.map(\.rawValue).joined(separator: ",")
     }
 }
+
