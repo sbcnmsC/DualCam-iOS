@@ -766,8 +766,8 @@ struct SettingsTab: View {
                 .disabled(cam.isRecording)
             }
             Text(cam.cfg.resolution == .maximum
-                 ? "录像与实时预览优先使用设备支持的最高双摄兼容格式；关闭实况照片时，静态照片会单独切换至单摄高清格式。"
-                 : "此选项控制双摄预览和录像规格。关闭实况照片时，静态照片另走独立单摄高清通道；60 帧会增加性能负担。")
+                 ? "录像与实时预览优先使用设备支持的最高双摄兼容格式；静态照片不跟随此档位，始终走单摄传感器原生最高像素通道。"
+                 : "此选项只限制双摄预览、录像与实况动态片段；静态照片仍走独立单摄原生高像素通道，不受 720p / 1080p 限制。")
                 .font(.system(size: 11))
                 .foregroundStyle(Color.white.opacity(0.6))
                 .fixedSize(horizontal: false, vertical: true)
@@ -781,13 +781,13 @@ struct SettingsTab: View {
                 .disabled(cam.isRecording)
             }
             Text(cam.cfg.livePhoto
-                 ? "实况照片已开启：为保持静态图与动态片段配对，照片使用双摄兼容采集帧。关闭实况后，会暂时切换到单摄静态拍摄，再自动恢复双摄预览。"
-                 : "高像素模式：原图模式分别拍摄两路静态原片；合成模式以主镜头高清照片为底图，副画面使用双摄实时流，因此副画面细节受视频规格限制。")
+                 ? "高清实况：动态片段录完后，静态帧会自动切换单摄通道升级为传感器原生高像素（设备不支持时保留兼容帧）。关闭实况后，静态照片直接走单摄高像素通道。"
+                 : "高像素模式：原图模式分别拍摄两路传感器的原生高像素照片；合成模式以两路高清照片为底图，细节不再受视频规格限制。")
                 .font(.system(size: 11))
                 .foregroundStyle(Color.white.opacity(0.6))
                 .fixedSize(horizontal: false, vertical: true)
 
-            Toggle("实况照片（开启时使用兼容分辨率）", isOn: Binding(
+            Toggle("实况照片（静态帧自动升级高清）", isOn: Binding(
                 get: { cam.cfg.livePhoto },
                 set: { cam.setLivePhotoEnabled($0) }
             ))

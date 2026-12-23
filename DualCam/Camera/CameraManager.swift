@@ -1953,7 +1953,8 @@ final class CameraManager: NSObject, ObservableObject {
                                 } else {
                                     message = "高清静态输出不可用，已保存兼容分辨率照片"
                                 }
-                                self.saveImages(datas, successMessage: message)
+                                let dimNote = Self.pixelSizeText(datas.first).map { " · \($0)" } ?? ""
+                                self.saveImages(datas, successMessage: message + dimNote)
                                 self.isCapturingPhoto = false
                             }
                         }
@@ -2102,7 +2103,8 @@ final class CameraManager: NSObject, ObservableObject {
         secondaryFrame: CVPixelBuffer?,
         config: Config,
         mainSlot: Int,
-        secondaryPhotoData: Data? = nil
+        secondaryPhotoData: Data? = nil,
+        liveIdentifier: String? = nil
     ) -> Data? {
         guard let mainPhotoData,
               var main = CIImage(data: mainPhotoData, options: [.applyOrientationProperty: true]) else {
@@ -2146,6 +2148,9 @@ final class CameraManager: NSObject, ObservableObject {
         let bounds = CGRect(origin: .zero, size: canvas)
         let composed = Compositor.compose(main: main, sub: sub, cfg: config, canvas: canvas)
         let filtered = config.filter.apply(to: composed, intensity: config.filterIntensity).cropped(to: bounds)
+        if let liveIdentifier {
+            return jpegWithIdentifier(filtered, id: liveIdentifier)
+        }
         return jpeg(filtered)
     }
 
@@ -2686,13 +2691,85 @@ final class CameraManager: NSObject, ObservableObject {
                         photo: d,
                         movie: box.get(i),
                         isComposite: s.slot == nil,
+                        slot: s.slot,
+                        liveID: s.liveID,
                         captureConfig: s.captureConfig ?? Config(),
                         primaryPreviewData: s.primaryPreviewData,
                         secondaryPreviewData: s.secondaryPreviewData
                     ))
                 }
             }
-            self?.saveLivePhotos(items)
+            guard let self = self, !items.isEmpty else { return }
+            // 动态片段已经录完：把静态帧从双摄兼容视频帧升级为传感器原生高像素静帧。
+            self.upgradeLivePhotoStills(items) { upgraded in
+                self.saveLivePhotos(upgraded)
+            }
+        }
+    }
+
+    /// 实况照片的静态帧升级：复用单摄高清拍照通道，在动态片段录完后为需要的镜头各拍一张
+    /// 传感器原生最高像素的静帧，重新合成 / 编码并写回同一个 Live Photo content identifier。
+    /// 任一必需镜头没有拿到原生静帧时，保留原来的兼容帧，保证实况照片仍能正常配对保存。
+    private func upgradeLivePhotoStills(_ items: [SavedItem], completion: @escaping ([SavedItem]) -> Void) {
+        let config = items.first?.captureConfig ?? cfg
+        let primarySlot = config.swapped ? 1 : 0
+        let needsSecondary = config.layout != .single
+        var needed = Set<Int>()
+        for item in items where item.liveID != nil {
+            if item.isComposite {
+                needed.insert(primarySlot)
+                if needsSecondary { needed.insert(1 - primarySlot) }
+            } else if let slot = item.slot {
+                needed.insert(slot)
+            }
+        }
+        guard !needed.isEmpty else {
+            completion(items)
+            return
+        }
+        let orderedSlots = [primarySlot, 1 - primarySlot].filter { needed.contains($0) }
+
+        DispatchQueue.main.async {
+            self.isCapturingPhoto = true
+            self.captureStatus = "高清实况处理中…"
+        }
+
+        captureHighResolutionPhotos(slots: orderedSlots, flashSlot: nil) { [weak self] photos in
+            guard let self = self else { return }
+            self.compositeRenderQueue.async {
+                var upgraded = items
+                for i in upgraded.indices {
+                    let item = upgraded[i]
+                    guard let liveID = item.liveID else { continue }
+                    autoreleasepool {
+                        if item.isComposite {
+                            guard let mainData = photos[primarySlot] else { return }
+                            let secondaryData: Data? = needsSecondary ? photos[1 - primarySlot] : nil
+                            if needsSecondary && secondaryData == nil { return }
+                            if let data = self.highResolutionCompositeJPEG(
+                                mainPhotoData: mainData,
+                                secondaryFrame: nil,
+                                config: item.captureConfig,
+                                mainSlot: primarySlot,
+                                secondaryPhotoData: secondaryData,
+                                liveIdentifier: liveID
+                            ) {
+                                upgraded[i].photo = data
+                            }
+                        } else if let slot = item.slot, let data = photos[slot],
+                                  let image = CIImage(data: data, options: [.applyOrientationProperty: true]),
+                                  let encoded = self.jpegWithIdentifier(self.orient(image), id: liveID) {
+                            // 原图直出：未镜像、未加滤镜、未裁切，只把像素换成传感器原生分辨率。
+                            upgraded[i].photo = encoded
+                        }
+                    }
+                }
+                DispatchQueue.main.async {
+                    self.isCapturingPhoto = false
+                    self.captureStatus = nil
+                }
+                completion(upgraded)
+            }
         }
     }
 
@@ -2701,7 +2778,17 @@ final class CameraManager: NSObject, ObservableObject {
         return ciContext.jpegRepresentation(of: image, colorSpace: srgb, options: [key: 0.99])
     }
 
-    /// 实况照片的静态图：JPEG 的 Apple MakerNote 里写入与视频相同的 content identifier。
+    /// 读取 JPEG 的像素尺寸，用于保存成功后的提示（如「8064×6048」）。
+    private static func pixelSizeText(_ data: Data?) -> String? {
+        guard let data,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? Int,
+              let height = props[kCGImagePropertyPixelHeight] as? Int else { return nil }
+        return "\(width)×\(height)"
+    }
+
+    /// 实况照片的静态图（含高清升级后的静态帧）：JPEG 的 Apple MakerNote 里写入与视频相同的 content identifier。
     private func jpegWithIdentifier(_ image: CIImage, id: String) -> Data? {
         guard let cg = ciContext.createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: srgb) else {
             return nil
@@ -2988,7 +3075,8 @@ final class CameraManager: NSObject, ObservableObject {
                     if let m = item.movie { try? FileManager.default.removeItem(at: m) }
                     if let p = photoURLs[i] { try? FileManager.default.removeItem(at: p) }
                 }
-                self.showToast(ok ? "实况照片已保存（\(items.count) 张）" : "保存失败：\(error?.localizedDescription ?? "未知错误")")
+                let dimNote = Self.pixelSizeText(items.first?.photo).map { " · \($0)" } ?? ""
+                self.showToast(ok ? "实况照片已保存（\(items.count) 张\(dimNote)）" : "保存失败：\(error?.localizedDescription ?? "未知错误")")
             })
             if let first = items.first { self.setThumb(data: first.photo) }
         }
@@ -3263,9 +3351,11 @@ private struct LiveLensClip {
 }
 
 private struct SavedItem {
-    let photo: Data
+    var photo: Data
     let movie: URL?
     let isComposite: Bool
+    let slot: Int? = nil
+    let liveID: String? = nil
     let captureConfig: Config
     let primaryPreviewData: Data?
     let secondaryPreviewData: Data?

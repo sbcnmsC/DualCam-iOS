@@ -13,19 +13,24 @@ enum Compositor {
                            aspectRatio: CGFloat? = nil, forStill: Bool = false) -> CGSize {
         let ratio = max(aspectRatio ?? aspect.value, 0.1)
         var w: CGFloat
-        switch resolution {
-        case .p720:
-            // Resolution tiers describe the short edge, so landscape 16:9 is 1280×720
-            // while portrait 9:16 is 720×1280.
-            w = 720 * max(1, ratio)
-        case .p1080:
-            w = 1080 * max(1, ratio)
-        case .maximum:
-            // Landscape 4K needs a 3840-pixel width; portrait 4K is 2160×3840.
-            // Keep still fallback memory bounded, while normal native still capture uses
-            // AVCapturePhotoOutput's full supported sensor dimensions.
-            let widthLimit: CGFloat = forStill ? 4032 : (ratio > 1.2 ? 3840 : 2160)
-            w = min(max(sourceWidth, 720), widthLimit)
+        if forStill {
+            // 静态帧（实况静态画面 / 兼容回退）不跟随录像分辨率档位，也没有 4K / 4032 上限：
+            // 直接用摄像头缓冲的原始像素宽度构图，再按画幅比例裁切。
+            w = max(sourceWidth, 720)
+        } else {
+            switch resolution {
+            case .p720:
+                // Resolution tiers describe the short edge, so landscape 16:9 is 1280×720
+                // while portrait 9:16 is 720×1280.
+                w = 720 * max(1, ratio)
+            case .p1080:
+                w = 1080 * max(1, ratio)
+            case .maximum:
+                // Landscape 4K needs a 3840-pixel width; portrait 4K is 2160×3840.
+                // Recording and preview composition stay capped at 4K-class output.
+                let widthLimit: CGFloat = ratio > 1.2 ? 3840 : 2160
+                w = min(max(sourceWidth, 720), widthLimit)
+            }
         }
         // Never upscale beyond the actual camera buffer.
         if sourceWidth >= 360 { w = min(w, sourceWidth) }
