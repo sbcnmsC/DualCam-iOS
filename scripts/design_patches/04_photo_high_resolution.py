@@ -90,8 +90,8 @@ CAMERA_EDITS = [
     var photo: Data
     let movie: URL?
     let isComposite: Bool
-    let slot: Int? = nil
-    let liveID: String? = nil
+    var slot: Int? = nil
+    var liveID: String? = nil
     let captureConfig: Config
     let primaryPreviewData: Data?
     let secondaryPreviewData: Data?
@@ -348,8 +348,45 @@ def patch_file(path, edits, script_tag):
         print("  already applied: " + ", ".join(skipped), flush=True)
 
 
+# An earlier revision of this patch declared slot / liveID as `let` with a default value, which
+# Swift excludes from the memberwise initializer ("extra arguments at positions #4, #5").
+# Normalize that intermediate block back to the pristine struct so the edit above emits `var`.
+SAVEDITEM_INTERMEDIATE = """private struct SavedItem {
+    var photo: Data
+    let movie: URL?
+    let isComposite: Bool
+    let slot: Int? = nil
+    let liveID: String? = nil
+    let captureConfig: Config
+    let primaryPreviewData: Data?
+    let secondaryPreviewData: Data?
+}
+"""
+
+SAVEDITEM_PRISTINE = """private struct SavedItem {
+    let photo: Data
+    let movie: URL?
+    let isComposite: Bool
+    let captureConfig: Config
+    let primaryPreviewData: Data?
+    let secondaryPreviewData: Data?
+}
+"""
+
+
+def normalize_intermediate_saveditem():
+    with open(CAMERA, "r", encoding="utf-8") as fh:
+        text = fh.read()
+    if SAVEDITEM_INTERMEDIATE in text:
+        text = text.replace(SAVEDITEM_INTERMEDIATE, SAVEDITEM_PRISTINE, 1)
+        with open(CAMERA, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        print("04_photo_high_resolution: normalized intermediate SavedItem -> pristine", flush=True)
+
+
 def main():
     patch_file(COMPOSITOR, COMPOSITOR_EDITS, "04_photo_high_resolution[Compositor]")
+    normalize_intermediate_saveditem()
     patch_file(CAMERA, CAMERA_EDITS, "04_photo_high_resolution[CameraManager]")
     patch_file(PANEL, PANEL_EDITS, "04_photo_high_resolution[ToolPanel]")
 
