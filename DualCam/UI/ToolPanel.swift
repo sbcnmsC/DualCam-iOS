@@ -193,7 +193,6 @@ struct ToolPanel: View {
                     withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) { tab = .settings }
                 }
             }
-            .liquidGlassGroup(spacing: 2)
         }
         .padding(.horizontal, 18)
         .padding(.bottom, 16)
@@ -598,7 +597,7 @@ struct PiPTab: View {
                               value: cfgBinding(\.pipOpacity),
                               range: 0.3...1,
                               valueText: "\(Int(cam.cfg.pipOpacity * 100))%")
-                Toggle("松手自动吸附边缘 / 中线", isOn: $cam.cfg.pipSnap)
+                Toggle("自动吸附边缘", isOn: $cam.cfg.pipSnap)
                     .font(.system(size: 13))
                 Button {
                     cam.resetPiP()
@@ -1569,74 +1568,125 @@ struct QuickParamsTab: View {
                 }
     }
 
-    // QuickParams v2
+    // QuickParams v17: concise portrait panel — icon utilities, one tile row, one control.
     private func portraitContent(slot: Int, parameter: QuickParameter) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("实时调节")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color.white)
-                    Text("左右拖动刻度轮盘")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color.white.opacity(0.6))
+            HStack(spacing: 6) {
+                Text(parameter.rawValue)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.92))
+                    .lineLimit(1)
+                Spacer(minLength: 6)
+                Menu {
+                    ForEach(0..<2, id: \.self) { index in
+                        Button {
+                            HapticFeedback.play(.selection)
+                            cam.paramTarget = index
+                        } label: {
+                            Text(cam.slotInfos[index].name)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(cam.slotInfos[min(max(cam.paramTarget, 0), 1)].name)
+                            .font(.system(size: 11, weight: .semibold))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .bold))
+                    }
+                    .foregroundStyle(Color.white.opacity(0.85))
+                    .padding(.horizontal, 9)
+                    .frame(height: 30)
+                    .background { LiquidGlassSurface(shape: Capsule(), prominence: 0.55) }
                 }
-                Spacer(minLength: 8)
-                Picker("镜头", selection: $cam.paramTarget) {
-                    Text(cam.slotInfos[0].name).tag(0)
-                    Text(cam.slotInfos[1].name).tag(1)
+                .accessibilityLabel("调节镜头")
+
+                utilityButton(icon: "arrow.counterclockwise", label: "恢复默认", disabled: cam.isRecording) {
+                    guard !cam.isRecording else { return }
+                    HapticFeedback.play(.success)
+                    cam.resetParameterDefaults(slot)
                 }
-                .pickerStyle(.menu)
-                .tint(.yellow)
-                .frame(maxWidth: 136)
+                utilityButton(
+                    icon: controlsLocked ? "lock.open.fill" : "lock.fill",
+                    label: controlsLocked ? "解锁参数" : "锁定参数",
+                    active: controlsLocked
+                ) {
+                    HapticFeedback.play(.selection)
+                    controlsLocked.toggle()
+                }
             }
 
-            parameterActionBar(slot: slot)
-
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     ForEach(visibleItems) { item in
                         let isSelected = parameter == item
                         Button {
                             if !isSelected { HapticFeedback.play(.selection) }
                             withAnimation(.easeOut(duration: 0.16)) { selectedParameterName = item.rawValue }
                         } label: {
-                            VStack(spacing: 4) {
+                            VStack(spacing: 3) {
                                 Image(systemName: item.icon)
                                     .rotationEffect(.degrees(rotationDegrees))
                                     .animation(.smooth(duration: 0.28), value: rotationDegrees)
-                                    .font(.system(size: 16, weight: .semibold))
+                                    .font(.system(size: 15, weight: .semibold))
                                 Text(item.rawValue)
-                                    .font(.system(size: 11, weight: .semibold))
+                                    .font(.system(size: 10.5, weight: .semibold))
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.75)
                             }
-                            .foregroundStyle(isSelected ? Color.yellow : Color.white.opacity(0.82))
-                            .frame(width: 62, height: 52)
+                            .foregroundStyle(isSelected ? Color.yellow : Color.white.opacity(0.78))
+                            .frame(width: 58, height: 46)
                             .background {
                                 LiquidGlassSurface(
-                                    shape: RoundedRectangle(cornerRadius: 14, style: .continuous),
-                                    prominence: isSelected ? 0.9 : 0.55
+                                    shape: RoundedRectangle(cornerRadius: 13, style: .continuous),
+                                    prominence: isSelected ? 0.9 : 0.52
                                 )
                             }
                         }
                         .buttonStyle(LiquidGlassPressStyle())
                     }
                 }
-                .liquidGlassGroup(spacing: 2)
                 .padding(.vertical, 1)
             }
 
             if visibleItems.isEmpty {
-                Text("没有启用的快捷参数。请在设置中开启至少一项。")
+                Text("没有启用的快捷参数")
                     .font(.system(size: 11))
                     .foregroundStyle(Color.white.opacity(0.6))
             } else {
                 controlBody(slot: slot, parameter: parameter)
                     .disabled(controlsLocked)
+                    .opacity(controlsLocked ? 0.55 : 1)
                     .padding(.top, 1)
             }
         }
+    }
+
+    private func utilityButton(
+        icon: String,
+        label: String,
+        active: Bool = false,
+        disabled: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            guard !disabled else { return }
+            action()
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(active ? Color.yellow : Color.white.opacity(disabled ? 0.35 : 0.82))
+                .frame(width: 30, height: 30)
+                .background {
+                    LiquidGlassSurface(
+                        shape: Circle(),
+                        prominence: active ? 0.8 : 0.55
+                    )
+                }
+        }
+        .buttonStyle(LiquidGlassPressStyle())
+        .disabled(disabled)
+        .accessibilityLabel(label)
     }
 
     private func parameterActionBar(slot: Int) -> some View {
@@ -1710,10 +1760,11 @@ struct QuickParamsTab: View {
                     cam.slotStates[i].manualExposure = true
                     cam.applyExposure(i)
                 } label: {
-                    Label("启用手动曝光以调节 ISO", systemImage: "lock.open")
+                    Label("开启手动曝光", systemImage: "lock.open")
                         .font(.system(size: 13, weight: .semibold))
-                        .frame(maxWidth: .infinity).frame(height: 32)
-                        .background(Capsule().fill(Color.yellow.opacity(0.16)))
+                        .foregroundStyle(Color.yellow)
+                        .frame(maxWidth: .infinity).frame(height: 36)
+                        .background { LiquidGlassSurface(shape: Capsule(), prominence: 0.7) }
                 }.buttonStyle(.plain)
             } else {
                 LabeledSlider(icon: "camera.aperture", title: "ISO",
@@ -1727,10 +1778,11 @@ struct QuickParamsTab: View {
                     cam.slotStates[i].manualExposure = true
                     cam.applyExposure(i)
                 } label: {
-                    Label("启用手动曝光以调节快门", systemImage: "lock.open")
+                    Label("开启手动曝光", systemImage: "lock.open")
                         .font(.system(size: 13, weight: .semibold))
-                        .frame(maxWidth: .infinity).frame(height: 32)
-                        .background(Capsule().fill(Color.yellow.opacity(0.16)))
+                        .foregroundStyle(Color.yellow)
+                        .frame(maxWidth: .infinity).frame(height: 36)
+                        .background { LiquidGlassSurface(shape: Capsule(), prominence: 0.7) }
                 }.buttonStyle(.plain)
             } else {
                 LabeledSlider(icon: "timer", title: "快门",
@@ -1740,13 +1792,8 @@ struct QuickParamsTab: View {
         case .focus:
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("对焦模式")
-                            .font(.system(size: 13, weight: .semibold))
-                        Text(st.manualFocus ? "手动控制焦点距离" : "点按取景画面自动对焦")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Color.white.opacity(0.6))
-                    }
+                    Text("对焦")
+                        .font(.system(size: 13, weight: .semibold))
                     Spacer(minLength: 6)
                     HStack(spacing: 3) {
                         Button {
@@ -1786,18 +1833,6 @@ struct QuickParamsTab: View {
                                   value: numberBinding(i, \.lensPosition) { cam.applyFocus($0) },
                                   range: 0...1, valueText: String(format: "%.2f", Double(st.lensPosition)),
                                   disabled: !info.supportsManualFocus)
-                } else {
-                    HStack(spacing: 7) {
-                        Image(systemName: "scope")
-                            .foregroundStyle(Color.yellow)
-                        Text("轻点预览画面即可重新选择焦点")
-                            .foregroundStyle(Color.white.opacity(0.6))
-                    }
-                    .font(.system(size: 11, weight: .medium))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 9)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.72), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
             }
         case .whiteBalance:
@@ -1846,8 +1881,6 @@ struct QuickParamsTab: View {
                 }
                 .pickerStyle(.segmented).disabled(cam.isRecording)
             }
-            Text("当前双摄格式不支持所选帧率时，会自动退到可用档位。")
-                .font(.system(size: 11)).foregroundStyle(Color.white.opacity(0.6))
         case .timer:
             HStack {
                 Text("定时器").font(.system(size: 13, weight: .semibold))
@@ -1861,12 +1894,9 @@ struct QuickParamsTab: View {
         case .stabilization:
             Toggle("系统视频防抖", isOn: $cam.cfg.stabilization)
                 .font(.system(size: 13)).disabled(cam.isRecording)
-            Text("只在设备和当前双摄连接支持时生效。")
-                .font(.system(size: 11)).foregroundStyle(Color.white.opacity(0.6))
         case .manualExposure:
             Toggle("手动 ISO / 快门", isOn: boolBinding(i, \.manualExposure) { cam.applyExposure($0) })
                 .font(.system(size: 13))
-            Text("启用后可分别设置 ISO 与快门速度。").font(.system(size: 11)).foregroundStyle(Color.white.opacity(0.6))
         case .manualFocus:
             Toggle("手动对焦", isOn: boolBinding(i, \.manualFocus) { cam.applyFocus($0) })
                 .font(.system(size: 13)).disabled(!info.supportsManualFocus)
@@ -1904,7 +1934,7 @@ struct QuickParamsTab: View {
                     cam.slotStates[i].manualWB = true
                     cam.applyWhiteBalance(i)
                 } label: {
-                    Label("启用手动白平衡以调节色温", systemImage: "thermometer")
+                    Label("开启手动白平衡", systemImage: "thermometer")
                         .font(.system(size: 13, weight: .semibold))
                         .frame(maxWidth: .infinity).frame(height: 34)
                         .background(Capsule().fill(Color.yellow.opacity(0.16)))
@@ -1920,7 +1950,7 @@ struct QuickParamsTab: View {
                     cam.slotStates[i].manualWB = true
                     cam.applyWhiteBalance(i)
                 } label: {
-                    Label("启用手动白平衡以调节色调", systemImage: "circle.lefthalf.filled")
+                    Label("开启手动白平衡", systemImage: "circle.lefthalf.filled")
                         .font(.system(size: 13, weight: .semibold))
                         .frame(maxWidth: .infinity).frame(height: 34)
                         .background(Capsule().fill(Color.yellow.opacity(0.16)))
@@ -1959,7 +1989,7 @@ struct QuickParamsTab: View {
             LabeledSlider(title: "小窗透明度", value: configNumber(\.pipOpacity, range: 0.3...1),
                           range: 0.3...1, valueText: "\(Int(cam.cfg.pipOpacity * 100))%")
         case .pipSnap:
-            Toggle("松手自动吸附边缘 / 中线", isOn: $cam.cfg.pipSnap).font(.system(size: 13))
+            Toggle("自动吸附边缘", isOn: $cam.cfg.pipSnap).font(.system(size: 13))
         case .splitRatio:
             LabeledSlider(title: Compositor.splitIsSideBySide(cfg: cam.cfg) ? "左右比例" : "上下比例",
                           value: configNumber(\.splitRatio, range: 0.25...0.75),
@@ -2029,7 +2059,7 @@ struct QuickParamsTab: View {
         case .lowLight:
             Toggle("弱光增亮", isOn: $cam.cfg.lowLight).font(.system(size: 13))
         case .mirrorFront:
-            Toggle("前置镜像（左右翻转）", isOn: $cam.cfg.mirrorFront).font(.system(size: 13))
+            Toggle("前置镜像", isOn: $cam.cfg.mirrorFront).font(.system(size: 13))
         case .showGrid:
             Toggle("三分参考线", isOn: $cam.cfg.showGrid).font(.system(size: 13))
         case .lensCombo:

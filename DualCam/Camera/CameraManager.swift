@@ -513,7 +513,7 @@ final class CameraManager: NSObject, ObservableObject {
                 conn.isVideoMirrored = false
             }
             if conn.isVideoStabilizationSupported {
-                conn.preferredVideoStabilizationMode = snapshot().stabilization ? preferredStabilizationMode(for: conn) : .off
+                conn.preferredVideoStabilizationMode = snapshot().stabilization ? .standard : .off
             }
             devices[i] = dev
             infos[i] = makeInfo(device: dev, spec: spec)
@@ -624,11 +624,6 @@ final class CameraManager: NSObject, ObservableObject {
             if let best = pool.min(by: { score($0) < score($1) }) {
                 dev.activeFormat = best
             }
-            // Correct wide/ultra-wide edge distortion (Apple: enabled by default on supported devices;
-            // set explicitly so every lens uses the rectilinear-corrected image).
-            if dev.isGeometricDistortionCorrectionSupported {
-                dev.isGeometricDistortionCorrectionEnabled = true
-            }
             let duration = CMTime(value: 1, timescale: CMTimeScale(chosenFPS))
             dev.activeVideoMinFrameDuration = duration
             dev.activeVideoMaxFrameDuration = duration
@@ -691,22 +686,9 @@ final class CameraManager: NSObject, ObservableObject {
         }
         for output in [outputA, outputB] {
             for conn in output.connections where conn.isVideoStabilizationSupported {
-                conn.preferredVideoStabilizationMode = c.stabilization ? preferredStabilizationMode(for: conn) : .off
+                conn.preferredVideoStabilizationMode = c.stabilization ? .standard : .off
             }
         }
-    }
-
-    /// Prefer Apple's highest-quality stabilization available for this connection.
-    /// Enhanced extended cinematic (iOS 18+) gives the best stability with no added latency,
-    /// followed by extended cinematic, cinematic, then standard.
-    private func preferredStabilizationMode(for connection: AVCaptureConnection) -> AVCaptureVideoStabilizationMode {
-        let candidates: [AVCaptureVideoStabilizationMode] = [
-            .cinematicExtendedEnhanced,
-            .cinematicExtended,
-            .cinematic,
-            .standard
-        ]
-        return candidates.first { connection.isVideoStabilizationModeSupported($0) } ?? .standard
     }
 
     // MARK: - 共享快照
@@ -971,10 +953,7 @@ final class CameraManager: NSObject, ObservableObject {
         if needsFullResolution {
             renderCanvas = canvas
         } else {
-            // Keep the idle viewfinder crisp on 3x Pro displays; drop to 1920px when Low Power
-            // Mode is on or while dragging PiP so the live preview stays smooth.
-            let idleLongEdge: CGFloat = (ProcessInfo.processInfo.isLowPowerModeEnabled || isPiPDragging) ? 1920 : 2560
-            let scale = min(1, idleLongEdge / max(canvas.width, canvas.height))
+            let scale = min(1, 1920 / max(canvas.width, canvas.height))
             renderCanvas = CGSize(
                 width: max(2, floor(canvas.width * scale / 2) * 2),
                 height: max(2, floor(canvas.height * scale / 2) * 2)
@@ -2374,12 +2353,6 @@ final class CameraManager: NSObject, ObservableObject {
         do {
             try device.lockForConfiguration()
             device.activeFormat = format
-            if device.isGeometricDistortionCorrectionSupported {
-                device.isGeometricDistortionCorrectionEnabled = true
-            }
-            if device.isLowLightBoostSupported {
-                device.automaticallyEnablesLowLightBoostWhenAvailable = snapshot().lowLight
-            }
 
             let ranges = format.videoSupportedFrameRateRanges
             let range = ranges.first(where: { $0.minFrameRate <= 30 && 30 <= $0.maxFrameRate })
@@ -2419,29 +2392,13 @@ final class CameraManager: NSObject, ObservableObject {
             singleSession.addOutput(output)
         }
         output.maxPhotoDimensions = dimensions
-        // Content-aware distortion correction adjusts edge geometry by scene content,
-        // improving faces/lines near the edges of wide and ultra-wide stills.
-        if output.isContentAwareDistortionCorrectionSupported {
-            output.isContentAwareDistortionCorrectionEnabled = true
-        }
         // Prepare the high-quality still profile before the shutter is pressed. Burst requests
         // still select .balanced per capture to protect responsiveness.
         output.maxPhotoQualityPrioritization = .quality
-        func makePrepared(_ prioritization: AVCapturePhotoQualityPrioritization) -> AVCapturePhotoSettings {
-            let settings: AVCapturePhotoSettings
-            if output.availablePhotoCodecTypes.contains(.jpeg) {
-                settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
-            } else {
-                settings = AVCapturePhotoSettings()
-            }
-            settings.maxPhotoDimensions = dimensions
-            settings.photoQualityPrioritization = prioritization
-            return settings
-        }
-        output.setPreparedPhotoSettingsArray(
-            [makePrepared(.quality), makePrepared(.balanced)],
-            completionHandler: nil
-        )
+        let preparedSettings = AVCapturePhotoSettings()
+        preparedSettings.maxPhotoDimensions = dimensions
+        preparedSettings.photoQualityPrioritization = .quality
+        output.setPreparedPhotoSettingsArray([preparedSettings], completionHandler: nil)
         singleSession.commitConfiguration()
 
         highResolutionPhotoInput = newInput

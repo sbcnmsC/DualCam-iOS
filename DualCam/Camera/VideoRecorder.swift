@@ -40,15 +40,12 @@ final class VideoRecorder {
         // Live Photo motion is only 1.6 seconds, so spend more bitrate on preserving fine
         // texture and reducing HEVC smearing than on long-form recording. Keep a hard ceiling
         // to avoid oversized 4K buffers/files; ordinary video recording keeps its existing profile.
-        // Higher HEVC bitrate preserves fine texture and reduces smearing in motion;
-        // Live Photo clips keep their denser texture budget, and 4K stays capped at 55 Mbps.
         let bitrate = liveID != nil
             ? min(55_000_000, max(12_000_000, width * height * 8))
-            : min(55_000_000, max(6_000_000, width * height * 6))
+            : max(4_000_000, width * height * 5)
         var compression: [String: Any] = [
             AVVideoAverageBitRateKey: bitrate,
-            AVVideoExpectedSourceFrameRateKey: fps,
-            AVVideoAllowFrameReorderingKey: true
+            AVVideoExpectedSourceFrameRateKey: fps
         ]
         if liveID != nil {
             compression[AVVideoMaxKeyFrameIntervalDurationKey] = 1.0

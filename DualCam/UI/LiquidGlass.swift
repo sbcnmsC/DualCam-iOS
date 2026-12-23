@@ -1,12 +1,12 @@
 import SwiftUI
 
-// LiquidGlassDesignSystem v4
-// Apple-native, performance-first liquid glass:
-// - iOS 26 native glassEffect + GlassEffectContainer; no custom blur passes
-// - one chromatic dispersion stroke + one crisp white bevel + one specular wash
-//   (replaces v3's stacked blurred strokes/shadows that cost 7+ offscreen layers per control)
-// - respects Reduce Transparency and Reduce Motion accessibility settings
-// - iOS 18-25 single ultraThinMaterial fallback with the same lightweight rim
+// LiquidGlassDesignSystem v3
+// Native SwiftUI approximation of LiquidGlass-Vue optics:
+// - real iOS 26 glassEffect refraction on supported systems
+// - crisp white bevel (borderAlpha ~0.32), bright top-left specular bloom
+// - rose/cyan chromatic dispersion edge, inner mirror rim, bottom refraction shade
+// - spring press highlight & elastic transitions
+// - iOS 18-25 layered ultraThinMaterial fallback with matching frost, rim and dispersion
 
 enum LiquidGlassVariant {
     case regular
@@ -43,7 +43,7 @@ private func makeGlassStyle(
     return glass
 }
 
-/// Lightweight rim: three sharp gradient layers, zero blur filters.
+/// Shapes the white bevel, chromatic dispersion, mirror rim and specular bloom over glass.
 struct LiquidGlassRimOverlay<S: Shape>: View {
     let shape: S
     var tint: Color? = nil
@@ -55,23 +55,38 @@ struct LiquidGlassRimOverlay<S: Shape>: View {
     var body: some View {
         let strength = Double(p) * (interactive ? 1.12 : 1.0)
         ZStack {
-            // Chromatic dispersion edge (rose upper-left → cyan lower-right).
+            // Chromatic dispersion: rose fringe upper-left, cyan fringe lower-right.
             shape.stroke(
                 LinearGradient(
                     colors: [
-                        LiquidGlassOptics.rose.opacity(0.30 * strength),
+                        LiquidGlassOptics.rose.opacity(0.34 * strength),
                         Color.clear,
-                        Color.white.opacity(0.16 * strength),
-                        Color.clear,
-                        LiquidGlassOptics.cyan.opacity(0.30 * strength)
+                        LiquidGlassOptics.cyan.opacity(0.34 * strength)
                     ],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 ),
-                lineWidth: 2.1
+                lineWidth: 2.0
             )
+            .blur(radius: 0.85)
+            .offset(x: -0.8, y: 0.45)
 
-            // Crisp white bevel, brighter at top-left and bottom-right mirror.
+            shape.stroke(
+                LinearGradient(
+                    colors: [
+                        LiquidGlassOptics.cyan.opacity(0.26 * strength),
+                        Color.clear,
+                        LiquidGlassOptics.violet.opacity(0.28 * strength)
+                    ],
+                    startPoint: .topTrailing,
+                    endPoint: .bottomLeading
+                ),
+                lineWidth: 1.6
+            )
+            .blur(radius: 0.75)
+            .offset(x: 0.8, y: -0.45)
+
+            // LiquidGlass-Vue bevel: crisp white rim, bright top-left, faint middle, mirror bottom-right.
             shape.stroke(
                 LinearGradient(
                     stops: [
@@ -84,32 +99,60 @@ struct LiquidGlassRimOverlay<S: Shape>: View {
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 ),
-                lineWidth: 1.0
+                lineWidth: 1.05
             )
 
-            // Single specular wash clipped to the glass shape.
-            shape.fill(
+            // Inner mirror rim.
+            shape.stroke(
                 LinearGradient(
-                    stops: [
-                        .init(color: Color.white.opacity(0.20 * Double(p)), location: 0.0),
-                        .init(color: Color.white.opacity(0.04 * Double(p)), location: 0.32),
-                        .init(color: Color.clear, location: 0.62),
-                        .init(color: Color.black.opacity(0.12 * Double(p)), location: 1.0)
+                    colors: [
+                        Color.white.opacity(0.24 * Double(p)),
+                        Color.clear,
+                        Color.white.opacity(0.14 * Double(p))
                     ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
+                    startPoint: .top,
+                    endPoint: .bottom
+                ),
+                lineWidth: 0.7
+            )
+            .blur(radius: 0.25)
+
+            // Specular bloom clipped to the glass shape.
+            shape.fill(
+                RadialGradient(
+                    colors: [
+                        Color.white.opacity(0.25 * Double(p)),
+                        Color.white.opacity(0.08 * Double(p)),
+                        Color.clear
+                    ],
+                    center: .topLeading,
+                    startRadius: 0,
+                    endRadius: 115
                 )
             )
 
+            // Bottom inner refraction shade gives the edge thickness.
+            shape.stroke(
+                LinearGradient(
+                    colors: [Color.clear, Color.black.opacity(0.24 * Double(p))],
+                    startPoint: .top,
+                    endPoint: .bottom
+                ),
+                lineWidth: 2.4
+            )
+            .blur(radius: 1.4)
+            .offset(y: 1.0)
+
             if let tint {
-                shape.stroke(tint.opacity(0.34 * Double(p)), lineWidth: 1.0)
+                shape.stroke(tint.opacity(0.40 * Double(p)), lineWidth: 1.15)
+                    .blur(radius: 0.35)
             }
         }
         .allowsHitTesting(false)
     }
 }
 
-/// Single-pass iOS 18-25 fallback: one material + one specular wash + lightweight rim.
+/// Fallback surface for systems before iOS 26: layered frost, dark tint, bevel, and dispersion.
 struct LiquidGlassFallbackSurface<S: Shape>: View {
     let shape: S
     var tint: Color? = nil
@@ -119,30 +162,46 @@ struct LiquidGlassFallbackSurface<S: Shape>: View {
         let p = min(max(prominence, 0.35), 1.35)
         ZStack {
             shape.fill(.ultraThinMaterial)
-            shape.fill(LiquidGlassOptics.darkTint.opacity(0.24 * Double(min(p, 1.0))))
+            shape.fill(LiquidGlassOptics.darkTint.opacity(0.28 * Double(min(p, 1.0))))
             if let tint {
-                shape.fill(tint.opacity(0.12))
+                shape.fill(tint.opacity(0.16))
             }
+            // Soft diagonal refraction bands; approximates the directional frost of Lens glass.
             shape.fill(
                 LinearGradient(
                     stops: [
                         .init(color: Color.white.opacity(0.16 * Double(p)), location: 0.0),
-                        .init(color: Color.clear, location: 0.45),
-                        .init(color: Color.white.opacity(0.06 * Double(p)), location: 0.82),
-                        .init(color: Color.black.opacity(0.16 * Double(p)), location: 1.0)
+                        .init(color: Color.white.opacity(0.04 * Double(p)), location: 0.28),
+                        .init(color: Color.clear, location: 0.55),
+                        .init(color: Color.white.opacity(0.10 * Double(p)), location: 0.84),
+                        .init(color: Color.white.opacity(0.05 * Double(p)), location: 1.0)
                     ],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
+                )
+            )
+            shape.fill(
+                RadialGradient(
+                    colors: [Color.white.opacity(0.18 * Double(p)), Color.clear],
+                    center: .topLeading,
+                    startRadius: 0,
+                    endRadius: 120
                 )
             )
         }
         .overlay {
             LiquidGlassRimOverlay(shape: shape, tint: tint, prominence: prominence)
         }
+        .shadow(
+            color: Color.black.opacity(0.24 * Double(min(p, 1.0))),
+            radius: 14 * p,
+            x: 0,
+            y: 6 * p
+        )
     }
 }
 
-/// Applies glass + lightweight rim to content.
+/// Applies glass + LiquidGlass-Vue rim optics to the content it decorates.
 struct LiquidGlassModifier<S: Shape>: ViewModifier {
     let shape: S
     var tint: Color? = nil
@@ -150,20 +209,9 @@ struct LiquidGlassModifier<S: Shape>: ViewModifier {
     var interactive: Bool = false
     var variant: LiquidGlassVariant = .regular
 
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
     @ViewBuilder
     func body(content: Content) -> some View {
-        if reduceTransparency {
-            content
-                .background {
-                    shape.fill(LiquidGlassOptics.darkTint.opacity(0.78))
-                }
-                .overlay {
-                    shape.stroke(Color.white.opacity(0.20), lineWidth: 1)
-                        .allowsHitTesting(false)
-                }
-        } else if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, *) {
             content
                 .glassEffect(
                     makeGlassStyle(tint: tint, interactive: interactive, variant: variant),
@@ -177,6 +225,12 @@ struct LiquidGlassModifier<S: Shape>: ViewModifier {
                         interactive: interactive
                     )
                 }
+                .shadow(
+                    color: Color.black.opacity(0.20 * Double(min(max(prominence, 0.4), 1.2))),
+                    radius: 12 * prominence,
+                    x: 0,
+                    y: 5 * prominence
+                )
         } else {
             content.background {
                 LiquidGlassFallbackSurface(shape: shape, tint: tint, prominence: prominence)
@@ -185,24 +239,15 @@ struct LiquidGlassModifier<S: Shape>: ViewModifier {
     }
 }
 
-/// Shape-only glass for selected indicators and rails.
+/// Shape-only glass used when a glass element is needed as a background (selected chips, rails).
 struct LiquidGlassSurface<S: Shape>: View {
     let shape: S
     var tint: Color? = nil
     var prominence: CGFloat = 1
     var variant: LiquidGlassVariant = .regular
 
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    @ViewBuilder
     var body: some View {
-        if reduceTransparency {
-            shape
-                .fill(LiquidGlassOptics.darkTint.opacity(0.78))
-                .overlay {
-                    shape.stroke(Color.white.opacity(0.20), lineWidth: 1)
-                }
-        } else if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, *) {
             shape
                 .fill(Color.clear)
                 .glassEffect(
@@ -218,36 +263,43 @@ struct LiquidGlassSurface<S: Shape>: View {
     }
 }
 
-/// Bottom dock veil with a crisp prism edge (no blur, no mask pass).
+/// Bottom dock veil with a soft prism edge across the top.
 struct LiquidGlassDockBackground: View {
     var body: some View {
         ZStack(alignment: .top) {
             LinearGradient(
-                colors: [Color.black.opacity(0.0), Color.black.opacity(0.58)],
+                colors: [Color.black.opacity(0.0), Color.black.opacity(0.62)],
                 startPoint: .top,
                 endPoint: .bottom
             )
             LinearGradient(
                 colors: [
-                    LiquidGlassOptics.rose.opacity(0.20),
-                    Color.white.opacity(0.54),
-                    LiquidGlassOptics.cyan.opacity(0.22)
+                    LiquidGlassOptics.rose.opacity(0.38),
+                    Color.white.opacity(0.58),
+                    LiquidGlassOptics.cyan.opacity(0.40)
                 ],
                 startPoint: .leading,
                 endPoint: .trailing
             )
-            .frame(height: 1)
-            .padding(.horizontal, 26)
-            .allowsHitTesting(false)
+            .frame(height: 1.2)
+            .blur(radius: 0.35)
+            .opacity(0.78)
+            .mask(
+                LinearGradient(
+                    colors: [Color.clear, Color.white, Color.white, Color.clear],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            )
         }
         .allowsHitTesting(false)
     }
 }
 
 extension View {
-    /// Groups nearby glass controls so iOS 26 renders them together per Apple guidance.
+    /// Groups nearby glass shapes so iOS 26 can render/morph them together.
     @ViewBuilder
-    func liquidGlassGroup(spacing: CGFloat = 4) -> some View {
+    func liquidGlassGroup(spacing: CGFloat = 12) -> some View {
         if #available(iOS 26.0, *) {
             GlassEffectContainer(spacing: spacing) { self }
         } else {
@@ -320,25 +372,24 @@ extension View {
     }
 }
 
-/// Spring press response with specular lift; honors Reduce Motion.
+/// Spring press response with specular lift for LiquidGlass-Vue style controls.
 struct LiquidGlassPressStyle: ButtonStyle {
-    var pressedScale: CGFloat = 0.95
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var pressedScale: CGFloat = 0.94
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? pressedScale : 1)
-            .brightness(configuration.isPressed ? 0.06 : 0)
+            .scaleEffect(configuration.isPressed ? pressedScale : 1)
+            .brightness(configuration.isPressed ? 0.08 : 0)
             .shadow(
-                color: Color.white.opacity(configuration.isPressed ? 0.18 : 0),
-                radius: configuration.isPressed ? 6 : 0
+                color: Color.white.opacity(configuration.isPressed ? 0.20 : 0),
+                radius: configuration.isPressed ? 7 : 0
             )
-            .animation(
-                reduceMotion
-                    ? .easeOut(duration: 0.12)
-                    : .spring(response: 0.34, dampingFraction: 0.68),
-                value: configuration.isPressed
+            .shadow(
+                color: Color.black.opacity(configuration.isPressed ? 0.10 : 0.22),
+                radius: configuration.isPressed ? 4 : 12,
+                x: 0,
+                y: configuration.isPressed ? 1 : 5
             )
+            .animation(.spring(response: 0.32, dampingFraction: 0.66), value: configuration.isPressed)
     }
 }
