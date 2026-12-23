@@ -12,6 +12,7 @@ on:
       - feat/photo-max-resolution-2026-12-23
       - feat/native-settings-ccd-2026-12-23
       - feat/liquid-glass-native-cues-2026-12-23
+      - feat/ios26-native-liquid-glass-2026-12-23
     paths:
       - 'scripts/design_patches/**'
       - '.github/workflows/apply-design-polish.yml'
@@ -44,6 +45,8 @@ jobs:
           if [ "${GITHUB_REF_NAME}" = "feat/liquid-glass-native-cues-2026-12-23" ]; then
             python3 scripts/design_patches/09_liquid_glass.py
             python3 scripts/design_patches/10_native_cues.py
+          elif [ "${GITHUB_REF_NAME}" = "feat/ios26-native-liquid-glass-2026-12-23" ]; then
+            python3 scripts/design_patches/11_native_liquid_glass.py
           else
             python3 scripts/design_patches/run_all.py
           fi
@@ -61,6 +64,8 @@ jobs:
           if [ "${GITHUB_REF_NAME}" = "feat/liquid-glass-native-cues-2026-12-23" ]; then
             python3 scripts/design_patches/09_liquid_glass.py
             python3 scripts/design_patches/10_native_cues.py
+          elif [ "${GITHUB_REF_NAME}" = "feat/ios26-native-liquid-glass-2026-12-23" ]; then
+            python3 scripts/design_patches/11_native_liquid_glass.py
           else
             python3 scripts/design_patches/run_all.py
           fi
