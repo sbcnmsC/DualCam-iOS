@@ -1,0 +1,80 @@
+name: Apply Design Polish
+
+# Runs the numbered SwiftUI design patches (scripts/design_patches/*.py) in place on this
+# branch, commits the patched Swift sources, then dispatches the IPA build for the branch.
+# Events raised with GITHUB_TOKEN do not start other workflows, so the build is dispatched
+# explicitly with `gh workflow run`.
+
+on:
+  push:
+    branches:
+      - design/apple-minimal-2026-12-23
+    paths:
+      - 'scripts/design_patches/**'
+      - '.github/workflows/apply-design-polish.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: apply-design-polish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Apply design patches
+        run: python3 scripts/design_patches/run_all.py
+
+      - name: Show change summary
+        run: |
+          set -euo pipefail
+          git status --short
+          git diff --stat
+
+      - name: Verify patch idempotency
+        run: |
+          set -euo pipefail
+          before=$(git diff | sha256sum)
+          python3 scripts/design_patches/run_all.py
+          after=$(git diff | sha256sum)
+          if [ "$before" != "$after" ]; then
+            echo "::error title=design-patch::second pass produced additional changes"
+            exit 1
+          fi
+          echo "second pass is a no-op"
+
+      - name: Commit patched sources
+        id: commit
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- DualCam; then
+            echo "::notice title=design-patch::sources already up to date, nothing to commit"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A DualCam
+          git commit -m "design: apple-minimal polish (camera chrome, unified palette, design tokens)"
+          git push
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          git log -1 --format='::notice title=design-patch::committed %h %s'
+
+      - name: Dispatch IPA build
+        if: steps.commit.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build-ipa.yml --ref "${GITHUB_REF_NAME}"
