@@ -23,15 +23,30 @@ private struct RotatingSymbolLabelStyle: LabelStyle {
     }
 }
 
+// ToolPanel v13
 struct ToolPanel: View {
+    @EnvironmentObject private var cam: CameraManager
     @Binding var tab: PanelTab
     var isLandscape: Bool = false
     var rotationDegrees: CGFloat = 90
     var onClose: (() -> Void)? = nil
+    var onTimerTap: (() -> Void)? = nil
+    var onNightAssistTap: (() -> Void)? = nil
+
+    private var pageTitle: String {
+        switch tab {
+        case .home: return "控制"
+        case .pip: return "双摄"
+        case .filter: return "滤镜"
+        case .params: return "参数"
+        case .settings: return "设置"
+        }
+    }
 
     private var selectedContent: some View {
         Group {
             switch tab {
+            case .home: EmptyView()
             case .pip: PiPTab()
             case .filter: FilterTab()
             case .params: QuickParamsTab(isLandscape: isLandscape, rotationDegrees: rotationDegrees)
@@ -40,60 +55,203 @@ struct ToolPanel: View {
         }
     }
 
-    private func tabButton(_ item: PanelTab, vertical: Bool, showTitle: Bool = false) -> some View {
+    private func gridButton(
+        icon: String,
+        title: String,
+        active: Bool = false,
+        disabled: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
         Button {
-            if tab != item { HapticFeedback.play(.selection) }
-            withAnimation(.easeInOut(duration: 0.2)) { tab = item }
+            guard !disabled else { return }
+            action()
         } label: {
-            Group {
-                if vertical {
-                    VStack(spacing: 3) {
-                        Image(systemName: item.icon)
-                            .rotationEffect(.degrees(vertical ? rotationDegrees : 0))
-                            .animation(.smooth(duration: 0.28), value: rotationDegrees)
-                            .font(.system(size: 15, weight: .semibold))
-                        Text(item.rawValue)
-                            .font(.system(size: 11, weight: .medium))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 42)
-                } else {
-                    HStack(spacing: 5) {
-                        Image(systemName: item.icon)
-                            .rotationEffect(.degrees(rotationDegrees))
-                            .animation(.smooth(duration: 0.28), value: rotationDegrees)
-                            .font(.system(size: 17, weight: .semibold))
-                        if tab == item || showTitle {
-                            Text(item.rawValue)
-                                .font(.system(size: 13, weight: .semibold))
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
+            VStack(spacing: 6) {
+                ZStack {
+                    Circle()
+                        .fill(active ? Color.yellow.opacity(0.16) : Color.white.opacity(0.08))
+                    Circle()
+                        .strokeBorder(active ? Color.yellow.opacity(0.65) : Color.white.opacity(0.12), lineWidth: 0.8)
+                    Image(systemName: icon)
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(active ? Color.yellow : Color.white)
                 }
+                .frame(width: 56, height: 56)
+                Text(title)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(disabled ? 0.35 : 0.9))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
-            .foregroundStyle(tab == item ? Color.yellow : Color.white.opacity(0.6))
-            .background {
-                if tab == item {
-                    LiquidGlassSurface(
-                        shape: RoundedRectangle(cornerRadius: vertical ? 10 : 14, style: .continuous),
-                        prominence: 0.7
-                    )
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(LiquidGlassPressStyle())
+        .disabled(disabled)
+    }
+
+    private var gridContent: some View {
+        VStack(spacing: 12) {
+            Capsule()
+                .fill(Color.white.opacity(0.3))
+                .frame(width: 36, height: 4)
+                .padding(.top, 8)
+
+            LazyVGrid(
+                columns: [
+                    GridItem(.flexible(), spacing: 10),
+                    GridItem(.flexible(), spacing: 10),
+                    GridItem(.flexible(), spacing: 10)
+                ],
+                spacing: 14
+            ) {
+                gridButton(
+                    icon: cam.flashEnabled ? "bolt.fill" : "bolt.slash.fill",
+                    title: "闪光灯",
+                    active: cam.flashEnabled
+                ) {
+                    HapticFeedback.play(.button)
+                    cam.flashEnabled.toggle()
+                }
+
+                gridButton(
+                    icon: cam.cfg.livePhoto ? "livephoto" : "livephoto.slash",
+                    title: "实况",
+                    active: cam.cfg.livePhoto && cam.captureMode == .photo,
+                    disabled: !cam.canToggleLivePhoto
+                ) {
+                    HapticFeedback.play(.selection)
+                    cam.setLivePhotoEnabled(!cam.cfg.livePhoto)
+                }
+
+                gridButton(
+                    icon: "aspectratio",
+                    title: "宽高比",
+                    active: cam.cfg.aspect != .free
+                ) {
+                    let all = CanvasAspect.allCases
+                    let index = all.firstIndex(of: cam.cfg.aspect) ?? 0
+                    let next = all[(index + 1) % all.count]
+                    cam.cfg.aspect = next
+                    HapticFeedback.play(.selection)
+                    cam.showToast("画幅：\(next.rawValue)")
+                }
+
+                gridButton(
+                    icon: "timer",
+                    title: "计时器",
+                    active: cam.timerSeconds > 0
+                ) {
+                    HapticFeedback.play(.button)
+                    if let onTimerTap {
+                        onClose?()
+                        onTimerTap()
+                    } else {
+                        cam.timerSeconds = cam.timerSeconds == 0 ? 3 : (cam.timerSeconds == 3 ? 10 : 0)
+                    }
+                }
+
+                gridButton(icon: "sun.max.fill", title: "曝光") {
+                    HapticFeedback.play(.selection)
+                    UserDefaults.standard.set(QuickParameter.exposure.rawValue, forKey: "dualcam.quickParameterSelected")
+                    withAnimation(.easeInOut(duration: 0.18)) { tab = .params }
+                }
+
+                gridButton(
+                    icon: "camera.filters",
+                    title: "滤镜",
+                    active: cam.cfg.filter != .original
+                ) {
+                    HapticFeedback.play(.selection)
+                    withAnimation(.easeInOut(duration: 0.18)) { tab = .filter }
+                }
+
+                gridButton(
+                    icon: "pip",
+                    title: "双摄",
+                    active: cam.cfg.layout != .single
+                ) {
+                    HapticFeedback.play(.selection)
+                    withAnimation(.easeInOut(duration: 0.18)) { tab = .pip }
+                }
+
+                gridButton(icon: "moon.stars.fill", title: "夜间") {
+                    HapticFeedback.play(.selection)
+                    if let onNightAssistTap {
+                        onClose?()
+                        onNightAssistTap()
+                    } else {
+                        cam.flashEnabled.toggle()
+                    }
+                }
+
+                gridButton(icon: "gearshape.fill", title: "设置") {
+                    HapticFeedback.play(.selection)
+                    withAnimation(.easeInOut(duration: 0.18)) { tab = .settings }
                 }
             }
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 18)
+        .padding(.bottom, 16)
+    }
+
+    private var portraitContent: some View {
+        VStack(spacing: 0) {
+            if tab == .home {
+                gridContent
+            } else {
+                HStack(spacing: 8) {
+                    Button {
+                        HapticFeedback.play(.button)
+                        withAnimation(.easeInOut(duration: 0.18)) { tab = .home }
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(Color.white)
+                            .frame(width: 36, height: 36)
+                            .background(Circle().fill(Color.white.opacity(0.08)))
+                    }
+                    .buttonStyle(LiquidGlassPressStyle())
+                    .accessibilityLabel("返回控制")
+
+                    Text(pageTitle)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(Color.white)
+
+                    Spacer(minLength: 8)
+
+                    if let onClose {
+                        Button {
+                            HapticFeedback.play(.button)
+                            onClose()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(Color.white.opacity(0.8))
+                                .frame(width: 32, height: 32)
+                                .background(Circle().fill(Color.white.opacity(0.08)))
+                        }
+                        .buttonStyle(LiquidGlassPressStyle())
+                        .accessibilityLabel("关闭面板")
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 12)
+                .padding(.bottom, 6)
+
+                ScrollView {
+                    selectedContent
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 14)
+                }
+                .frame(height: 246)
+            }
+        }
     }
 
     var body: some View {
         Group {
             if isLandscape {
-                // Compact landscape layout: a narrow navigation rail on the left,
-                // with the selected tab's complete detail UI on the right.
                 HStack(spacing: 8) {
                     VStack(spacing: 5) {
                         ForEach(PanelTab.allCases) { item in
@@ -127,23 +285,25 @@ struct ToolPanel: View {
 
                         Spacer(minLength: 0)
 
-                        Button {
-                            HapticFeedback.play(.button)
-                            onClose?()
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 13, weight: .bold))
-                                    .frame(width: 18)
-                                Text("关闭")
-                                    .font(.system(size: 11, weight: .medium))
-                                Spacer(minLength: 0)
+                        if let onClose {
+                            Button {
+                                HapticFeedback.play(.button)
+                                onClose()
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 13, weight: .bold))
+                                        .frame(width: 18)
+                                    Text("关闭")
+                                        .font(.system(size: 11, weight: .medium))
+                                    Spacer(minLength: 0)
+                                }
+                                .foregroundStyle(Color.white.opacity(0.6))
+                                .padding(.horizontal, 8)
+                                .frame(width: 96, height: 30)
                             }
-                            .foregroundStyle(Color.white.opacity(0.6))
-                            .padding(.horizontal, 8)
-                            .frame(width: 96, height: 30)
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                     .frame(width: 96)
                     .padding(.vertical, 4)
@@ -153,46 +313,32 @@ struct ToolPanel: View {
                         .frame(width: 1)
 
                     ScrollView(.vertical, showsIndicators: false) {
-                        selectedContent
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
+                        if tab == .home {
+                            gridContent
+                                .frame(maxWidth: .infinity)
+                        } else {
+                            selectedContent
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                        }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .padding(5)
             } else {
-                VStack(spacing: 8) {
-                    HStack(spacing: 4) {
-                        ForEach(PanelTab.allCases) { item in
-                            tabButton(item, vertical: false)
-                        }
-                    }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 5)
-                    .liquidGlassCapsule(prominence: 0.8)
-                    .padding(.horizontal, 10)
-                    .padding(.top, 10)
-
-                    ScrollView {
-                        selectedContent
-                            .padding(.horizontal, 16)
-                            .padding(.bottom, 14)
-                    }
-                    .frame(height: 264)
-                }
+                portraitContent
             }
         }
-        // Landscape mode rotates as a single canvas in CameraScreen, not icon-by-icon.
         .environment(\.toolPanelIconRotationDegrees, 0)
         .labelStyle(RotatingSymbolLabelStyle(degrees: 0))
         .foregroundStyle(Color.white)
-        .liquidGlassCard(cornerRadius: 26, prominence: 1.25)
+        .liquidGlassCard(cornerRadius: 28, prominence: 1.2)
         .padding(.horizontal, isLandscape ? 4 : 8)
         .padding(.bottom, 4)
     }
 }
 
-struct LabeledSlider: View { // GlassSlider v2
+struct LabeledSlider: View { // DialWheel v3
     @Environment(\.toolPanelIconRotationDegrees) private var iconRotationDegrees
     var icon: String? = nil
     let title: String
@@ -201,6 +347,8 @@ struct LabeledSlider: View { // GlassSlider v2
     let valueText: String
     var disabled = false
     @State private var dragging = false
+    @State private var dragStartValue: Double? = nil
+    @State private var lastHapticBucket: Int? = nil
 
     private var fraction: CGFloat {
         let span = range.upperBound - range.lowerBound
@@ -209,7 +357,7 @@ struct LabeledSlider: View { // GlassSlider v2
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 if let icon {
                     Image(systemName: icon)
@@ -235,45 +383,96 @@ struct LabeledSlider: View { // GlassSlider v2
             }
 
             GeometryReader { geo in
-                let trackWidth = max(geo.size.width, 1)
-                let knobX = min(max(fraction * trackWidth, 11), max(trackWidth - 11, 11))
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.white.opacity(0.12))
-                        .frame(height: 6)
-                    Capsule()
-                        .fill(Color.yellow)
-                        .frame(width: max(6, fraction * trackWidth), height: 6)
-                    Circle()
-                        .fill(Color.white)
-                        .frame(width: dragging ? 26 : 22, height: dragging ? 26 : 22)
-                        .shadow(color: Color.black.opacity(0.28), radius: dragging ? 8 : 4, x: 0, y: 2)
-                        .overlay(Circle().stroke(Color.white.opacity(0.85), lineWidth: 0.5))
-                        .position(x: knobX, y: geo.size.height / 2)
-                        .animation(.spring(response: 0.24, dampingFraction: 0.78), value: dragging)
+                let width = max(geo.size.width, 1)
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.white.opacity(0.04))
+
+                    Canvas { context, size in
+                        let centerX = size.width / 2
+                        let centerY = size.height * 0.46
+                        let centerTick = Double(fraction) * 100.0
+                        let spacing: CGFloat = 8
+                        let radius = Int(centerX / spacing) + 2
+                        let first = Int(centerTick) - radius
+                        let last = Int(centerTick) + radius
+                        if first <= last {
+                            for tick in first...last {
+                                let offset = CGFloat(Double(tick) - centerTick) * spacing
+                                let x = centerX + offset
+                                guard x > 0, x < size.width else { continue }
+                                let major = tick % 5 == 0
+                                let tickHeight: CGFloat = major ? 25 : 13
+                                let rect = CGRect(
+                                    x: x - 0.75,
+                                    y: centerY - tickHeight / 2,
+                                    width: 1.5,
+                                    height: tickHeight
+                                )
+                                context.fill(
+                                    Path(roundedRect: rect, cornerRadius: 0.75),
+                                    with: .color(Color.white.opacity(major ? 0.55 : 0.25))
+                                )
+                            }
+                        }
+                    }
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: Color.black.opacity(0.15), location: 0),
+                                .init(color: Color.black, location: 0.18),
+                                .init(color: Color.black, location: 0.82),
+                                .init(color: Color.black.opacity(0.15), location: 1)
+                            ],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+
+                    VStack(spacing: 2) {
+                        Image(systemName: "arrowtriangle.down.fill")
+                            .font(.system(size: 7, weight: .bold))
+                            .foregroundStyle(Color.yellow)
+                        Capsule()
+                            .fill(Color.yellow)
+                            .frame(width: 2, height: dragging ? 30 : 24)
+                    }
+                    .animation(.spring(response: 0.22, dampingFraction: 0.8), value: dragging)
                 }
-                .frame(width: trackWidth, height: geo.size.height)
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0, coordinateSpace: .local)
                         .onChanged { gesture in
                             guard !disabled else { return }
-                            if !dragging {
+                            if dragStartValue == nil {
+                                dragStartValue = value
                                 dragging = true
                                 HapticFeedback.play(.selection)
                             }
-                            let f = min(max(Double(gesture.location.x / trackWidth), 0), 1)
-                            value = range.lowerBound + f * (range.upperBound - range.lowerBound)
+                            let span = range.upperBound - range.lowerBound
+                            let travel = max(width * 0.85, 80)
+                            let start = dragStartValue ?? value
+                            let raw = start + Double(gesture.translation.width / travel) * span
+                            let clamped = min(max(raw, range.lowerBound), range.upperBound)
+                            value = clamped
+
+                            let bucket = Int(((clamped - range.lowerBound) / max(span, 0.0001)) * 10)
+                            if bucket != lastHapticBucket {
+                                lastHapticBucket = bucket
+                                if abs(gesture.translation.width) > 4 {
+                                    HapticFeedback.play(.selection)
+                                }
+                            }
                         }
                         .onEnded { _ in
-                            if dragging {
-                                dragging = false
-                                HapticFeedback.play(.selection)
-                            }
+                            dragging = false
+                            dragStartValue = nil
+                            lastHapticBucket = nil
+                            if !disabled { HapticFeedback.play(.selection) }
                         }
                 )
             }
-            .frame(height: 34)
+            .frame(height: 72)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(title)
             .accessibilityValue(valueText)
@@ -297,7 +496,6 @@ struct LabeledSlider: View { // GlassSlider v2
         )
         .opacity(disabled ? 0.4 : 1)
         .allowsHitTesting(!disabled)
-        .animation(.easeOut(duration: 0.16), value: dragging)
     }
 }
 
@@ -1327,10 +1525,10 @@ struct QuickParamsTab: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("快捷参数")
-                        .font(.system(size: 15, weight: .semibold))
+                    Text("实时调节")
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Color.white)
-                    Text("滑动调节 · 实时生效")
+                    Text("左右拖动刻度轮盘")
                         .font(.system(size: 11))
                         .foregroundStyle(Color.white.opacity(0.6))
                 }

@@ -237,6 +237,21 @@ struct CameraScreen: View {
                     .zIndex(8)
                 }
 
+                // Apple Camera 风格：焦段直接浮在取景画面下沿，无外框胶囊。
+                if !showPanel && wirelessSession.mode != .receiving {
+                    ZStack {
+                        ZoomChips()
+                            .position(
+                                x: canvasSize.width / 2,
+                                y: max(topControlsBottom + 60, previewTop + activePreviewSize.height - 30)
+                            )
+                    }
+                    .frame(width: canvasSize.width, height: canvasSize.height)
+                    .offset(x: canvasOffset.width, y: canvasOffset.height)
+                    .zIndex(3.5)
+                    .transition(.opacity)
+                }
+
                 // The setting toggle is stored in AppStorage; honor it on the actual tool panel
                 // too. A full-screen backdrop below controls catches only taps outside the panel.
                 if showPanel && dismissOnBlankTap {
@@ -310,7 +325,23 @@ struct CameraScreen: View {
                     Spacer(minLength: 0)
 
                     if showPanel && !isParameterPanelLandscape {
-                        ToolPanel(tab: $panelTab, isLandscape: false, rotationDegrees: iconRotationDegrees)
+                        ToolPanel(
+                            tab: $panelTab,
+                            isLandscape: false,
+                            rotationDegrees: iconRotationDegrees,
+                            onClose: {
+                                withAnimation(.easeInOut(duration: 0.22)) { showPanel = false }
+                            },
+                            onTimerTap: {
+                                timerDraft = cam.timerSeconds > 0 ? cam.timerSeconds : 5
+                                showTimerSettings = true
+                            },
+                            onNightAssistTap: {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                    showNightAssistControls = true
+                                }
+                            }
+                        )
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
 
@@ -319,7 +350,7 @@ struct CameraScreen: View {
                         panelTab: $panelTab,
                         onAlbumTap: { openNativePhotos() },
                         onAlbumSwipeUp: { showCreativeGallery = true },
-                        bottomDockPadding: max(insets.bottom + 44, 80),
+                        bottomDockPadding: max(insets.bottom + 10, 22),
                         isLandscape: false,
                         iconRotationDegrees: iconRotationDegrees
                     )
@@ -343,6 +374,15 @@ struct CameraScreen: View {
                             onClose: {
                                 withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
                                     showPanel = false
+                                }
+                            },
+                            onTimerTap: {
+                                timerDraft = cam.timerSeconds > 0 ? cam.timerSeconds : 5
+                                showTimerSettings = true
+                            },
+                            onNightAssistTap: {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                    showNightAssistControls = true
                                 }
                             }
                         )
@@ -2178,6 +2218,7 @@ private struct CameraBottomBarHeightPreferenceKey: PreferenceKey {
     }
 }
 
+// BottomBar v4
 struct BottomBar: View {
     @EnvironmentObject private var cam: CameraManager
     @Binding var showPanel: Bool
@@ -2188,116 +2229,74 @@ struct BottomBar: View {
     var isLandscape: Bool = false
     var iconRotationDegrees: CGFloat = 90
 
-    // Match the visible circles and tap targets on both sides of the shutter.
     private let sideButtonSize: CGFloat = 48
 
-    private var zoomRow: some View {
-        HStack {
-            Spacer(minLength: 0)
-            ZoomChips()
-            Spacer(minLength: 0)
-        }
-        .padding(.top, isLandscape ? 0 : 2)
-        // Measure the actual zoom control's bottom edge in screen coordinates.
-        // The 9:16 preview uses this measurement as its lower alignment edge.
-        .background(GeometryReader { proxy in
-            Color.clear.preference(
-                key: CameraZoomBottomPreferenceKey.self,
-                value: proxy.frame(in: .global).maxY
-            )
-        })
-    }
-
-    private var splitButtonIcon: String {
-        switch cam.cfg.layout {
-        case .pip: return "rectangle.on.rectangle"
-        case .split:
-            return Compositor.splitIsSideBySide(cfg: cam.cfg)
-                ? "rectangle.split.2x1" : "rectangle.split.1x2"
-        case .single: return "camera"
-        }
-    }
-
-    private var splitButton: some View {
-        Button { cam.toggleLayout() } label: {
-            Image(systemName: splitButtonIcon)
-                .rotationEffect(.degrees(iconRotationDegrees))
-                .animation(.smooth(duration: 0.28), value: iconRotationDegrees)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(Color.white)
-                .frame(width: sideButtonSize, height: sideButtonSize)
-                .liquidGlassCircle(prominence: 1)
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .disabled(cam.isCapturingPhoto)
-        .accessibilityLabel({
-            switch cam.cfg.layout {
-            case .pip: return "当前画中画，切换分屏"
-            case .split: return "当前分屏，切换单摄"
-            case .single: return "当前单摄，切换画中画"
-            }
-        }())
-    }
-
-    private var paramsButton: some View {
-        Button {
+    private var gridButton: some View {
+        let active = showPanel
+        return Button {
             HapticFeedback.play(.button)
-            withAnimation(.easeInOut(duration: 0.22)) {
-                if showPanel && panelTab == .params {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                if showPanel && panelTab == .home {
                     showPanel = false
                 } else {
-                    panelTab = .params
+                    panelTab = .home
                     showPanel = true
                 }
             }
         } label: {
-            Image(systemName: "slider.horizontal.3")
+            Image(systemName: "circle.grid.3x3.fill")
                 .rotationEffect(.degrees(iconRotationDegrees))
                 .animation(.smooth(duration: 0.28), value: iconRotationDegrees)
                 .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(showPanel && panelTab == .params ? Color.yellow : Color.white)
+                .foregroundStyle(active ? Color.yellow : Color.white)
                 .frame(width: sideButtonSize, height: sideButtonSize)
-                .liquidGlassCircle(tint: showPanel && panelTab == .params ? Color.yellow : nil, prominence: 1)
+                .background(Circle().fill(active ? Color.yellow.opacity(0.16) : Color.white.opacity(0.12)))
+                .overlay(Circle().strokeBorder(active ? Color.yellow.opacity(0.6) : Color.white.opacity(0.18), lineWidth: 0.8))
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("快捷参数")
+        .buttonStyle(LiquidGlassPressStyle())
+        .accessibilityLabel(showPanel ? "关闭控制面板" : "打开控制面板")
     }
 
-    /// Toggle still-photo/video capture mode with a single icon.
-    private var captureModeSwitchButton: some View {
-        Button {
-            guard !cam.isRecording else { return }
+    private func modeButton(_ mode: CaptureMode, title: String) -> some View {
+        let selected = cam.captureMode == mode
+        return Button {
+            guard !cam.isRecording, cam.captureMode != mode else { return }
             HapticFeedback.play(.selection)
-            withAnimation(.easeInOut(duration: 0.15)) {
-                cam.captureMode = cam.captureMode == .photo ? .video : .photo
-            }
+            withAnimation(.easeInOut(duration: 0.18)) { cam.captureMode = mode }
         } label: {
-            Image(systemName: cam.captureMode == .photo ? "video.fill" : "camera.fill")
-                .contentTransition(.symbolEffect(.replace))
-                .rotationEffect(.degrees(iconRotationDegrees))
-                .animation(.smooth(duration: 0.28), value: iconRotationDegrees)
-                .animation(.easeInOut(duration: 0.18), value: cam.captureMode)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(cam.captureMode == .photo ? Color.white : Color.red)
-                .frame(width: sideButtonSize, height: sideButtonSize)
-                .liquidGlassCircle(tint: cam.captureMode == .photo ? nil : Color.red, prominence: 1)
-                .contentShape(Circle())
+            Text(title)
+                .font(.system(size: selected ? 17 : 15, weight: selected ? .semibold : .medium))
+                .foregroundStyle(selected ? Color.yellow : Color.white.opacity(0.68))
+                .frame(width: selected ? 86 : 66, height: 36)
+                .background {
+                    if selected {
+                        Capsule().fill(Color.white.opacity(0.12))
+                    }
+                }
+                .overlay {
+                    if selected {
+                        Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.8)
+                    }
+                }
+                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LiquidGlassPressStyle())
         .disabled(cam.isRecording)
-        .opacity(cam.isRecording ? 0.4 : 1)
-        .accessibilityLabel(cam.captureMode == .photo ? "切换到录像" : "切换到拍照")
-        .accessibilityHint("单击切换拍摄模式")
+        .opacity(cam.isRecording && !selected ? 0.35 : 1)
+        .accessibilityLabel(selected ? "当前\(title)模式" : "切换到\(title)")
+    }
+
+    private var modeBar: some View {
+        HStack(spacing: 6) {
+            modeButton(.video, title: "视频")
+            modeButton(.photo, title: "照片")
+        }
+        .frame(height: 40)
     }
 
     var body: some View {
-        VStack(spacing: isLandscape ? 4 : 12) {
-            // 倍率条固定在快门上方。
-            zoomRow
-
-            // 同一行：左侧相册，中央快门，右侧依次为模式切换、分屏和参数。
+        VStack(spacing: 4) {
             ZStack {
                 HStack(spacing: 0) {
                     Spacer(minLength: 0)
@@ -2310,44 +2309,26 @@ struct BottomBar: View {
                         })
                     Spacer(minLength: 0)
                 }
-                HStack(alignment: .center, spacing: 10) {
-                    // Left cluster: gallery then photo/video mode toggle.
+                HStack(spacing: 0) {
                     ThumbnailButton(
                         action: onAlbumTap,
                         onSwipeUp: onAlbumSwipeUp,
                         iconRotationDegrees: iconRotationDegrees
                     )
-                    captureModeSwitchButton
-
-                    Spacer(minLength: 4)
-
-                    // Right cluster: split layout and quick parameters stay together.
-                    HStack(spacing: 10) {
-                        splitButton
-                        paramsButton
-                    }
+                    Spacer(minLength: 0)
+                    gridButton
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 26)
             }
-            .frame(height: 84)
+            .frame(height: 92)
+
+            modeBar
         }
-        .padding(.top, isLandscape ? 2 : 8)
-        .padding(.bottom, isLandscape ? 4 : 8)
-        // Reserve real layout space below the controls so they move up as a group;
-        // applying this inside the dock also extends its gradient behind the safe margin.
+        .padding(.top, 8)
         .padding(.bottom, bottomDockPadding)
         .background {
-            ZStack {
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture {}
-                LinearGradient(
-                    colors: [Color.black.opacity(0.0), Color.black.opacity(0.55)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .allowsHitTesting(false)
-            }
+            Color.black
+                .ignoresSafeArea(edges: .bottom)
         }
         .background(GeometryReader { proxy in
             Color.clear.preference(key: CameraBottomBarHeightPreferenceKey.self, value: proxy.size.height)
@@ -2385,7 +2366,7 @@ struct ThumbnailButton: View {
                 .frame(width: 48, height: 48)
                 .clipShape(Circle())
                 .overlay(Circle().strokeBorder(Color.white.opacity(0.3), lineWidth: 1))
-                .liquidGlassCircle(prominence: 0.85)
+                .background(Circle().fill(Color.white.opacity(0.12)))
 
                 Image(systemName: "square.stack")
                     .rotationEffect(.degrees(iconRotationDegrees))
@@ -2447,18 +2428,20 @@ struct ZoomChips: View { // ZoomScrub v2
                 Text(selected ? selectedText(stop: stop, current: current) : plainText(stop.value))
                     .font(.system(size: selected ? 14 : 13, weight: .semibold))
                     .foregroundStyle(selected ? Color.yellow : Color.white)
+                    .shadow(color: Color.black.opacity(0.45), radius: 2, x: 0, y: 1)
                     .frame(width: slotSize, height: slotSize)
                     .background {
                         if selected {
-                            LiquidGlassSurface(shape: Circle(), tint: Color.yellow, prominence: 0.7)
+                            Circle()
+                                .fill(Color.black.opacity(0.42))
+                                .overlay(Circle().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8))
                         }
                     }
                     .contentShape(Circle())
             }
         }
         .padding(barPadding)
-        .liquidGlassCapsule(prominence: 1.0)
-        .contentShape(Capsule())
+        .contentShape(Rectangle())
         .highPriorityGesture(
             DragGesture(minimumDistance: 0, coordinateSpace: .local)
                 .onChanged { value in handleChanged(value, stops: stops) }
