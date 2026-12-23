@@ -55,7 +55,13 @@ jobs:
           elif [ "${GITHUB_REF_NAME}" = "feat/controlpanel-params-2026-12-23" ]; then
             python3 scripts/design_patches/13_control_panel_and_params.py
           elif [ "${GITHUB_REF_NAME}" = "feat/liquidglass-vue-style-2026-12-23" ]; then
-            python3 scripts/design_patches/14_liquidglass_vue_style.py
+            # Pass 14 rewrote LiquidGlass.swift as v3; pass 15/16 keep the v4 marker.
+            # Once v4 is present, pass 14 must not run again (its patch targets v3).
+            if ! grep -q "LiquidGlassDesignSystem v4" DualCam/UI/LiquidGlass.swift; then
+              python3 scripts/design_patches/14_liquidglass_vue_style.py
+            else
+              echo "14_liquidglass_vue_style superseded by v4 glass"
+            fi
             python3 scripts/design_patches/15_neutral_glass_color.py
             python3 scripts/design_patches/16_apple_native_quality.py
           else
@@ -82,7 +88,11 @@ jobs:
           elif [ "${GITHUB_REF_NAME}" = "feat/controlpanel-params-2026-12-23" ]; then
             python3 scripts/design_patches/13_control_panel_and_params.py
           elif [ "${GITHUB_REF_NAME}" = "feat/liquidglass-vue-style-2026-12-23" ]; then
-            python3 scripts/design_patches/14_liquidglass_vue_style.py
+            if ! grep -q "LiquidGlassDesignSystem v4" DualCam/UI/LiquidGlass.swift; then
+              python3 scripts/design_patches/14_liquidglass_vue_style.py
+            else
+              echo "14_liquidglass_vue_style superseded by v4 glass"
+            fi
             python3 scripts/design_patches/15_neutral_glass_color.py
             python3 scripts/design_patches/16_apple_native_quality.py
           else
@@ -118,4 +128,4 @@ jobs:
         if: steps.commit.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run build-ipa.yml --ref "${GITHUB_REF_NAME}"
+        run: gh workflow run build-ipa-macos15.yml --ref "${GITHUB_REF_NAME}"
