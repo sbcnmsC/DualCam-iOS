@@ -546,7 +546,6 @@ struct CameraScreen: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(40)
-                .presentationBackground(.ultraThinMaterial)
 
             case .rolePicker:
                 WirelessMonitorRolePickerSheet(
@@ -569,7 +568,6 @@ struct CameraScreen: View {
                 .presentationDetents([.medium, .large], selection: $wirelessRolePickerDetent)
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(40)
-                .presentationBackground(.ultraThinMaterial)
             }
         }
         .fullScreenCover(isPresented: $showCreativeGallery) {
@@ -2044,8 +2042,12 @@ struct TopBar: View {
                 .font(.system(size: compactLayout ? 16 : 18, weight: .semibold))
                 .foregroundStyle(active ? activeTint : Color.white)
                 .frame(width: actionIconSize, height: actionIconSize)
-                // iOS 26 液态玻璃：顶栏工具是独立悬浮的玻璃圆形按钮。
-                .liquidGlassCircle(tint: active ? activeTint : nil, prominence: isCustomizing ? 0.95 : 0.8)
+                // Apple Camera 风格：顶栏仅保留纯符号，不叠玻璃圆底；玻璃材质留给底部主控制层。
+                .background {
+                    if isCustomizing {
+                        Circle().fill(Color.white.opacity(0.12))
+                    }
+                }
                 .overlay(alignment: .topTrailing) {
                     if let badge, !isCustomizing {
                         Text(badge).font(.system(size: 11, weight: .bold, design: .rounded))
@@ -2324,6 +2326,7 @@ struct BottomBar: View {
                     }
                 }
                 .padding(.horizontal, 12)
+                .liquidGlassGroup(spacing: 18)
             }
             .frame(height: 84)
         }
@@ -2442,11 +2445,8 @@ struct ZoomChips: View {
             }
         }
         .padding(4)
-        .background {
-            if !stops.isEmpty {
-                LiquidGlassSurface(shape: Capsule(), prominence: 0.95)
-            }
-        }
+        .liquidGlassCapsule(prominence: 1.0)
+        .liquidGlassGroup(spacing: 4)
     }
     private func activeIndex(stops: [ZoomStop], current: CGFloat) -> Int? {
         guard !stops.isEmpty else { return nil }
@@ -2496,19 +2496,9 @@ struct ShutterButton: View {
         } label: {
             ZStack {
                 Circle()
-                    .fill(.ultraThinMaterial)
+                    .fill(Color.clear)
                     .frame(width: 76, height: 76)
-                    .overlay(
-                        Circle().strokeBorder(
-                            LinearGradient(
-                                colors: [Color.white.opacity(0.85), Color.white.opacity(0.3), Color.white.opacity(0.6)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 1.5
-                        )
-                    )
-                    .shadow(color: Color.black.opacity(0.35), radius: 14, x: 0, y: 6)
+                    .liquidGlassCircle(prominence: 1.2, interactive: true)
                 Circle().stroke(Color.white.opacity(0.85), lineWidth: 3).frame(width: 64, height: 64)
                 // Keep one shape identity across photo/video/recording states. Switching from
                 // a circle to a different shape type caused the shutter to pop instead of morph.

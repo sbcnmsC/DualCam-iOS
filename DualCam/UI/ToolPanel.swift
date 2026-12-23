@@ -170,6 +170,7 @@ struct ToolPanel: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 5)
                     .liquidGlassCapsule(prominence: 0.8)
+                    .liquidGlassGroup(spacing: 6)
                     .padding(.horizontal, 10)
                     .padding(.top, 10)
 
@@ -186,12 +187,7 @@ struct ToolPanel: View {
         .environment(\.toolPanelIconRotationDegrees, 0)
         .labelStyle(RotatingSymbolLabelStyle(degrees: 0))
         .foregroundStyle(Color.white)
-        .background {
-            LiquidGlassSurface(
-                shape: RoundedRectangle(cornerRadius: 22, style: .continuous),
-                prominence: 1.3
-            )
-        }
+        .liquidGlassCard(cornerRadius: 22, prominence: 1.25)
         .padding(.horizontal, isLandscape ? 4 : 8)
         .padding(.bottom, 4)
     }
@@ -748,7 +744,7 @@ private struct NativeSettingsSection<Content: View>: View {
             VStack(spacing: 0) {
                 content
             }
-            .liquidGlassCard(cornerRadius: 10, prominence: 0.7)
+            .background(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.72), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             if let footer {
                 Text(footer)
                     .font(.system(size: 13))
@@ -1467,7 +1463,7 @@ VStack(alignment: .leading, spacing: 9) {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 9)
-                    .liquidGlassCard(cornerRadius: 10, prominence: 0.7)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.72), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
             }
         case .whiteBalance:
