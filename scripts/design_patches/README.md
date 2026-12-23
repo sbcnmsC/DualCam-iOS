@@ -14,4 +14,4 @@ commits the patched `DualCam/**` sources back to the branch, then dispatches `bu
 Re-running is safe: every edit is a fixed point, so an already patched tree produces no diff.
 To request a fresh IPA without editing code, bump the `Touch to rebuild` date below and push.
 
-Touch to rebuild: 2026-12-23
+Touch to rebuild: 2026-12-23 · rebuild 2
