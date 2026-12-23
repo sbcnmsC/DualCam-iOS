@@ -113,6 +113,7 @@ enum LiveMotionSource: String, CaseIterable, Identifiable, Codable {
 }
 
 enum PanelTab: String, CaseIterable, Identifiable {
+    case home = "控制"
     case pip = "小窗"
     case filter = "滤镜"
     case params = "参数"
@@ -121,6 +122,7 @@ enum PanelTab: String, CaseIterable, Identifiable {
 
     var icon: String {
         switch self {
+        case .home: return "circle.grid.3x3.fill"
         case .pip: return "pip"
         case .filter: return "camera.filters"
         case .params: return "slider.horizontal.3"

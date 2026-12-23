@@ -310,7 +310,23 @@ struct CameraScreen: View {
                     Spacer(minLength: 0)
 
                     if showPanel && !isParameterPanelLandscape {
-                        ToolPanel(tab: $panelTab, isLandscape: false, rotationDegrees: iconRotationDegrees)
+                        ToolPanel(
+                            tab: $panelTab,
+                            isLandscape: false,
+                            rotationDegrees: iconRotationDegrees,
+                            onClose: {
+                                withAnimation(.easeInOut(duration: 0.22)) { showPanel = false }
+                            },
+                            onTimerTap: {
+                                timerDraft = cam.timerSeconds > 0 ? cam.timerSeconds : 5
+                                showTimerSettings = true
+                            },
+                            onNightAssistTap: {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                    showNightAssistControls = true
+                                }
+                            }
+                        )
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
 
@@ -343,6 +359,15 @@ struct CameraScreen: View {
                             onClose: {
                                 withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
                                     showPanel = false
+                                }
+                            },
+                            onTimerTap: {
+                                timerDraft = cam.timerSeconds > 0 ? cam.timerSeconds : 5
+                                showTimerSettings = true
+                            },
+                            onNightAssistTap: {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                    showNightAssistControls = true
                                 }
                             }
                         )
@@ -2244,10 +2269,10 @@ struct BottomBar: View {
         Button {
             HapticFeedback.play(.button)
             withAnimation(.easeInOut(duration: 0.22)) {
-                if showPanel && panelTab == .params {
+                if showPanel && panelTab == .home {
                     showPanel = false
                 } else {
-                    panelTab = .params
+                    panelTab = .home
                     showPanel = true
                 }
             }
@@ -2256,13 +2281,13 @@ struct BottomBar: View {
                 .rotationEffect(.degrees(iconRotationDegrees))
                 .animation(.smooth(duration: 0.28), value: iconRotationDegrees)
                 .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(showPanel && panelTab == .params ? Color.yellow : Color.white)
+                .foregroundStyle(showPanel ? Color.yellow : Color.white)
                 .frame(width: sideButtonSize, height: sideButtonSize)
-                .liquidGlassCircle(tint: showPanel && panelTab == .params ? Color.yellow : nil, prominence: 1)
+                .liquidGlassCircle(tint: showPanel ? Color.yellow : nil, prominence: 1)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("快捷参数")
+        .accessibilityLabel("控制面板")
     }
 
     /// Toggle still-photo/video capture mode with a single icon.
