@@ -74,7 +74,9 @@ jobs:
           git log -1 --format='::notice title=design-patch::committed %h %s'
 
       - name: Dispatch IPA build
-        if: steps.commit.outputs.changed == 'true'
+        # Runs even when the sources were already patched, so touching any file under
+        # scripts/design_patches/ is also the way to request a fresh IPA build.
+        if: steps.commit.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run build-ipa.yml --ref "${GITHUB_REF_NAME}"
