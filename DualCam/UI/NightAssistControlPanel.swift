@@ -12,41 +12,41 @@ struct NightAssistControlPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("辅助补光")
-                .font(.system(size: 14, weight: .semibold))
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.white)
 
             Toggle(isOn: $rearTorchEnabled) {
                 Label("后置 LED 持续补光", systemImage: "flashlight.on.fill")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.white)
             }
-            .tint(.green)
+            .tint(.yellow)
 
             if rearTorchEnabled {
                 HStack {
                     Text("LED 亮度")
                         .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.75))
+                        .foregroundStyle(.white.opacity(0.6))
                     Slider(value: $rearTorchLevel, in: 0.15...1.0)
-                        .tint(.green)
+                        .tint(.yellow)
                 }
             }
 
-            Divider().overlay(Color.white.opacity(0.16))
+            Divider().overlay(Color.white.opacity(0.12))
 
             Toggle(isOn: $screenFillEnabled) {
                 Label("前置屏幕环形补光", systemImage: "sun.max.fill")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.white)
             }
-            .tint(.green)
+            .tint(.yellow)
 
             if screenFillEnabled {
                 VStack(alignment: .leading, spacing: 7) {
                     HStack {
                         Text("静态光带亮度")
                             .font(.system(size: 11))
-                            .foregroundStyle(.white.opacity(0.75))
+                            .foregroundStyle(.white.opacity(0.6))
                         Spacer()
                         Text("\(Int(screenFillRingBrightness * 100))%")
                             .font(.system(size: 11, weight: .semibold, design: .rounded))
@@ -59,7 +59,7 @@ struct NightAssistControlPanel: View {
                     HStack {
                         Text("补光范围")
                             .font(.system(size: 11))
-                            .foregroundStyle(.white.opacity(0.75))
+                            .foregroundStyle(.white.opacity(0.6))
                         Spacer()
                         Text("\(Int(screenFillRingWidth * 100))%")
                             .font(.system(size: 11, weight: .semibold, design: .rounded))
@@ -72,7 +72,7 @@ struct NightAssistControlPanel: View {
                     HStack {
                         Text("屏幕亮度")
                             .font(.system(size: 11))
-                            .foregroundStyle(.white.opacity(0.75))
+                            .foregroundStyle(.white.opacity(0.6))
                         Spacer()
                         Text("\(Int(screenFillIntensity * 100))%")
                             .font(.system(size: 11, weight: .semibold, design: .rounded))
@@ -84,14 +84,13 @@ struct NightAssistControlPanel: View {
                 }
             }
 
-            Text("此处仅控制 LED 和屏幕补光，不是 iPhone 原生相机的 Night mode。iOS 未向第三方 App 开放系统相机夜间模式的直接控制接口。")
-                .font(.system(size: 10))
-                .foregroundStyle(.white.opacity(0.58))
+            Text("仅控制 LED 与屏幕补光，并非系统相机的夜间模式。")
+                .font(.system(size: 11))
+                .foregroundStyle(.white.opacity(0.6))
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(14)
         .frame(width: 248)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.white.opacity(0.14), lineWidth: 1))
+        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 }

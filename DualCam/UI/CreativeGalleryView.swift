@@ -99,7 +99,7 @@ struct CreativeGalleryView: View {
                      ? "\(cam.compositePhotoURLs.count) 张拍摄照片"
                      : "\(spatialLibrary.scenes.count) 个可交互 3D 场景")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.5))
+                    .foregroundStyle(.white.opacity(0.6))
             }
             Spacer(minLength: 6)
             if albumMode == .photos && selectionMode {
@@ -113,7 +113,7 @@ struct CreativeGalleryView: View {
                     selectedForExport.removeAll()
                 }
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.8))
+                .foregroundStyle(.white.opacity(0.85))
             } else if albumMode == .photos && !cam.compositePhotoURLs.isEmpty {
                 Button("选择") {
                     selectionMode = true
@@ -124,10 +124,10 @@ struct CreativeGalleryView: View {
             }
             Button { dismiss() } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 14, weight: .bold))
+                    .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(.white)
                     .frame(width: 38, height: 38)
-                    .background(Circle().fill(Color.white.opacity(0.1)))
+                    .background(Circle().fill(Color.white.opacity(0.12)))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("返回相机")
@@ -154,11 +154,11 @@ struct CreativeGalleryView: View {
             selectedForExport.removeAll()
         } label: {
             Label(mode.rawValue, systemImage: icon)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(albumMode == mode ? .black : .white.opacity(0.75))
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(albumMode == mode ? .black : .white.opacity(0.6))
                 .frame(maxWidth: .infinity)
                 .frame(height: 38)
-                .background(albumMode == mode ? Color.yellow : Color.white.opacity(0.08), in: Capsule())
+                .background(albumMode == mode ? Color.yellow : Color.white.opacity(0.06), in: Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -167,13 +167,13 @@ struct CreativeGalleryView: View {
         VStack(spacing: 12) {
             Image(systemName: "cube.transparent")
                 .font(.system(size: 46, weight: .light))
-                .foregroundStyle(.cyan)
+                .foregroundStyle(.white.opacity(0.3))
             Text("还没有保存的 3D 场景")
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(.white)
             Text("完成 LiDAR 扫描后，在 3D 预览页点「保存到 3D 相册」，场景就会出现在这里。")
-                .font(.system(size: 12))
-                .foregroundStyle(.white.opacity(0.52))
+                .font(.system(size: 13))
+                .foregroundStyle(.white.opacity(0.6))
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 280)
         }
@@ -191,14 +191,14 @@ struct CreativeGalleryView: View {
                             RoundedRectangle(cornerRadius: 14, style: .continuous)
                                 .fill(
                                     LinearGradient(
-                                        colors: [Color(red: 0.07, green: 0.20, blue: 0.26), Color(red: 0.035, green: 0.055, blue: 0.08)],
+                                        colors: [Color(white: 0.16), Color(white: 0.06)],
                                         startPoint: .topLeading,
                                         endPoint: .bottomTrailing
                                     )
                                 )
                             Image(systemName: "cube.transparent")
                                 .font(.system(size: 48, weight: .ultraLight))
-                                .foregroundStyle(.cyan.opacity(0.78))
+                                .foregroundStyle(.white.opacity(0.6))
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(scene.title)
@@ -206,22 +206,22 @@ struct CreativeGalleryView: View {
                                     .foregroundStyle(.white)
                                     .lineLimit(1)
                                 Text("\(scene.frameCount) 视角 · \(scene.gaussianCount.formatted()) 点")
-                                    .font(.system(size: 9, weight: .medium, design: .rounded))
-                                    .foregroundStyle(.white.opacity(0.62))
+                                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                                    .foregroundStyle(.white.opacity(0.6))
                                     .lineLimit(1)
                             }
                             .padding(9)
                             HStack {
                                 Label("3D", systemImage: "cube.fill")
-                                    .font(.system(size: 9, weight: .bold))
+                                    .font(.system(size: 11, weight: .bold))
                                     .foregroundStyle(.black)
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 4)
-                                    .background(Color.cyan, in: Capsule())
+                                    .background(Color.yellow, in: Capsule())
                                 Spacer()
                                 Image(systemName: "arrow.up.right")
-                                    .font(.system(size: 9, weight: .bold))
-                                    .foregroundStyle(.white.opacity(0.75))
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(.white.opacity(0.6))
                             }
                             .padding(8)
                             .frame(maxHeight: .infinity, alignment: .top)
@@ -242,11 +242,11 @@ struct CreativeGalleryView: View {
                 .font(.system(size: 42, weight: .light))
                 .foregroundStyle(Color.yellow.opacity(0.9))
             Text("还没有拍摄照片")
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(.white)
             Text("在 DualCam 拍摄的合成照片会显示在这里。")
-                .font(.system(size: 12))
-                .foregroundStyle(.white.opacity(0.5))
+                .font(.system(size: 13))
+                .foregroundStyle(.white.opacity(0.6))
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 260)
         }
@@ -285,7 +285,7 @@ struct CreativeGalleryView: View {
                                 VStack(alignment: .trailing, spacing: 5) {
                                     if cam.archivedLiveMovieURL(for: url) != nil {
                                         Label("实况", systemImage: "livephoto")
-                                            .font(.system(size: 9, weight: .bold))
+                                            .font(.system(size: 11, weight: .bold))
                                             .padding(.horizontal, 7)
                                             .padding(.vertical, 4)
                                             .background(Color.black.opacity(0.72), in: Capsule())
@@ -293,7 +293,7 @@ struct CreativeGalleryView: View {
                                     }
                                     if index == 0 {
                                         Text("最新")
-                                            .font(.system(size: 9, weight: .bold))
+                                            .font(.system(size: 11, weight: .bold))
                                             .padding(.horizontal, 7)
                                             .padding(.vertical, 4)
                                             .background(Color.yellow, in: Capsule())
@@ -315,14 +315,14 @@ struct CreativeGalleryView: View {
     private var exportSelectionBar: some View {
         HStack(spacing: 8) {
             Text("已选 \(selectedForExport.count) 张")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.8))
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.85))
             Spacer(minLength: 2)
             Button(role: .destructive) {
                 deleteConfirm = true
             } label: {
                 Label("删除", systemImage: "trash")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
@@ -334,7 +334,7 @@ struct CreativeGalleryView: View {
                 exportToSystemPhotos(cam.compositePhotoURLs.filter { selectedForExport.contains($0.path) })
             } label: {
                 Label("导出", systemImage: "square.and.arrow.down")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.black)
                     .padding(.horizontal, 13)
                     .padding(.vertical, 10)
@@ -469,7 +469,7 @@ private struct CameraAlbumThumbnail: View {
                         .frame(width: geometry.size.width, height: geometry.size.height)
                 } else {
                     Image(systemName: "photo")
-                        .font(.system(size: 18))
+                        .font(.system(size: 20))
                         .foregroundStyle(.white.opacity(0.3))
                 }
             }
@@ -546,7 +546,7 @@ private struct CameraAlbumPhotoDetail: View {
                     Image(systemName: (showingSubwindow || showingPrimaryOriginal) ? "chevron.left" : "xmark")
                         .font(.system(size: 15, weight: .semibold))
                         .frame(width: 42, height: 42)
-                        .background(Circle().fill(Color.white.opacity(0.09)))
+                        .background(Circle().fill(Color.white.opacity(0.06)))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel((showingSubwindow || showingPrimaryOriginal) ? "返回合成照片" : "返回相机相册")
@@ -558,8 +558,8 @@ private struct CameraAlbumPhotoDetail: View {
                     Text(showingSubwindow
                          ? "小窗单独预览"
                          : "\(currentIndex + 1) / \(photoURLs.count) · 左右滑动切换")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.52))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.6))
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
@@ -567,9 +567,9 @@ private struct CameraAlbumPhotoDetail: View {
                 if currentLiveMovieURL != nil {
                     Button(action: toggleLivePlayback) {
                         Image(systemName: showingLiveMotion ? "photo" : "play.fill")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: 15, weight: .semibold))
                             .frame(width: 42, height: 42)
-                            .background(Circle().fill(Color.white.opacity(0.1)))
+                            .background(Circle().fill(Color.white.opacity(0.12)))
                             .foregroundStyle(.white)
                     }
                     .buttonStyle(.plain)
@@ -580,7 +580,7 @@ private struct CameraAlbumPhotoDetail: View {
                     showingDeleteConfirmation = true
                 } label: {
                     Image(systemName: "trash")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 15, weight: .semibold))
                         .frame(width: 42, height: 42)
                         .background(Circle().fill(Color.red.opacity(0.82)))
                         .foregroundStyle(.white)
@@ -638,15 +638,15 @@ private struct CameraAlbumPhotoDetail: View {
                         if !showingSubwindow, !showingLiveMotion, zoom <= 1.05, let pipRegion = currentPiPRegion {
                             let hitRect = displayRect(for: pipRegion, fittedSize: fitted, containerSize: geo.size)
                             Button(action: showSecondaryPreview) {
-                                RoundedRectangle(cornerRadius: 7)
+                                RoundedRectangle(cornerRadius: 10)
                                     .fill(Color.clear)
                                     .overlay {
-                                        RoundedRectangle(cornerRadius: 7)
+                                        RoundedRectangle(cornerRadius: 10)
                                             .stroke(Color.yellow, lineWidth: 2)
                                     }
                                     .overlay(alignment: .bottomTrailing) {
                                         Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                            .font(.system(size: 10, weight: .black))
+                                            .font(.system(size: 11, weight: .black))
                                             .foregroundStyle(.black)
                                             .frame(width: 22, height: 22)
                                             .background(Circle().fill(Color.yellow))
@@ -661,9 +661,9 @@ private struct CameraAlbumPhotoDetail: View {
                     } else if loadFailed {
                         VStack(spacing: 10) {
                             Image(systemName: "exclamationmark.triangle").font(.system(size: 30))
-                            Text("无法读取这张照片").font(.system(size: 14, weight: .medium))
+                            Text("无法读取这张照片").font(.system(size: 15, weight: .medium))
                         }
-                        .foregroundStyle(.white.opacity(0.65))
+                        .foregroundStyle(.white.opacity(0.6))
                     } else {
                         ProgressView().tint(.yellow)
                     }
@@ -717,7 +717,7 @@ private struct CameraAlbumPhotoDetail: View {
                              : (currentLiveMovieURL != nil
                                  ? "实况照片 · 左右滑动切换"
                                  : (currentPiPRegion == nil ? "左右滑动切换照片" : "左右滑动切换 · 点小窗单独预览"))))
-                        .foregroundStyle(.white.opacity(0.62))
+                        .foregroundStyle(.white.opacity(0.6))
                         .lineLimit(1)
                     Spacer(minLength: 0)
                     if showingPrimaryOriginal || showingSubwindow {
@@ -726,7 +726,7 @@ private struct CameraAlbumPhotoDetail: View {
                             showingSubwindow = false
                             zoom = 1
                         }
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Color.yellow)
                         .fixedSize()
                     } else {
@@ -736,7 +736,7 @@ private struct CameraAlbumPhotoDetail: View {
                                 showingSubwindow = false
                                 zoom = 1
                             }
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(Color.yellow)
                             .fixedSize()
                         }
@@ -746,7 +746,7 @@ private struct CameraAlbumPhotoDetail: View {
                                 showingPrimaryOriginal = false
                                 zoom = 1
                             }
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(Color.yellow)
                             .fixedSize()
                         }
@@ -832,10 +832,10 @@ private struct CameraAlbumPhotoDetail: View {
         } label: {
             Label(title, systemImage: symbol)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(url == nil ? Color.white.opacity(0.28) : Color.black)
+                .foregroundStyle(url == nil ? Color.white.opacity(0.3) : Color.black)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 11)
-                .background(url == nil ? Color.white.opacity(0.07) : Color.yellow, in: Capsule())
+                .background(url == nil ? Color.white.opacity(0.06) : Color.yellow, in: Capsule())
         }
         .buttonStyle(.plain)
         .disabled(url == nil)
@@ -861,7 +861,7 @@ private struct CameraAlbumPhotoDetail: View {
         Button(action: action) {
             Image(systemName: systemName)
                 .font(.system(size: 15, weight: .bold))
-                .foregroundStyle(.white.opacity(0.72))
+                .foregroundStyle(.white.opacity(0.6))
                 .frame(width: 34, height: 62)
                 .background(Color.black.opacity(0.2), in: Capsule())
         }

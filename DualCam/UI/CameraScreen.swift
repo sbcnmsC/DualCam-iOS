@@ -169,7 +169,7 @@ struct CameraScreen: View {
                             RoundedRectangle(cornerRadius: fillCornerRadius, style: .continuous)
                                 .fill(Color.white.opacity(screenFillRingBrightness))
                                 .shadow(color: .white.opacity(0.72 * screenFillRingBrightness), radius: fillRingThickness * 0.85)
-                                .shadow(color: Color.cyan.opacity(0.18 * screenFillRingBrightness), radius: fillRingThickness * 1.15)
+                                .shadow(color: Color.white.opacity(0.18 * screenFillRingBrightness), radius: fillRingThickness * 1.15)
 
                         }
                         .frame(width: previewSize.width, height: previewSize.height)
@@ -432,11 +432,11 @@ struct CameraScreen: View {
                             wirelessSession.stopVideo()
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 14, weight: .bold))
+                                .font(.system(size: 15, weight: .bold))
                                 .foregroundStyle(.white)
                                 .frame(width: 44, height: 44)
                                 .background(.ultraThinMaterial, in: Circle())
-                                .overlay(Circle().stroke(Color.white.opacity(0.32), lineWidth: 1))
+                                .overlay(Circle().stroke(Color.white.opacity(0.3), lineWidth: 1))
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
@@ -1014,7 +1014,7 @@ struct PreviewStage: View {
 
             if cam.cfg.showGrid {
                 GridOverlay()
-                    .stroke(Color.white.opacity(0.35), lineWidth: 0.6)
+                    .stroke(Color.white.opacity(0.3), lineWidth: 0.6)
                     .allowsHitTesting(false)
             }
 
@@ -1143,7 +1143,7 @@ struct CaptureProcessingMask: View {
                         ApertureSpinner()
                         Text(label)
                             .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Color.white.opacity(0.92))
+                            .foregroundStyle(Color.white.opacity(0.85))
                             .contentTransition(.opacity)
                             .animation(.easeInOut(duration: 0.2), value: label)
                     }
@@ -1171,14 +1171,14 @@ struct ApertureSpinner: View {
 
     var body: some View {
         ZStack {
-            Circle().stroke(Color.white.opacity(0.18), lineWidth: 3)
+            Circle().stroke(Color.white.opacity(0.12), lineWidth: 3)
             Circle()
                 .trim(from: 0, to: 0.28)
                 .stroke(Color.yellow, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                 .rotationEffect(.degrees(spin ? 360 : 0))
             Image(systemName: "camera.aperture")
                 .font(.system(size: 22))
-                .foregroundStyle(Color.white.opacity(0.9))
+                .foregroundStyle(Color.white.opacity(0.85))
         }
         .frame(width: 58, height: 58)
         .onAppear {
@@ -1204,8 +1204,7 @@ struct OutputModePill: View {
                 .foregroundStyle(Color.yellow)
                 .padding(.horizontal, 12)
                 .frame(minWidth: 112, minHeight: 36)
-                .background(Capsule().fill(Color.black.opacity(0.58)))
-                .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 0.8))
+                .background(Capsule().fill(Color.black.opacity(0.45)))
                 .contentShape(Capsule())
         }
         .frame(minWidth: 120, minHeight: 44, alignment: .leading)
@@ -1268,7 +1267,7 @@ struct FocusMarkerView: View {
                         .position(x: proxy.size.width / 2, y: sunY + 10 + max(height - sunY - 10, 0) / 2)
 
                     Image(systemName: "sun.max.fill")
-                        .font(.system(size: 19, weight: .medium))
+                        .font(.system(size: 20, weight: .medium))
                         .foregroundStyle(isExposureLocked ? Color.yellow.opacity(0.45) : Color.yellow)
                         .frame(width: 42, height: 42)
                         .background(Color.black.opacity(0.16), in: Circle())
@@ -1448,7 +1447,7 @@ struct PiPOverlay: View {
             Image(systemName: "arrow.up.left.and.arrow.down.right")
                 .rotationEffect(.degrees(iconRotationDegrees))
                 .animation(.smooth(duration: 0.28), value: iconRotationDegrees)
-                .font(.system(size: 10, weight: .bold))
+                .font(.system(size: 11, weight: .bold))
                 .foregroundStyle(Color.white)
                 .frame(width: 24, height: 24)
                 .background(Circle().fill(Color.black.opacity(0.45)))
@@ -1471,14 +1470,14 @@ struct PiPOverlay: View {
         let symbol = Image(systemName: "arrow.up.left.and.arrow.down.right")
             .rotationEffect(.degrees(iconRotationDegrees))
             .animation(.smooth(duration: 0.28), value: iconRotationDegrees)
-            .font(.system(size: 18))
+            .font(.system(size: 20))
             .foregroundStyle(.white.opacity(0.85))
 
         if cam.cfg.pipShape == .circle {
             Circle()
                 .fill(.ultraThinMaterial)
                 .overlay(Circle().fill(Color.white.opacity(0.12)))
-                .overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: border))
+                .overlay(Circle().stroke(Color.white.opacity(0.3), lineWidth: border))
                 .overlay(symbol)
         } else {
             RoundedRectangle(cornerRadius: corner, style: .circular)
@@ -1486,7 +1485,7 @@ struct PiPOverlay: View {
                 .overlay(RoundedRectangle(cornerRadius: corner, style: .circular)
                     .fill(Color.white.opacity(0.12)))
                 .overlay(RoundedRectangle(cornerRadius: corner, style: .circular)
-                    .stroke(Color.white.opacity(0.35), lineWidth: border))
+                    .stroke(Color.white.opacity(0.3), lineWidth: border))
                 .overlay(symbol)
         }
     }
@@ -1590,7 +1589,7 @@ struct SplitDivider: View {
         if Compositor.splitIsSideBySide(cfg: cam.cfg) {
             let x = cam.cfg.splitRatio * size.width
             ZStack {
-                Rectangle().fill(Color.white.opacity(0.55)).frame(width: 1)
+                Rectangle().fill(Color.white.opacity(0.6)).frame(width: 1)
                 Capsule().fill(Color.white).frame(width: 5, height: 46)
             }
             .frame(width: 44, height: size.height)
@@ -1613,7 +1612,7 @@ struct SplitDivider: View {
         } else {
             let y = cam.cfg.splitRatio * size.height
             ZStack {
-                Rectangle().fill(Color.white.opacity(0.55)).frame(height: 1)
+                Rectangle().fill(Color.white.opacity(0.6)).frame(height: 1)
                 Capsule().fill(Color.white).frame(width: 46, height: 5)
             }
             .frame(width: size.width, height: 44)
@@ -1687,7 +1686,7 @@ struct TimerSettingsOverlay: View {
                         Image(systemName: "xmark.circle.fill")
                             .rotationEffect(.degrees(iconRotationDegrees))
                             .animation(.smooth(duration: 0.28), value: iconRotationDegrees)
-                            .foregroundStyle(.white.opacity(0.65))
+                            .foregroundStyle(.white.opacity(0.6))
                     }
                 }
                 HStack(spacing: 14) {
@@ -1729,7 +1728,7 @@ struct TimerSettingsOverlay: View {
                         isPresented = false
                     }
                     .frame(maxWidth: .infinity).padding(.vertical, 11)
-                    .background(Color.white.opacity(0.10), in: Capsule())
+                    .background(Color.white.opacity(0.12), in: Capsule())
                     Button("确定") {
                         HapticFeedback.play(.success)
                         cam.timerSeconds = timerDraft
@@ -1742,8 +1741,8 @@ struct TimerSettingsOverlay: View {
             }
             .padding(20)
             .frame(maxWidth: 310)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24))
-            .overlay(RoundedRectangle(cornerRadius: 24).stroke(Color.white.opacity(0.16), lineWidth: 1))
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22))
+            .overlay(RoundedRectangle(cornerRadius: 22).stroke(Color.white.opacity(0.12), lineWidth: 1))
             .padding(.horizontal, 28)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1754,7 +1753,9 @@ struct TimerSettingsOverlay: View {
 struct TopBar: View {
     @EnvironmentObject private var cam: CameraManager
     @AppStorage("dualcam.topbar.actions")
-    private var actionOrderValue = "flash,livePhoto,spatialLive,liveMotion,outputMode,timer,swapCamera,nightAssist,wireless"
+    private var actionOrderValue = "flash,livePhoto,spatialLive,outputMode,swapCamera"
+    @AppStorage("dualcam.topbar.trimmed.v2")
+    private var didTrimDefaultActions = false
     @State private var isCustomizing = false
 
     let onTimerTap: () -> Void
@@ -1841,9 +1842,9 @@ struct TopBar: View {
                                 } label: {
                                     Image(systemName: "plus.circle.fill")
                                         .font(.system(size: compactLayout ? 23 : 27, weight: .semibold))
-                                        .foregroundStyle(Color.green)
+                                        .foregroundStyle(Color.white)
                                         .frame(width: compactLayout ? 28 : 32, height: compactLayout ? 28 : 32)
-                                        .background(Circle().fill(Color.white.opacity(0.09)))
+                                        .background(Circle().fill(Color.white.opacity(0.06)))
                                 }
                                 .disabled(availableActionKeys.isEmpty)
                                 .accessibilityLabel("添加按钮或独立参数")
@@ -1876,6 +1877,13 @@ struct TopBar: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
+            // One-time trim: installs still carrying the old nine-button default drop to five.
+            if !didTrimDefaultActions {
+                didTrimDefaultActions = true
+                if actionOrderValue == "flash,livePhoto,spatialLive,liveMotion,outputMode,timer,swapCamera,nightAssist,wireless" {
+                    actionOrderValue = "flash,livePhoto,spatialLive,outputMode,swapCamera"
+                }
+            }
             // Migrate the former filter shortcut to the real illumination controls.
             if actionOrderValue != "none", actionOrderValue.contains("nightVision") {
                 actionOrderValue = actionOrderValue
@@ -2033,13 +2041,13 @@ struct TopBar: View {
                 .font(.system(size: compactLayout ? 16 : 18, weight: .semibold))
                 .foregroundStyle(active ? activeTint : Color.white)
                 .frame(width: actionIconSize, height: actionIconSize)
-                .background(Circle().fill(active ? activeTint.opacity(0.14) : Color.white.opacity(0.07)))
-                .overlay(Circle().stroke(Color.white.opacity(active ? 0.2 : 0.1), lineWidth: 0.6))
+                // 极简：常态是裸图标（无圆底、无描边），只有进入自定义可拖拽态时才给浅圆底。
+                .background(Circle().fill(isCustomizing ? Color.white.opacity(0.12) : Color.clear))
                 .overlay(alignment: .topTrailing) {
                     if let badge, !isCustomizing {
-                        Text(badge).font(.system(size: 8, weight: .bold, design: .rounded))
-                            .foregroundStyle(.black).frame(minWidth: 13, minHeight: 13)
-                            .background(Circle().fill(Color.yellow)).offset(x: 3, y: -2)
+                        Text(badge).font(.system(size: 11, weight: .bold, design: .rounded))
+                            .foregroundStyle(.black).frame(minWidth: 16, minHeight: 16)
+                            .background(Circle().fill(Color.yellow)).offset(x: 4, y: -3)
                     }
                 }
                 .overlay(alignment: .topLeading) {
@@ -2211,10 +2219,9 @@ struct BottomBar: View {
                 .rotationEffect(.degrees(iconRotationDegrees))
                 .animation(.smooth(duration: 0.28), value: iconRotationDegrees)
                 .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(Color.yellow)
+                .foregroundStyle(Color.white)
                 .frame(width: sideButtonSize, height: sideButtonSize)
-                .background(Circle().fill(Color.black))
-                .overlay(Circle().stroke(Color.yellow, lineWidth: 2))
+                .background(Circle().fill(Color.white.opacity(0.12)))
         }
         .buttonStyle(.plain)
         .disabled(cam.isCapturingPhoto)
@@ -2242,14 +2249,10 @@ struct BottomBar: View {
             Image(systemName: "slider.horizontal.3")
                 .rotationEffect(.degrees(iconRotationDegrees))
                 .animation(.smooth(duration: 0.28), value: iconRotationDegrees)
-                .font(.system(size: 18, weight: .semibold))
+                .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(showPanel && panelTab == .params ? Color.yellow : Color.white)
                 .frame(width: sideButtonSize, height: sideButtonSize)
                 .background(Circle().fill(Color.white.opacity(0.12)))
-                .overlay(Circle().stroke(
-                    showPanel && panelTab == .params ? Color.yellow.opacity(0.7) : Color.clear,
-                    lineWidth: 1.2
-                ))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("快捷参数")
@@ -2264,26 +2267,16 @@ struct BottomBar: View {
                 cam.captureMode = cam.captureMode == .photo ? .video : .photo
             }
         } label: {
-            ZStack(alignment: .bottomTrailing) {
-                Image(systemName: cam.captureMode == .photo ? "video.fill" : "camera.fill")
-                    .contentTransition(.symbolEffect(.replace))
-                    .rotationEffect(.degrees(iconRotationDegrees))
-                    .animation(.smooth(duration: 0.28), value: iconRotationDegrees)
-                    .animation(.easeInOut(duration: 0.18), value: cam.captureMode)
-                    .font(.system(size: 17, weight: .semibold))
-                    .frame(width: sideButtonSize, height: sideButtonSize)
-                    .background(Circle().fill(Color.white.opacity(0.12)))
-                Image(systemName: "arrow.left.arrow.right")
-                    .rotationEffect(.degrees(iconRotationDegrees))
-                    .animation(.smooth(duration: 0.28), value: iconRotationDegrees)
-                    .font(.system(size: 8, weight: .bold))
-                    .padding(3)
-                    .background(Circle().fill(Color.black.opacity(0.92)))
-                    .offset(x: 2, y: 2)
-            }
-            .foregroundStyle(cam.captureMode == .photo ? Color.white : Color.red.opacity(0.95))
-            .frame(width: sideButtonSize, height: sideButtonSize)
-            .contentShape(Circle())
+            Image(systemName: cam.captureMode == .photo ? "video.fill" : "camera.fill")
+                .contentTransition(.symbolEffect(.replace))
+                .rotationEffect(.degrees(iconRotationDegrees))
+                .animation(.smooth(duration: 0.28), value: iconRotationDegrees)
+                .animation(.easeInOut(duration: 0.18), value: cam.captureMode)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(cam.captureMode == .photo ? Color.white : Color.red)
+                .frame(width: sideButtonSize, height: sideButtonSize)
+                .background(Circle().fill(Color.white.opacity(0.12)))
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .disabled(cam.isRecording)
@@ -2372,19 +2365,18 @@ struct ThumbnailButton: View {
                                 Image(systemName: "photo.on.rectangle.angled")
                                     .rotationEffect(.degrees(iconRotationDegrees))
                                     .animation(.smooth(duration: 0.28), value: iconRotationDegrees)
-                                    .font(.system(size: 19, weight: .medium))
-                                    .foregroundStyle(Color.white.opacity(0.7))
+                                    .font(.system(size: 20, weight: .medium))
+                                    .foregroundStyle(Color.white.opacity(0.6))
                             }
                     }
                 }
                 .frame(width: 48, height: 48)
                 .clipShape(Circle())
-                .overlay(Circle().stroke(Color.white.opacity(0.25), lineWidth: 1))
 
                 Image(systemName: "square.stack")
                     .rotationEffect(.degrees(iconRotationDegrees))
                     .animation(.smooth(duration: 0.28), value: iconRotationDegrees)
-                    .font(.system(size: 10, weight: .bold))
+                    .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(.white)
                     .frame(width: 19, height: 19)
                     .background(Color.black.opacity(0.78), in: Circle())
@@ -2574,7 +2566,7 @@ struct OverlayLayer: View {
     var body: some View {
         ZStack {
             if cam.screenFlash {
-                Color.white.opacity(0.92).ignoresSafeArea().allowsHitTesting(false)
+                Color.white.opacity(0.85).ignoresSafeArea().allowsHitTesting(false)
             }
             if let n = cam.countdown {
                 Color.black.opacity(0.18).ignoresSafeArea()

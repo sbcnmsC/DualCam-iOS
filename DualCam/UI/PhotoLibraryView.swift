@@ -56,7 +56,7 @@ struct PhotoLibraryView: View {
                     VStack(spacing: 14) {
                         ProgressView()
                         Text("正在请求照片图库权限")
-                            .foregroundStyle(.white.opacity(0.75))
+                            .foregroundStyle(.white.opacity(0.6))
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
@@ -165,13 +165,13 @@ private struct PhotoAssetThumbnail: View {
                     Color.white.opacity(0.06)
                         .overlay {
                             Image(systemName: asset.mediaType == .video ? "video" : "photo")
-                                .foregroundStyle(.white.opacity(0.45))
+                                .foregroundStyle(.white.opacity(0.3))
                         }
                 }
 
                 if asset.mediaType == .video {
                     Label(videoDuration(asset.duration), systemImage: "play.fill")
-                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 3)

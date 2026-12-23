@@ -92,19 +92,19 @@ struct GaussianSplatViewerScreen: View {
                 HStack(spacing: 12) {
                     Button { dismiss() } label: {
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(.white)
                             .frame(width: 42, height: 42)
-                            .background(.ultraThinMaterial, in: Circle())
+                            .background(Color.white.opacity(0.12), in: Circle())
                     }
 
                     VStack(alignment: .leading, spacing: 3) {
                         Text("3D 场景")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(.white)
                         Text(splatCount > 0 ? "\(splatCount.formatted()) 个 Gaussian" : loadStatus)
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.68))
+                            .foregroundStyle(.white.opacity(0.6))
                     }
 
                     Spacer()
@@ -116,7 +116,7 @@ struct GaussianSplatViewerScreen: View {
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(isAutoRotate ? .yellow : .white)
                             .frame(width: 42, height: 42)
-                            .background(.ultraThinMaterial, in: Circle())
+                            .background(Color.white.opacity(0.12), in: Circle())
                     }
                     .accessibilityLabel(isAutoRotate ? "停止自动旋转" : "自动旋转")
 
@@ -127,7 +127,7 @@ struct GaussianSplatViewerScreen: View {
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(.white)
                             .frame(width: 42, height: 42)
-                            .background(.ultraThinMaterial, in: Circle())
+                            .background(Color.white.opacity(0.12), in: Circle())
                     }
                     .accessibilityLabel("重置视角")
                 }
@@ -156,20 +156,20 @@ struct GaussianSplatViewerScreen: View {
                             zoomOut()
                         } label: {
                             Image(systemName: "minus.magnifyingglass")
-                                .font(.system(size: 14, weight: .semibold))
+                                .font(.system(size: 15, weight: .semibold))
                                 .foregroundStyle(.white)
                                 .frame(width: 32, height: 32)
-                                .background(Color.white.opacity(0.10), in: Circle())
+                                .background(Color.white.opacity(0.12), in: Circle())
                         }
                         .accessibilityLabel("缩小场景")
                         Button {
                             zoomIn()
                         } label: {
                             Image(systemName: "plus.magnifyingglass")
-                                .font(.system(size: 14, weight: .semibold))
+                                .font(.system(size: 15, weight: .semibold))
                                 .foregroundStyle(.white)
                                 .frame(width: 32, height: 32)
-                                .background(Color.white.opacity(0.10), in: Circle())
+                                .background(Color.white.opacity(0.12), in: Circle())
                         }
                         .accessibilityLabel("放大场景")
                         ShareLink(item: url) {
@@ -177,12 +177,12 @@ struct GaussianSplatViewerScreen: View {
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(.white)
                                 .frame(width: 32, height: 32)
-                                .background(Color.white.opacity(0.10), in: Circle())
+                                .background(Color.white.opacity(0.12), in: Circle())
                         }
                         .accessibilityLabel("导出 PLY")
                     }
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.74))
+                    .foregroundStyle(.white.opacity(0.6))
 
                     if let onSave {
                         Button(action: onSave) {
@@ -192,22 +192,22 @@ struct GaussianSplatViewerScreen: View {
                                 Spacer(minLength: 0)
                                 if !isSaved && !isSaving {
                                     Image(systemName: "chevron.right")
-                                        .font(.system(size: 10, weight: .semibold))
+                                        .font(.system(size: 11, weight: .semibold))
                                 }
                             }
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(isSaved ? .green : .black)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(isSaved ? .white : .black)
                             .padding(.horizontal, 14)
                             .frame(maxWidth: .infinity)
                             .frame(height: 42)
-                            .background(isSaved ? Color.green.opacity(0.16) : Color.white, in: Capsule())
+                            .background(isSaved ? Color.white.opacity(0.12) : Color.white, in: Capsule())
                         }
                         .buttonStyle(.plain)
                         .disabled(isSaved || isSaving)
                     }
                 }
                 .padding(14)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                 .padding(.horizontal, 16)
                 .padding(.bottom, 18)
             }
@@ -246,11 +246,11 @@ struct GaussianSplatViewerScreen: View {
     private func modeButton(title: String, icon: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(title, systemImage: icon)
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(selected ? .black : .white)
                 .frame(maxWidth: .infinity)
                 .frame(height: 36)
-                .background(selected ? Color.white : Color.white.opacity(0.10), in: Capsule())
+                .background(selected ? Color.white : Color.white.opacity(0.12), in: Capsule())
         }
         .buttonStyle(.plain)
     }

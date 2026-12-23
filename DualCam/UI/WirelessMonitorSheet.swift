@@ -615,7 +615,7 @@ struct WirelessMonitorSheet: View {
                         if session.nearbyDevices.isEmpty {
                             HStack(alignment: .top, spacing: 10) {
                                 Image(systemName: searchStatus.contains("失败") || searchStatus.contains("等待网络") ? "exclamationmark.triangle" : "dot.radiowaves.left.and.right")
-                                    .foregroundStyle(searchStatus.contains("失败") ? Color.orange : Color.secondary)
+                                    .foregroundStyle(searchStatus.contains("失败") ? Color.red : Color.secondary)
                                     .frame(width: 20)
                                 VStack(alignment: .leading, spacing: 5) {
                                     Text(searchStatus)
@@ -646,7 +646,7 @@ struct WirelessMonitorSheet: View {
                                         Spacer(minLength: 0)
 
                                         Image(systemName: "chevron.right")
-                                            .font(.system(size: 12, weight: .semibold))
+                                            .font(.system(size: 13, weight: .semibold))
                                             .foregroundStyle(.tertiary)
                                     }
                                     .contentShape(Rectangle())
@@ -760,7 +760,7 @@ struct WirelessMonitorRolePickerSheet: View {
                 Text(title)
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.tertiary)
             }
             .foregroundStyle(Color(uiColor: .systemBlue))

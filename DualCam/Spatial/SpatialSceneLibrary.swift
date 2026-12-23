@@ -206,24 +206,24 @@ private struct SpatialModelBuildTransition: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            RadialGradient(colors: [Color.white.opacity(0.10), .clear], center: .center, startRadius: 12, endRadius: 260)
+            RadialGradient(colors: [Color.white.opacity(0.12), .clear], center: .center, startRadius: 12, endRadius: 260)
                 .ignoresSafeArea()
             VStack(spacing: 22) {
                 ZStack {
                     Circle().stroke(Color.white.opacity(0.12), lineWidth: 1).frame(width: 116, height: 116)
                     Circle()
                         .trim(from: 0.08, to: 0.72)
-                        .stroke(AngularGradient(colors: [.white.opacity(0.04), .white.opacity(0.9), .white.opacity(0.12)], center: .center),
+                        .stroke(AngularGradient(colors: [.white.opacity(0.06), .white.opacity(0.85), .white.opacity(0.12)], center: .center),
                                 style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
                         .frame(width: 116, height: 116)
                         .rotationEffect(.degrees(isOrbiting ? 360 : 0))
                     Circle().trim(from: 0.18, to: 0.62)
-                        .stroke(Color.white.opacity(0.34), style: StrokeStyle(lineWidth: 1, lineCap: .round))
+                        .stroke(Color.white.opacity(0.3), style: StrokeStyle(lineWidth: 1, lineCap: .round))
                         .frame(width: 88, height: 88)
                         .rotationEffect(.degrees(isOrbiting ? -360 : 0))
                     Image(systemName: "cube.transparent")
                         .font(.system(size: 38, weight: .ultraLight))
-                        .foregroundStyle(.white.opacity(0.94))
+                        .foregroundStyle(.white.opacity(0.85))
                         .scaleEffect(isBreathing ? 1.08 : 0.92)
                         .rotation3DEffect(.degrees(isBreathing ? 10 : -10), axis: (x: 0.5, y: 1, z: 0))
                 }
@@ -232,7 +232,7 @@ private struct SpatialModelBuildTransition: View {
                     Text("正在生成 3D 模型")
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(.white)
-                    ProgressView().controlSize(.small).tint(.white.opacity(0.82))
+                    ProgressView().controlSize(.small).tint(.white.opacity(0.85))
                 }
             }
         }
@@ -288,7 +288,7 @@ struct SpatialCaptureResultView: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 9)
-                        .background(.ultraThinMaterial, in: Capsule())
+                        .background(Color.black.opacity(0.45), in: Capsule())
                     }
                     .disabled(training.isWorking || training.phase == .loading)
                 }
@@ -298,17 +298,17 @@ struct SpatialCaptureResultView: View {
                 } else if case .failed(let message) = training.phase {
                     Text(message)
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(.red)
                         .padding(11)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                        .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 14))
                 } else if training.phase == .finished {
                     Label("Gaussian 优化完成", systemImage: "checkmark.circle.fill")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.green)
+                        .foregroundStyle(.yellow)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 9)
-                        .background(.ultraThinMaterial, in: Capsule())
+                        .background(Color.black.opacity(0.45), in: Capsule())
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
@@ -348,21 +348,21 @@ struct SpatialCaptureResultView: View {
                     training.cancelTraining()
                 }
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.orange)
+                .foregroundStyle(.red)
             }
             ProgressView(value: training.progress)
-                .tint(.cyan)
+                .tint(.yellow)
             HStack {
                 Text("\(training.iteration) / \(training.totalIterations) 步")
                 Spacer()
                 Text("\(training.availableMemoryMB) MB 可用")
             }
-            .font(.system(size: 10, weight: .medium, design: .rounded))
+            .font(.system(size: 11, weight: .medium, design: .rounded))
             .monospacedDigit()
-            .foregroundStyle(.white.opacity(0.68))
+            .foregroundStyle(.white.opacity(0.6))
         }
         .padding(12)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
     private func startTraining(iterations: Int) {
@@ -413,18 +413,18 @@ struct SpatialSceneLibraryView: View {
                                 HStack(spacing: 13) {
                                     Image(systemName: "cube.transparent")
                                         .font(.system(size: 25, weight: .medium))
-                                        .foregroundStyle(.cyan)
+                                        .foregroundStyle(.yellow)
                                         .frame(width: 54, height: 54)
-                                        .background(Color.cyan.opacity(0.10), in: RoundedRectangle(cornerRadius: 13))
+                                        .background(Color.yellow.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
                                     VStack(alignment: .leading, spacing: 5) {
                                         Text(scene.title)
-                                            .font(.system(size: 14, weight: .semibold))
+                                            .font(.system(size: 15, weight: .semibold))
                                             .foregroundStyle(.primary)
                                         Text(scene.formattedDate)
                                             .font(.system(size: 11))
                                             .foregroundStyle(.secondary)
                                         Text("\(scene.frameCount) 帧 · \(scene.gaussianCount) 个点")
-                                            .font(.system(size: 10))
+                                            .font(.system(size: 11))
                                             .foregroundStyle(.tertiary)
                                     }
                                     Spacer()

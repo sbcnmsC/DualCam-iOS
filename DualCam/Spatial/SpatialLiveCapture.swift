@@ -1303,9 +1303,9 @@ struct SpatialScanHUD: View {
     }
 
     private var statusColor: Color {
-        if capture.errorMessage != nil { return .orange }
-        if capture.isCapturing { return capture.isSessionReady ? .green : .orange }
-        return capture.isSessionReady ? .cyan : .orange
+        if capture.errorMessage != nil { return .red }
+        if capture.isCapturing { return capture.isSessionReady ? .yellow : Color.white.opacity(0.3) }
+        return capture.isSessionReady ? .yellow : Color.white.opacity(0.3)
     }
 
     private var guidance: String {
@@ -1324,15 +1324,15 @@ struct SpatialScanHUD: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "viewfinder")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.cyan)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.yellow)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("DUALCAM · 3D LIVE")
-                        .font(.system(size: 9, weight: .bold, design: .rounded))
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
                         .tracking(0.8)
-                        .foregroundStyle(.white.opacity(0.62))
+                        .foregroundStyle(.white.opacity(0.6))
                     Text(statusTitle)
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.white)
                 }
                 Spacer(minLength: 8)
@@ -1340,20 +1340,20 @@ struct SpatialScanHUD: View {
                     .fill(statusColor)
                     .frame(width: 7, height: 7)
                 Text("\(capture.frameCount)/\(capture.maximumFrames) 视角")
-                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(.white.opacity(0.88))
+                    .foregroundStyle(.white.opacity(0.85))
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .background(.ultraThinMaterial, in: Capsule())
+            .background(Color.black.opacity(0.45), in: Capsule())
 
             Spacer(minLength: 10)
 
             VStack(alignment: .leading, spacing: 9) {
                 HStack(alignment: .top, spacing: 7) {
                     Image(systemName: "scope")
-                        .foregroundStyle(.cyan)
+                        .foregroundStyle(.yellow)
                     Text(guidance)
                         .foregroundStyle(.white)
                         .lineLimit(2)
@@ -1363,28 +1363,28 @@ struct SpatialScanHUD: View {
                 .font(.system(size: 11, weight: .medium))
 
                 ProgressView(value: progress)
-                    .tint(capture.isCapturing ? .green : .cyan)
+                    .tint(.yellow)
 
                 HStack(spacing: 12) {
                     Label(capture.splatCount.formatted(), systemImage: "point.3.connected.trianglepath.dotted")
                     Label(capture.meshPointCount.formatted(), systemImage: "square.3.layers.3d")
                     Spacer(minLength: 0)
                     Text("采集帧数")
-                        .foregroundStyle(.white.opacity(0.48))
+                        .foregroundStyle(.white.opacity(0.6))
                 }
-                .font(.system(size: 9, weight: .medium, design: .rounded))
+                .font(.system(size: 11, weight: .medium, design: .rounded))
                 .monospacedDigit()
-                .foregroundStyle(.white.opacity(0.78))
+                .foregroundStyle(.white.opacity(0.6))
 
                 if let error = capture.errorMessage {
                     Text(error)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.orange)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.red)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(12)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(12)
@@ -1529,9 +1529,9 @@ struct SpatialLiveCaptureView: View {
     }
 
     private var readinessColor: Color {
-        if capture.errorMessage != nil { return .orange }
-        if capture.isCapturing { return capture.isSessionReady ? .green : .orange }
-        return capture.isSessionReady ? .cyan : .orange
+        if capture.errorMessage != nil { return .red }
+        if capture.isCapturing { return capture.isSessionReady ? .yellow : Color.white.opacity(0.3) }
+        return capture.isSessionReady ? .yellow : Color.white.opacity(0.3)
     }
 
     private var readinessTitle: String {
@@ -1566,24 +1566,24 @@ struct SpatialLiveCaptureView: View {
                 HStack {
                     Button { onClose() } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(.white)
                             .frame(width: 42, height: 42)
-                            .background(.ultraThinMaterial, in: Circle())
-                            .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                            .background(Color.black.opacity(0.45), in: Circle())
+                            .overlay(Circle().stroke(Color.white.opacity(0.12), lineWidth: 1))
                     }
                     .accessibilityLabel("关闭扫描")
                     .disabled(training.isWorking)
                     Spacer()
                     Text(scanMode.title)
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.94))
+                        .foregroundStyle(.white.opacity(0.85))
                     Spacer()
                     Circle()
-                        .fill(capture.errorMessage == nil ? (capture.isSessionReady ? Color.green : Color.orange) : Color.orange)
+                        .fill(capture.isSessionReady && capture.errorMessage == nil ? Color.yellow : Color.white.opacity(0.3))
                         .frame(width: 7, height: 7)
                         .frame(width: 42, height: 42)
-                        .background(.ultraThinMaterial, in: Circle())
+                        .background(Color.black.opacity(0.45), in: Circle())
                         .overlay(Circle().stroke(Color.white.opacity(0.12), lineWidth: 1))
                 }
                 .padding(.top, 8)
@@ -1595,16 +1595,16 @@ struct SpatialLiveCaptureView: View {
                         ProgressView().controlSize(.large).tint(.white)
                         Text(training.isWorking ? "正在优化模型" : "正在整理空间数据")
                             .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.86))
+                            .foregroundStyle(.white.opacity(0.85))
                     }
                     .transition(.opacity.combined(with: .scale(scale: 0.94)))
                 } else if scanMode == .scene {
                     SpatialSceneCornerGuide()
-                        .stroke(Color.white.opacity(capture.isCapturing ? 0.82 : 0.52),
+                        .stroke(Color.white.opacity(capture.isCapturing ? 0.85 : 0.6),
                                 style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
                         .frame(width: 228, height: 228)
-                        .overlay { Circle().fill(Color.white.opacity(0.72)).frame(width: 4, height: 4) }
-                        .shadow(color: .white.opacity(0.16), radius: 18)
+                        .overlay { Circle().fill(Color.white.opacity(0.6)).frame(width: 4, height: 4) }
+                        .shadow(color: .white.opacity(0.12), radius: 18)
                         .transition(.opacity)
                 } else {
                     Spacer().frame(height: 104)
@@ -1621,9 +1621,9 @@ struct SpatialLiveCaptureView: View {
                             let x = cos(angle) * 88
                             let y = sin(angle) * 48
                             Capsule()
-                                .fill(Color.white.opacity(distance == 0 ? 1.0 : distance == 1 ? 0.72 : distance == 2 ? 0.38 : 0.16))
+                                .fill(Color.white.opacity(distance == 0 ? 1.0 : distance == 1 ? 0.6 : distance == 2 ? 0.3 : 0.12))
                                 .frame(width: distance == 0 ? 5 : 4, height: distance == 0 ? 14 : 10)
-                                .shadow(color: distance == 0 ? .white.opacity(0.75) : .clear, radius: distance == 0 ? 7 : 0)
+                                .shadow(color: distance == 0 ? .white.opacity(0.6) : .clear, radius: distance == 0 ? 7 : 0)
                                 .offset(x: x, y: y)
                         }
                     }
@@ -1637,9 +1637,9 @@ struct SpatialLiveCaptureView: View {
                         Text(capture.isCapturing ? "正在采集空间" : (capture.isSessionReady ? "空间定位已就绪" : "正在建立空间定位"))
                             .font(.system(size: 11, weight: .medium))
                     }
-                    .foregroundStyle(.white.opacity(0.86))
+                    .foregroundStyle(.white.opacity(0.85))
                     .padding(.horizontal, 13).padding(.vertical, 9)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    .background(Color.black.opacity(0.45), in: Capsule())
                     .padding(.bottom, 22)
                 }
             }
@@ -1650,13 +1650,13 @@ struct SpatialLiveCaptureView: View {
         .overlay(alignment: .bottom) {
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.18))
+                    Capsule().fill(Color.white.opacity(0.12))
                     if showsDeterminateProgress {
-                        Capsule().fill(Color.white.opacity(0.96))
+                        Capsule().fill(Color.white.opacity(0.85))
                             .frame(width: max(geometry.size.width * bottomProgress, 2))
                             .animation(.linear(duration: 0.18), value: bottomProgress)
                     } else if isGenerating {
-                        Capsule().fill(Color.white.opacity(0.96))
+                        Capsule().fill(Color.white.opacity(0.85))
                             .frame(width: max(geometry.size.width * 0.20, 28))
                             .offset(x: progressIsMoving ? geometry.size.width * 0.80 : 0)
                             .animation(.linear(duration: 1.2).repeatForever(autoreverses: false), value: progressIsMoving)
@@ -1713,15 +1713,15 @@ struct SpatialLiveCaptureView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Gaussian 重建")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(.white)
                     Text("用多视角 RGB 优化初始 LiDAR 点云")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.white.opacity(0.58))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.6))
                 }
                 Spacer()
                 Image(systemName: "cpu")
-                    .foregroundStyle(.cyan)
+                    .foregroundStyle(.yellow)
             }
 
             Picker("训练质量", selection: $training.iterationTarget) {
@@ -1751,7 +1751,7 @@ struct SpatialLiveCaptureView: View {
                 .foregroundStyle(.black)
                 .frame(maxWidth: .infinity)
                 .frame(height: 44)
-                .background(training.isWorking ? Color.orange : Color.white, in: Capsule())
+                .background(training.isWorking ? Color.yellow : Color.white, in: Capsule())
             }
             .buttonStyle(.plain)
             .disabled(training.phase == .loading || capture.frameCount < 6 || capture.splatCount < 100)
@@ -1760,26 +1760,26 @@ struct SpatialLiveCaptureView: View {
                 HStack(spacing: 8) {
                     ProgressView()
                         .controlSize(.small)
-                        .tint(.cyan)
+                        .tint(.yellow)
                     Text(training.phase == .loading ? "正在加载训练数据…" : "Gaussian 优化处理中")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.78))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.6))
                     Spacer()
                     Text("\(Int(training.progress * 100))%")
-                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(.white)
                 }
                 ProgressView(value: training.progress)
-                    .tint(.cyan)
+                    .tint(.yellow)
                 HStack {
                     Text("\(training.iteration) / \(training.totalIterations) 步")
                     Spacer()
                     Text("\(training.availableMemoryMB) MB 可用")
                 }
-                .font(.system(size: 10, weight: .medium, design: .rounded))
+                .font(.system(size: 11, weight: .medium, design: .rounded))
                 .monospacedDigit()
-                .foregroundStyle(.white.opacity(0.66))
+                .foregroundStyle(.white.opacity(0.6))
             }
 
             if let preview = training.previewImage {
@@ -1787,12 +1787,12 @@ struct SpatialLiveCaptureView: View {
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .frame(maxHeight: 128)
-                    .clipShape(RoundedRectangle(cornerRadius: 13))
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
             }
 
             Text(training.status)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.white.opacity(0.68))
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white.opacity(0.6))
                 .fixedSize(horizontal: false, vertical: true)
 
             Button {
@@ -1804,12 +1804,11 @@ struct SpatialLiveCaptureView: View {
                     training.previewPLY == nil ? "预览 LiDAR 初始点云" : "打开 Gaussian 3D 预览",
                     systemImage: "cube.transparent"
                 )
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
                 .frame(height: 42)
-                .background(Color.cyan.opacity(0.18), in: Capsule())
-                .overlay(Capsule().stroke(Color.cyan.opacity(0.35), lineWidth: 1))
+                .background(Color.yellow.opacity(0.12), in: Capsule())
             }
             .buttonStyle(.plain)
 
@@ -1817,25 +1816,25 @@ struct SpatialLiveCaptureView: View {
                 ShareLink(item: outputPLY) {
                     Label("导出标准 Gaussian PLY", systemImage: "square.and.arrow.up")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.84))
+                        .foregroundStyle(.white.opacity(0.85))
                 }
             }
             if let outputSPZ = training.exportedSPZ {
                 ShareLink(item: outputSPZ) {
                     Label("导出压缩 SPZ", systemImage: "shippingbox")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.84))
+                        .foregroundStyle(.white.opacity(0.85))
                 }
             }
             ShareLink(item: initialPLY) {
                 Label("分享 LiDAR 初始点云", systemImage: "point.3.connected.trianglepath.dotted")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.62))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.6))
             }
         }
         .padding(13)
-        .background(Color.black.opacity(0.18), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.white.opacity(0.10), lineWidth: 1))
+        .background(Color.black.opacity(0.18), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 1))
     }
 }
 
