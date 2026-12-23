@@ -1,4 +1,4 @@
-# retry 2: recover from hosted runner capacity failure
+# build pass 15: neutral transparent glass
 name: Build IPA Xcode26
 
 on:
@@ -6,6 +6,7 @@ on:
     branches: [feat/liquidglass-vue-style-2026-12-23]
     paths:
       - '.github/workflows/build-ipa-macos15.yml'
+      - 'DualCam/**'
   workflow_dispatch:
 
 concurrency:
