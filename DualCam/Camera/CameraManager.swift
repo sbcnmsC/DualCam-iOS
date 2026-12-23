@@ -3354,8 +3354,8 @@ private struct SavedItem {
     var photo: Data
     let movie: URL?
     let isComposite: Bool
-    let slot: Int? = nil
-    let liveID: String? = nil
+    var slot: Int? = nil
+    var liveID: String? = nil
     let captureConfig: Config
     let primaryPreviewData: Data?
     let secondaryPreviewData: Data?
