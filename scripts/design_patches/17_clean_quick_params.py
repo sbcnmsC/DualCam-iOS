@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""Pass 17: restore build #387 LiquidGlass v3 and clean up the portrait QuickParams panel.
+
+Restores DualCam/ from the known-good #387 commit (db0afc5) so the praised LiquidGlass v3
+optics are unchanged, then applies a focused ToolPanel redesign: less copy, icon utility
+buttons, one tile row and one control. Idempotent via the QuickParams v17 marker.
+"""
+import base64
+import gzip
+import os
+import subprocess
+import sys
+
+ROOT = sys.argv[1] if len(sys.argv) > 1 else os.getcwd()
+PANEL = os.path.join(ROOT, "DualCam", "UI", "ToolPanel.swift")
+MARKER = "QuickParams v17: concise portrait panel"
+BASELINE = "db0afc58413e57309c91e1f62f27e040d2010849"
+CLEAN_17 = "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"
+
+def main():
+    with open(PANEL, "r", encoding="utf-8") as fh:
+        if MARKER in fh.read():
+            print("17_clean_quick_params already applied", flush=True)
+            return
+    # Bring back the exact #387 camera + LiquidGlass v3 sources before touching the panel.
+    subprocess.run(["git", "fetch", "--depth=1", "origin", BASELINE], cwd=ROOT, check=True)
+    subprocess.run(["git", "checkout", BASELINE, "--", "DualCam"], cwd=ROOT, check=True)
+    print("restored build #387 LiquidGlass v3 sources", flush=True)
+    patch = gzip.decompress(base64.b64decode(CLEAN_17))
+    subprocess.run(["git", "apply", "--whitespace=nowarn", "-"], input=patch, cwd=ROOT, check=True)
+    print("17_clean_quick_params applied", flush=True)
+
+if __name__ == "__main__":
+    main()
