@@ -15,6 +15,7 @@ on:
       - feat/ios26-native-liquid-glass-2026-12-23
       - fix/liquid-glass-controls-2026-12-23
       - feat/controlpanel-params-2026-12-23
+      - feat/liquidglass-vue-style-2026-12-23
     paths:
       - 'scripts/design_patches/**'
       - '.github/workflows/apply-design-polish.yml'
@@ -53,6 +54,8 @@ jobs:
             python3 scripts/design_patches/12_native_glass_controls.py
           elif [ "${GITHUB_REF_NAME}" = "feat/controlpanel-params-2026-12-23" ]; then
             python3 scripts/design_patches/13_control_panel_and_params.py
+          elif [ "${GITHUB_REF_NAME}" = "feat/liquidglass-vue-style-2026-12-23" ]; then
+            python3 scripts/design_patches/14_liquidglass_vue_style.py
           else
             python3 scripts/design_patches/run_all.py
           fi
@@ -76,6 +79,8 @@ jobs:
             python3 scripts/design_patches/12_native_glass_controls.py
           elif [ "${GITHUB_REF_NAME}" = "feat/controlpanel-params-2026-12-23" ]; then
             python3 scripts/design_patches/13_control_panel_and_params.py
+          elif [ "${GITHUB_REF_NAME}" = "feat/liquidglass-vue-style-2026-12-23" ]; then
+            python3 scripts/design_patches/14_liquidglass_vue_style.py
           else
             python3 scripts/design_patches/run_all.py
           fi
