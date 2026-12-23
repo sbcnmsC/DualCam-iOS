@@ -1835,7 +1835,7 @@ struct TopBar: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, 12)
                 .frame(height: 30)
-                .liquidGlassCapsule(tint: Color.red, prominence: 0.9)
+                .liquidGlassCapsule(prominence: 0.9)
             } else {
                 GeometryReader { geometry in
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -2283,7 +2283,7 @@ struct BottomBar: View {
                 .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(showPanel ? Color.yellow : Color.white)
                 .frame(width: sideButtonSize, height: sideButtonSize)
-                .liquidGlassCircle(tint: showPanel ? Color.yellow : nil, prominence: 1)
+                .liquidGlassCircle(prominence: 1)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -2307,7 +2307,7 @@ struct BottomBar: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(cam.captureMode == .photo ? Color.white : Color.red)
                 .frame(width: sideButtonSize, height: sideButtonSize)
-                .liquidGlassCircle(tint: cam.captureMode == .photo ? nil : Color.red, prominence: 1)
+                .liquidGlassCircle(prominence: 1)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -2470,7 +2470,7 @@ struct ZoomChips: View { // ZoomScrub v2
                     .frame(width: slotSize, height: slotSize)
                     .background {
                         if selected {
-                            LiquidGlassSurface(shape: Circle(), tint: Color.yellow, prominence: 0.7)
+                            LiquidGlassSurface(shape: Circle(), prominence: 0.72)
                         }
                     }
                     .contentShape(Circle())

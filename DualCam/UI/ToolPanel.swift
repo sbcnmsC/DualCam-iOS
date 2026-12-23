@@ -1,4 +1,5 @@
 import SwiftUI
+// neutral glass surfaces v15
 
 private struct ToolPanelIconRotationKey: EnvironmentKey {
     static let defaultValue: CGFloat = 0
@@ -71,7 +72,6 @@ struct ToolPanel: View {
                 ZStack {
                     LiquidGlassSurface(
                         shape: Circle(),
-                        tint: active ? Color.yellow : nil,
                         prominence: active ? 0.9 : 0.58
                     )
                     Image(systemName: icon)
@@ -371,7 +371,6 @@ struct LabeledSlider: View { // DialWheel v3
                         .background {
                             LiquidGlassSurface(
                                 shape: RoundedRectangle(cornerRadius: 8, style: .continuous),
-                                tint: Color.yellow,
                                 prominence: 0.65
                             )
                         }
@@ -384,7 +383,9 @@ struct LabeledSlider: View { // DialWheel v3
                 Spacer(minLength: 8)
                 Text(valueText)
                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(Color.white.opacity(0.92))
+                    .foregroundStyle(dragging ? Color.yellow : Color.white.opacity(0.92))
+                    .contentTransition(.numericText())
+                    .animation(.spring(response: 0.26, dampingFraction: 0.78), value: valueText)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background { LiquidGlassSurface(shape: Capsule(), prominence: 0.55) }
@@ -1542,7 +1543,6 @@ struct QuickParamsTab: View {
                                     .frame(height: 42)
                                     .liquidGlassCard(
                                         cornerRadius: 14,
-                                        tint: parameter == item ? Color.yellow : nil,
                                         prominence: parameter == item ? 0.95 : 0.65
                                     )
                                 }
@@ -1615,7 +1615,6 @@ struct QuickParamsTab: View {
                             .background {
                                 LiquidGlassSurface(
                                     shape: RoundedRectangle(cornerRadius: 14, style: .continuous),
-                                    tint: isSelected ? Color.yellow : nil,
                                     prominence: isSelected ? 0.9 : 0.55
                                 )
                             }
@@ -1668,7 +1667,6 @@ struct QuickParamsTab: View {
                     .background {
                         LiquidGlassSurface(
                             shape: Capsule(),
-                            tint: controlsLocked ? Color.yellow : nil,
                             prominence: controlsLocked ? 0.85 : 0.55
                         )
                     }
