@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""Pass 18: make zoom-stop and quick-parameter switching feel liquid.
+
+- ZoomChips: a single glass lens follows the finger continuously, stretches while travelling
+  and springs onto the selected focal stop on release.
+- QuickParams: the selected glass tile slides between categories with matched geometry.
+Idempotent via the v18 marker in CameraScreen.swift.
+"""
+import base64
+import gzip
+import os
+import subprocess
+import sys
+
+ROOT = sys.argv[1] if len(sys.argv) > 1 else os.getcwd()
+SCREEN = os.path.join(ROOT, "DualCam", "UI", "CameraScreen.swift")
+MARKER = "// ZoomScrub v18: liquid lens"
+PATCH_18 = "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"
+
+def main():
+    with open(SCREEN, "r", encoding="utf-8") as fh:
+        if MARKER in fh.read():
+            print("18_liquid_zoom already applied", flush=True)
+            return
+    patch = gzip.decompress(base64.b64decode(PATCH_18))
+    subprocess.run(["git", "apply", "--whitespace=nowarn", "-"], input=patch, cwd=ROOT, check=True)
+    print("18_liquid_zoom applied", flush=True)
+
+if __name__ == "__main__":
+    main()

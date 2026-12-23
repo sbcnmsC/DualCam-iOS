@@ -59,6 +59,7 @@ jobs:
             # and applies only the concise QuickParams redesign. It is self-contained.
             sed -i 's/yPb6BDwp/yPb6CBDwp/' scripts/design_patches/17_clean_quick_params.py
             python3 scripts/design_patches/17_clean_quick_params.py
+            python3 scripts/design_patches/18_liquid_zoom_scrub.py
           else
             python3 scripts/design_patches/run_all.py
           fi
@@ -84,6 +85,7 @@ jobs:
             python3 scripts/design_patches/13_control_panel_and_params.py
           elif [ "${GITHUB_REF_NAME}" = "feat/liquidglass-vue-style-2026-12-23" ]; then
             python3 scripts/design_patches/17_clean_quick_params.py
+            python3 scripts/design_patches/18_liquid_zoom_scrub.py
           else
             python3 scripts/design_patches/run_all.py
           fi
