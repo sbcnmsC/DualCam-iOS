@@ -384,11 +384,21 @@ def normalize_intermediate_saveditem():
         print("04_photo_high_resolution: normalized intermediate SavedItem -> pristine", flush=True)
 
 
+def settings_tab_uses_native_layout():
+    with open(PANEL, "r", encoding="utf-8") as fh:
+        return "// MARK: - iOS 原生风格设置组件" in fh.read()
+
+
 def main():
     patch_file(COMPOSITOR, COMPOSITOR_EDITS, "04_photo_high_resolution[Compositor]")
     normalize_intermediate_saveditem()
     patch_file(CAMERA, CAMERA_EDITS, "04_photo_high_resolution[CameraManager]")
-    patch_file(PANEL, PANEL_EDITS, "04_photo_high_resolution[ToolPanel]")
+    # 08_native_settings.py 重写了设置页并保留了同样的说明文案；一旦设置页换成原生布局，
+    # 这里的旧文案定位串就不存在了，直接跳过 ToolPanel 编辑。
+    if settings_tab_uses_native_layout():
+        print("04_photo_high_resolution[ToolPanel]: applied=0 skipped=3 (native settings UI already carries the copy)", flush=True)
+    else:
+        patch_file(PANEL, PANEL_EDITS, "04_photo_high_resolution[ToolPanel]")
 
 
 if __name__ == "__main__":

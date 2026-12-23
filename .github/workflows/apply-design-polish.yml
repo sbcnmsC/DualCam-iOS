@@ -10,6 +10,7 @@ on:
     branches:
       - design/apple-minimal-2026-12-23
       - feat/photo-max-resolution-2026-12-23
+      - feat/native-settings-ccd-2026-12-23
     paths:
       - 'scripts/design_patches/**'
       - '.github/workflows/apply-design-polish.yml'
