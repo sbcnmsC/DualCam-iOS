@@ -69,6 +69,7 @@ jobs:
             python3 scripts/design_patches/22_zoom_touch_and_settings_hit.py
             python3 scripts/design_patches/23_panel_history.py
             python3 scripts/design_patches/24_swipe_switch.py
+            python3 scripts/design_patches/25_params_back_photo.py
           else
             python3 scripts/design_patches/run_all.py
           fi
@@ -104,6 +105,7 @@ jobs:
             python3 scripts/design_patches/22_zoom_touch_and_settings_hit.py
             python3 scripts/design_patches/23_panel_history.py
             python3 scripts/design_patches/24_swipe_switch.py
+            python3 scripts/design_patches/25_params_back_photo.py
           else
             python3 scripts/design_patches/run_all.py
           fi
