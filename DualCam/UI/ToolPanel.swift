@@ -32,6 +32,7 @@ struct ToolPanel: View {
     var isLandscape: Bool = false
     var rotationDegrees: CGFloat = 90
     var onClose: (() -> Void)? = nil
+    var onBack: (() -> Void)? = nil
     var onTimerTap: (() -> Void)? = nil
     var onNightAssistTap: (() -> Void)? = nil
 
@@ -112,8 +113,12 @@ struct ToolPanel: View {
                 HStack(spacing: 8) {
                     Button {
                         HapticFeedback.play(.button)
-                        withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
-                            tab = tab.isSettingsChild ? .settings : .home
+                        if let onBack {
+                            onBack()
+                        } else {
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                                tab = tab.isSettingsChild ? .settings : .home
+                            }
                         }
                     } label: {
                         Image(systemName: "chevron.left")
@@ -123,7 +128,7 @@ struct ToolPanel: View {
                             .liquidGlassCircle(prominence: 0.6)
                     }
                     .buttonStyle(LiquidGlassPressStyle())
-                    .accessibilityLabel("返回控制")
+                    .accessibilityLabel("返回上一页")
 
                     Text(pageTitle)
                         .font(.system(size: 17, weight: .semibold))

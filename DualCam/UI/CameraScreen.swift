@@ -20,6 +20,7 @@ struct CameraScreen: View {
     @State private var selectedSpatialQuality: SpatialScanQuality = .highDetail
     @State private var selectedSpatialMode: SpatialScanMode = .object
     @State private var panelTab: PanelTab = .pip
+    @State private var panelHistory: [PanelTab] = []
     @AppStorage("dualcam.quickParameterSelected") private var selectedQuickParameterName = "曝光补偿"
     @State private var showTimerSettings = false
     @State private var wirelessSheetRoute: WirelessSetupSheetRoute?
@@ -44,6 +45,38 @@ struct CameraScreen: View {
     @State private var originalScreenBrightness: CGFloat? = nil
 
     private let topBarHeight: CGFloat = 56
+
+    // PanelHistory v23: one-level back navigation
+    // 控制中心导航栈：每次进入子页面都记录来源，返回时只退回上一层。
+    private var panelTabBinding: Binding<PanelTab> {
+        Binding(
+            get: { panelTab },
+            set: { next in navigatePanel(to: next) }
+        )
+    }
+
+    private func navigatePanel(to next: PanelTab) {
+        guard next != panelTab else { return }
+        if next == .home {
+            panelHistory.removeAll()
+            panelTab = .home
+            return
+        }
+        if panelHistory.last != panelTab {
+            panelHistory.append(panelTab)
+        }
+        panelTab = next
+    }
+
+    private func goBackPanel() {
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+            if let previous = panelHistory.popLast() {
+                panelTab = previous
+            } else if panelTab != .home {
+                panelTab = .home
+            }
+        }
+    }
 
     var body: some View {
         Group {
@@ -242,6 +275,7 @@ struct CameraScreen: View {
                 if showPanel && dismissOnBlankTap {
                     Button {
                         HapticFeedback.play(.button)
+                        panelHistory.removeAll()
                         withAnimation(.easeInOut(duration: 0.22)) {
                             showPanel = false
                         }
@@ -295,8 +329,13 @@ struct CameraScreen: View {
                             onParameterTap: { parameterName in
                                 selectedQuickParameterName = parameterName
                                 withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-                                    panelTab = .params
-                                    showPanel = true
+                                    if showPanel {
+                                        navigatePanel(to: .params)
+                                    } else {
+                                        panelHistory.removeAll()
+                                        panelTab = .params
+                                        showPanel = true
+                                    }
                                 }
                                 HapticFeedback.play(.selection)
                             },
@@ -311,11 +350,15 @@ struct CameraScreen: View {
 
                     if showPanel && !isParameterPanelLandscape {
                         ToolPanel(
-                            tab: $panelTab,
+                            tab: panelTabBinding,
                             isLandscape: false,
                             rotationDegrees: iconRotationDegrees,
                             onClose: {
+                                panelHistory.removeAll()
                                 withAnimation(.easeInOut(duration: 0.22)) { showPanel = false }
+                            },
+                            onBack: {
+                                goBackPanel()
                             },
                             onTimerTap: {
                                 timerDraft = cam.timerSeconds > 0 ? cam.timerSeconds : 5
@@ -332,12 +375,30 @@ struct CameraScreen: View {
 
                     BottomBar(
                         showPanel: $showPanel,
-                        panelTab: $panelTab,
+                        panelTab: panelTabBinding,
                         onAlbumTap: { openNativePhotos() },
                         onAlbumSwipeUp: { showCreativeGallery = true },
                         bottomDockPadding: max(insets.bottom + 44, 80),
                         isLandscape: false,
-                        iconRotationDegrees: iconRotationDegrees
+                        iconRotationDegrees: iconRotationDegrees,
+                        onParamsButtonTap: {
+                            if showPanel {
+                                if panelHistory.isEmpty && panelTab == .home {
+                                    panelHistory.removeAll()
+                                    withAnimation(.spring(response: 0.40, dampingFraction: 0.76)) {
+                                        showPanel = false
+                                    }
+                                } else {
+                                    goBackPanel()
+                                }
+                            } else {
+                                panelHistory.removeAll()
+                                withAnimation(.spring(response: 0.40, dampingFraction: 0.76)) {
+                                    panelTab = .home
+                                    showPanel = true
+                                }
+                            }
+                        }
                     )
                 }
                 .frame(width: controlCanvasWidth)
@@ -353,13 +414,17 @@ struct CameraScreen: View {
                         Color.clear
 
                         ToolPanel(
-                            tab: $panelTab,
+                            tab: panelTabBinding,
                             isLandscape: true,
                             rotationDegrees: 0,
                             onClose: {
+                                panelHistory.removeAll()
                                 withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
                                     showPanel = false
                                 }
+                            },
+                            onBack: {
+                                goBackPanel()
                             },
                             onTimerTap: {
                                 timerDraft = cam.timerSeconds > 0 ? cam.timerSeconds : 5
@@ -2213,6 +2278,7 @@ struct BottomBar: View {
     let bottomDockPadding: CGFloat
     var isLandscape: Bool = false
     var iconRotationDegrees: CGFloat = 90
+    var onParamsButtonTap: (() -> Void)? = nil
 
     // Match the visible circles and tap targets on both sides of the shutter.
     private let sideButtonSize: CGFloat = 48
@@ -2269,6 +2335,10 @@ struct BottomBar: View {
     private var paramsButton: some View {
         Button {
             HapticFeedback.play(.button)
+            if let onParamsButtonTap {
+                onParamsButtonTap()
+                return
+            }
             withAnimation(.spring(response: 0.40, dampingFraction: 0.76)) {
                 if showPanel && panelTab == .home {
                     showPanel = false
