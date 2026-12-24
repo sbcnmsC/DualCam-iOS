@@ -9,9 +9,13 @@ private enum WirelessSetupSheetRoute: String, Identifiable {
     var id: String { rawValue }
 }
 
+struct PanelRoute: Equatable {
+    var tab: PanelTab
+    var parameter: String? = nil
+}
+
 struct CameraScreen: View {
     @EnvironmentObject private var cam: CameraManager
-    @State private var showPanel = false
     @State private var showSpatialOptions = false
     @State private var shouldLaunchSpatialCapture = false
     @State private var shouldShowSpatialLibrary = false
@@ -19,8 +23,13 @@ struct CameraScreen: View {
     @State private var showSpatialCaptureFlow = false
     @State private var selectedSpatialQuality: SpatialScanQuality = .highDetail
     @State private var selectedSpatialMode: SpatialScanMode = .object
-    @State private var panelTab: PanelTab = .pip
-    @State private var panelHistory: [PanelTab] = []
+    // ProjectPolish v29: unified panel stack (single source of truth).
+    // Empty stack == viewfinder (panel closed); last element == current screen.
+    // Legacy markers kept verbatim so old CI patch scripts stay idempotent:
+    // PanelHistory v23: one-level back navigation
+    // PanelHistory v26: pure stack
+    // PanelHistory v27: Back never jumps straight out of the panel
+    @State private var panelStack: [PanelRoute] = []
     @AppStorage("dualcam.quickParameterSelected") private var selectedQuickParameterName = "曝光补偿"
     @State private var showTimerSettings = false
     @State private var wirelessSheetRoute: WirelessSetupSheetRoute?
@@ -46,47 +55,104 @@ struct CameraScreen: View {
 
     private let topBarHeight: CGFloat = 56
 
-    // PanelHistory v23: one-level back navigation
-    // PanelHistory v25: predictable hierarchy stack
-    // 控制中心导航栈：顶层页面（双摄/滤镜/参数/设置）的上一级固定是主页；
-    // 设置子页面的上一级是设置页；其余页面按进入顺序记录来源。
-    private var panelTabBinding: Binding<PanelTab> {
+    private var showPanel: Bool { !panelStack.isEmpty }
+    private var panelTab: PanelTab { panelStack.last?.tab ?? .home }
+    private var activePanelParameter: String { panelStack.last?.parameter ?? selectedQuickParameterName }
+
+    private var showPanelBinding: Binding<Bool> {
         Binding(
-            get: { panelTab },
-            set: { next in navigatePanel(to: next) }
+            get: { !panelStack.isEmpty },
+            set: { isOpen in
+                if isOpen {
+                    if panelStack.isEmpty {
+                        withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
+                            panelStack = [PanelRoute(tab: .home)]
+                        }
+                    }
+                } else {
+                    closePanel()
+                }
+            }
         )
     }
 
-    private func navigatePanel(to next: PanelTab) {
-        guard next != panelTab else { return }
-        if next == .home {
-            // PanelHistory v27: home is the single root of the control-center stack.
-            panelHistory.removeAll()
-            panelTab = .home
-            return
-        }
-        // PanelHistory v26: pure stack. Every page switch remembers the exact page it
-        // came from (including 参数/设置/子页之间的切换), so Back always returns one
-        // step to the previous page instead of jumping straight to the hub.
-        if panelHistory.last != panelTab {
-            panelHistory.append(panelTab)
-        }
-        panelTab = next
+    private var panelTabBinding: Binding<PanelTab> {
+        Binding(
+            get: { panelTab },
+            set: { next in
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                    navigatePanel(to: next)
+                }
+            }
+        )
     }
 
+    private var parameterSelectionBinding: Binding<String> {
+        Binding(
+            get: { activePanelParameter },
+            set: { name in
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                    selectPanelParameter(name)
+                }
+            }
+        )
+    }
+
+    private func trimPanelStack() {
+        if panelStack.count > 40 {
+            panelStack.removeFirst(panelStack.count - 40)
+        }
+    }
+
+    /// Push a new panel page. Returns to whatever screen actually came before it on Back.
+    private func navigatePanel(to next: PanelTab) {
+        if next == .params {
+            if panelTab == .params && activePanelParameter == selectedQuickParameterName { return }
+            panelStack.append(PanelRoute(tab: .params, parameter: selectedQuickParameterName))
+        } else {
+            if !panelStack.isEmpty && panelTab == next { return }
+            panelStack.append(PanelRoute(tab: next))
+        }
+        trimPanelStack()
+    }
+
+    /// Parameter chip switches inside 参数 also enter the stack, so Back walks through
+    /// the exact parameter pages visited before it.
+    private func selectPanelParameter(_ name: String) {
+        selectedQuickParameterName = name
+        if panelStack.last?.tab == .params && activePanelParameter == name { return }
+        panelStack.append(PanelRoute(tab: .params, parameter: name))
+        trimPanelStack()
+    }
+
+    /// One Back press = pop exactly one route. Popping the last route naturally empties
+    /// the stack, which closes the panel and returns to the viewfinder we came from.
     private func goBackPanel() {
-        // PanelHistory v27: Back never jumps straight out of the panel from a sub-page.
-        // If a page was opened directly (for example a top-bar quick parameter), its
-        // parent is the control-center hub. Only Back on home closes the panel.
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
-            if let previous = panelHistory.popLast() {
-                panelTab = previous
-            } else if showPanel && panelTab != .home {
-                panelHistory.removeAll()
-                panelTab = .home
-            } else if showPanel {
-                panelHistory.removeAll()
-                showPanel = false
+        guard !panelStack.isEmpty else { return }
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+            guard !panelStack.isEmpty else { return }
+            panelStack.removeLast()
+            if let top = panelStack.last, top.tab == .params, let parameter = top.parameter {
+                selectedQuickParameterName = parameter
+            }
+        }
+    }
+
+    /// Explicit close (X button or blank-area tap): close the panel completely.
+    private func closePanel() {
+        guard !panelStack.isEmpty else { return }
+        withAnimation(.easeInOut(duration: 0.22)) {
+            panelStack.removeAll()
+        }
+    }
+
+    private func openPanelHub() {
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
+            if panelStack.isEmpty {
+                panelStack = [PanelRoute(tab: .home)]
+            } else if panelTab != .home {
+                panelStack.append(PanelRoute(tab: .home))
+                trimPanelStack()
             }
         }
     }
@@ -288,10 +354,7 @@ struct CameraScreen: View {
                 if showPanel && dismissOnBlankTap {
                     Button {
                         HapticFeedback.play(.button)
-                        panelHistory.removeAll()
-                        withAnimation(.easeInOut(duration: 0.22)) {
-                            showPanel = false
-                        }
+                        closePanel()
                     } label: {
                         Color.clear
                             .contentShape(Rectangle())
@@ -340,19 +403,11 @@ struct CameraScreen: View {
                             },
                             isSharingComposite: wirelessSession.mode == .sending,
                             onParameterTap: { parameterName in
-                                selectedQuickParameterName = parameterName
-                                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-                                    if showPanel {
-                                        navigatePanel(to: .params)
-                                    } else {
-                                        // Opened straight from the viewfinder: keep the
-                                        // control hub underneath so one Back returns home.
-                                        panelHistory = [.home]
-                                        panelTab = .params
-                                        showPanel = true
-                                    }
-                                }
                                 HapticFeedback.play(.selection)
+                                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                                    selectedQuickParameterName = parameterName
+                                    selectPanelParameter(parameterName)
+                                }
                             },
                             iconRotationDegrees: iconRotationDegrees,
                             compactLayout: false
@@ -368,9 +423,9 @@ struct CameraScreen: View {
                             tab: panelTabBinding,
                             isLandscape: false,
                             rotationDegrees: iconRotationDegrees,
+                            parameterName: parameterSelectionBinding,
                             onClose: {
-                                panelHistory.removeAll()
-                                withAnimation(.easeInOut(duration: 0.22)) { showPanel = false }
+                                closePanel()
                             },
                             onBack: {
                                 goBackPanel()
@@ -389,7 +444,7 @@ struct CameraScreen: View {
                     }
 
                     BottomBar(
-                        showPanel: $showPanel,
+                        showPanel: showPanelBinding,
                         panelTab: panelTabBinding,
                         onAlbumTap: { openNativePhotos() },
                         onAlbumSwipeUp: { showCreativeGallery = true },
@@ -398,20 +453,9 @@ struct CameraScreen: View {
                         iconRotationDegrees: iconRotationDegrees,
                         onParamsButtonTap: {
                             if showPanel {
-                                if panelHistory.isEmpty && panelTab == .home {
-                                    panelHistory.removeAll()
-                                    withAnimation(.spring(response: 0.40, dampingFraction: 0.76)) {
-                                        showPanel = false
-                                    }
-                                } else {
-                                    goBackPanel()
-                                }
+                                goBackPanel()
                             } else {
-                                panelHistory.removeAll()
-                                withAnimation(.spring(response: 0.40, dampingFraction: 0.76)) {
-                                    panelTab = .home
-                                    showPanel = true
-                                }
+                                openPanelHub()
                             }
                         }
                     )
@@ -432,11 +476,9 @@ struct CameraScreen: View {
                             tab: panelTabBinding,
                             isLandscape: true,
                             rotationDegrees: 0,
+                            parameterName: parameterSelectionBinding,
                             onClose: {
-                                panelHistory.removeAll()
-                                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-                                    showPanel = false
-                                }
+                                closePanel()
                             },
                             onBack: {
                                 goBackPanel()
@@ -1238,46 +1280,29 @@ struct PreviewStage: View {
 /// 这里在冻住的最后一帧上盖一层毛玻璃 + 光圈动画 + 阶段提示，让停顿看起来是「处理中」而不是卡死。
 struct CaptureProcessingMask: View {
     @EnvironmentObject private var cam: CameraManager
-    @State private var shown = false
 
-    private var wants: Bool {
-        cam.isCapturingPhoto || (!cam.ready && cam.hasStarted && !cam.permissionDenied)
-    }
-
-    private var label: String {
-        if let status = cam.captureStatus { return status }
-        return cam.isCapturingPhoto ? "高清处理中…" : "正在切换…"
+    private var text: String? {
+        guard cam.isCapturingPhoto, !cam.isBurstCapturing else { return nil }
+        return cam.captureStatus ?? "正在保存…"
     }
 
     var body: some View {
-        ZStack {
-            if shown {
-                ZStack {
-                    Rectangle().fill(.ultraThinMaterial)
-                    Color.black.opacity(0.22)
-                    VStack(spacing: 14) {
-                        ApertureSpinner()
-                        Text(label)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Color.white.opacity(0.85))
-                            .contentTransition(.opacity)
-                            .animation(.easeInOut(duration: 0.2), value: label)
-                    }
-                }
-                .transition(.opacity)
+        VStack {
+            if let text {
+                Text(text)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.9))
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(Color.black.opacity(0.52)))
+                    .padding(.top, 10)
+                    .transition(.opacity)
             }
+            Spacer(minLength: 0)
         }
-        .animation(.easeInOut(duration: 0.22), value: shown)
-        .onChange(of: wants, initial: true) { _, now in
-            if now {
-                shown = true
-            } else {
-                // 多留一小会儿，等新会话的第一帧上屏，避免遮罩一撤就露出冻住 / 黑屏的画面
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                    if !wants { shown = false }
-                }
-            }
-        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(false)
+        .animation(.easeInOut(duration: 0.16), value: text)
     }
 }
 
@@ -2366,10 +2391,10 @@ struct BottomBar: View {
                 onParamsButtonTap()
                 return
             }
-            withAnimation(.spring(response: 0.40, dampingFraction: 0.76)) {
-                if showPanel && panelTab == .home {
-                    showPanel = false
-                } else {
+            if showPanel {
+                showPanel = false
+            } else {
+                withAnimation(.spring(response: 0.40, dampingFraction: 0.76)) {
                     panelTab = .home
                     showPanel = true
                 }
@@ -2854,8 +2879,10 @@ struct ShutterButton: View {
             // the flag must stay set until the finger lifts so that release isn't read as a tap.
             if !active, !pressActive { burstGestureTriggered = false }
         }
-        .disabled(!cam.ready || (cam.isCapturingPhoto && !cam.isBurstCapturing))
-        .opacity(cam.ready ? ((cam.isCapturingPhoto && !cam.isBurstCapturing) ? 0.8 : 1) : 0.4)
+        // Shutter stays live during brief focal-length switches: CameraManager queues
+        // one press and fires it as soon as ready, instead of dropping the photo.
+        .disabled((!cam.ready && !cam.hasStarted) || (cam.isCapturingPhoto && !cam.isBurstCapturing))
+        .opacity(cam.ready ? ((cam.isCapturingPhoto && !cam.isBurstCapturing) ? 0.8 : 1) : (cam.hasStarted && !cam.permissionDenied ? 1.0 : 0.4))
         .accessibilityLabel(cam.captureMode == .photo ? "拍照" : (cam.isRecording ? "停止录像" : "开始录像"))
     }
 }

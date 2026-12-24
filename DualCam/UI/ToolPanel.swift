@@ -31,6 +31,7 @@ struct ToolPanel: View {
     @Binding var tab: PanelTab
     var isLandscape: Bool = false
     var rotationDegrees: CGFloat = 90
+    var parameterName: Binding<String>? = nil
     var onClose: (() -> Void)? = nil
     var onBack: (() -> Void)? = nil
     var onTimerTap: (() -> Void)? = nil
@@ -56,7 +57,7 @@ struct ToolPanel: View {
         )
         case .pip: PiPTab()
         case .filter: FilterTab()
-        case .params: QuickParamsTab(isLandscape: isLandscape, rotationDegrees: rotationDegrees)
+        case .params: QuickParamsTab(isLandscape: isLandscape, rotationDegrees: rotationDegrees, externalParameterName: parameterName)
         case .settings: SettingsHubPage(tab: $tab)
         case .settingsCapture: SettingsCapturePage()
         case .sound: SoundSettingsPage()
@@ -690,7 +691,10 @@ private struct QuickBarSettingsPage: View {
     }
 }
 
-struct LabeledSlider: View { // DialWheel v3
+// ParamsAdjust v28: one white hairline (legacy marker retained so p28 remains idempotent)
+// ProjectPolish v29 / ParamsAdjust v29: one pure white hairline — no dot, no two-tone
+// segment, no ticks and no card; 44pt transparent touch strip + 30Hz camera coalescing.
+struct LabeledSlider: View {
     @Environment(\.toolPanelIconRotationDegrees) private var iconRotationDegrees
     var icon: String? = nil
     let title: String
@@ -698,67 +702,124 @@ struct LabeledSlider: View { // DialWheel v3
     let range: ClosedRange<Double>
     let valueText: String
     var disabled = false
-    // ParamsAdjust v26: optional detent step keeps the ruler crisp (0.1 EV) while
-    // optional reset moves into the header so the panel stays compact.
     var step: Double? = nil
     var onReset: (() -> Void)? = nil
+    var formatValue: ((Double) -> String)? = nil
+    var logStepsPerOctave: Double = 0
+
     @State private var dragging = false
     @State private var dragValue: Double? = nil
     @State private var lastCommitTime: UInt64 = 0
     @State private var lastHapticBucket: Int? = nil
+    @State private var pendingCommit: DispatchWorkItem? = nil
 
     private var span: Double {
         max(range.upperBound - range.lowerBound, 0.0001)
     }
 
+    private var isLogScale: Bool {
+        logStepsPerOctave > 0 && range.lowerBound > 0 && range.upperBound > range.lowerBound
+    }
+
     private var tickDivisions: Int {
+        if isLogScale {
+            let octaves = log2(range.upperBound / range.lowerBound)
+            return min(max(Int((octaves * logStepsPerOctave).rounded()), 6), 64)
+        }
         if let step, step > 0 {
             return min(max(Int((span / step).rounded()), 12), 90)
         }
         return 24
     }
 
-    private var fraction: CGFloat {
-        CGFloat(min(max(((dragValue ?? value) - range.lowerBound) / span, 0), 1))
+    private var displayText: String {
+        if let dragValue, let formatValue {
+            return formatValue(dragValue)
+        }
+        return valueText
+    }
+
+    private func fraction(for rawValue: Double) -> Double {
+        let clamped = min(max(rawValue, range.lowerBound), range.upperBound)
+        if isLogScale {
+            return log(clamped / range.lowerBound) / log(range.upperBound / range.lowerBound)
+        }
+        return (clamped - range.lowerBound) / span
+    }
+
+    private func rawValue(forFraction fraction: Double) -> Double {
+        let t = min(max(fraction, 0), 1)
+        if isLogScale {
+            return range.lowerBound * pow(range.upperBound / range.lowerBound, t)
+        }
+        return range.lowerBound + t * span
     }
 
     private func snapped(_ raw: Double) -> Double {
+        if isLogScale {
+            if raw <= range.lowerBound * 1.005 { return range.lowerBound }
+            if raw >= range.upperBound * 0.995 { return range.upperBound }
+            let octaves = log2(raw / range.lowerBound)
+            let quantized = (octaves * logStepsPerOctave).rounded() / logStepsPerOctave
+            return min(max(range.lowerBound * pow(2, quantized), range.lowerBound), range.upperBound)
+        }
         guard let step, step > 0 else { return raw }
         let steps = ((raw - range.lowerBound) / step).rounded()
         return min(max(range.lowerBound + steps * step, range.lowerBound), range.upperBound)
     }
 
+    private func scheduleCommit(_ next: Double) {
+        let now = DispatchTime.now().uptimeNanoseconds
+        if lastCommitTime == 0 || now &- lastCommitTime >= 33_000_000 {
+            pendingCommit?.cancel()
+            pendingCommit = nil
+            lastCommitTime = now
+            value = next
+        } else {
+            pendingCommit?.cancel()
+            let binding = $value
+            let work = DispatchWorkItem {
+                binding.wrappedValue = next
+            }
+            pendingCommit = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.034, execute: work)
+        }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
                 if let icon {
                     Image(systemName: icon)
                         .rotationEffect(.degrees(iconRotationDegrees))
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.72))
-                        .frame(width: 20, height: 20)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.68))
+                        .frame(width: 16, height: 16)
                 }
                 Text(title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.white)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.88))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                 Spacer(minLength: 6)
-                Text(valueText)
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(Color.white.opacity(0.94))
-                    .contentTransition(.numericText())
-                    .animation(dragging ? nil : Animation.spring(response: 0.26, dampingFraction: 0.78), value: valueText)
+                Text(displayText)
+                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.white)
                     .lineLimit(1)
                 if let onReset {
                     Button {
                         HapticFeedback.play(.selection)
+                        pendingCommit?.cancel()
+                        pendingCommit = nil
+                        dragValue = nil
                         onReset()
                     } label: {
                         Text("归零")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(disabled ? Color.white.opacity(0.3) : Color.white.opacity(0.8))
-                            .frame(height: 24)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(disabled ? Color.white.opacity(0.3) : Color.white.opacity(0.78))
+                            .padding(.horizontal, 4)
+                            .frame(height: 22)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -767,30 +828,14 @@ struct LabeledSlider: View { // DialWheel v3
                 }
             }
 
-            // ParamsAdjust v28: one white hairline + tiny white dot. No ruler, no yellow
-            // fill, no nested glass card; the whole strip is still directly draggable.
             GeometryReader { geo in
-                let dotSize: CGFloat = 8
-                let inset = dotSize / 2 + 2
                 let width = max(geo.size.width, 1)
-                let usable = max(width - inset * 2, 1)
-                let thumbX = inset + fraction * usable
-
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.white.opacity(disabled ? 0.22 : 0.32))
+                ZStack {
+                    Color.clear
+                    Rectangle()
+                        .fill(Color.white.opacity(disabled ? 0.35 : 0.92))
                         .frame(width: width, height: 1.5)
-                        .position(x: width / 2, y: geo.size.height / 2)
-                    Capsule()
-                        .fill(Color.white.opacity(dragging ? 1.0 : 0.92))
-                        .frame(width: max(thumbX, 0.5), height: 1.5)
-                        .position(x: max(thumbX, 0.5) / 2, y: geo.size.height / 2)
-                    Circle()
-                        .fill(Color.white)
-                        .frame(width: dotSize, height: dotSize)
-                        .scaleEffect(dragging ? 1.25 : 1)
-                        .position(x: thumbX, y: geo.size.height / 2)
-                        .animation(.spring(response: 0.22, dampingFraction: 0.8), value: dragging)
+                        .allowsHitTesting(false)
                 }
                 .frame(width: width, height: geo.size.height)
                 .contentShape(Rectangle())
@@ -803,25 +848,20 @@ struct LabeledSlider: View { // DialWheel v3
                                 lastCommitTime = 0
                                 lastHapticBucket = nil
                             }
-                            let clampedX = min(max(gesture.location.x, inset), width - inset)
-                            let rawFraction = Double((clampedX - inset) / usable)
-                            let raw = range.lowerBound + rawFraction * span
-                            let next = snapped(raw)
+                            let t = Double(min(max(gesture.location.x, 0), width) / width)
+                            let next = snapped(rawValue(forFraction: t))
                             dragValue = next
+                            scheduleCommit(next)
 
-                            let now = DispatchTime.now().uptimeNanoseconds
-                            if lastCommitTime == 0 || now &- lastCommitTime >= 16_000_000 {
-                                lastCommitTime = now
-                                value = next
-                            }
-
-                            let bucket = Int((((next - range.lowerBound) / span) * Double(tickDivisions)).rounded())
+                            let bucket = Int((fraction(for: next) * Double(tickDivisions)).rounded())
                             if let last = lastHapticBucket, last != bucket {
                                 HapticFeedback.play(.selection)
                             }
                             lastHapticBucket = bucket
                         }
                         .onEnded { _ in
+                            pendingCommit?.cancel()
+                            pendingCommit = nil
                             if let finalValue = dragValue { value = finalValue }
                             dragging = false
                             dragValue = nil
@@ -830,10 +870,10 @@ struct LabeledSlider: View { // DialWheel v3
                         }
                 )
             }
-            .frame(height: 26)
+            .frame(height: 28)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(title)
-            .accessibilityValue(valueText)
+            .accessibilityValue(displayText)
             .accessibilityAdjustableAction { direction in
                 guard !disabled else { return }
                 let delta = step ?? (span * 0.05)
@@ -844,7 +884,7 @@ struct LabeledSlider: View { // DialWheel v3
                 }
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
         .opacity(disabled ? 0.45 : 1)
         .allowsHitTesting(!disabled)
     }
@@ -1782,10 +1822,15 @@ enum QuickParameter: String, CaseIterable, Identifiable {
     }
 }
 
+private extension QuickParameter {
+    static let conciseDefaultNames = ["曝光补偿", "ISO", "快门", "对焦", "白平衡", "变焦", "画幅"]
+}
+
 struct QuickParamsTab: View {
     @EnvironmentObject private var cam: CameraManager
     var isLandscape: Bool = false
     var rotationDegrees: CGFloat = 90
+    var externalParameterName: Binding<String>? = nil
     @AppStorage("dualcam.quickParameterSelected") private var selectedParameterName = "曝光补偿"
     @AppStorage("dualcam.quickParameterOrder") private var parameterOrder = QuickParameter.allCases.map(\.rawValue).joined(separator: ",")
     @AppStorage("dualcam.quickParameterVisible") private var visibleParameters = QuickParameter.allCases.map(\.rawValue).joined(separator: ",")
@@ -1797,9 +1842,9 @@ struct QuickParamsTab: View {
     @AppStorage("dualcam.haptics.enabled") private var hapticsEnabled = true
     @State private var pendingFilter: FilterKind = .original
     @State private var pendingFilterIntensity: Double = 1
-    @Namespace private var tileSelectionNamespace
 
-    private var selected: QuickParameter { QuickParameter(rawValue: selectedParameterName) ?? .exposure }
+    private var activeParameterName: String { externalParameterName?.wrappedValue ?? selectedParameterName }
+    private var selected: QuickParameter { QuickParameter(rawValue: activeParameterName) ?? .exposure }
 
     private var orderedParameters: [QuickParameter] {
         let stored = parameterOrder.split(separator: ",").compactMap { QuickParameter(rawValue: String($0)) }
@@ -1810,7 +1855,7 @@ struct QuickParamsTab: View {
         let visible = Set(visibleParameters.split(separator: ",").map(String.init))
         // A custom camera-bar shortcut must still open its parameter even if the user hid it
         // from the scrollable in-panel row. In that case, show only the currently selected item.
-        return orderedParameters.filter { visible.contains($0.rawValue) || $0.rawValue == selectedParameterName }
+        return orderedParameters.filter { visible.contains($0.rawValue) || $0.rawValue == activeParameterName }
     }
 
     var body: some View {
@@ -1827,12 +1872,43 @@ struct QuickParamsTab: View {
         .onAppear {
             pendingFilter = cam.cfg.filter
             pendingFilterIntensity = Double(cam.cfg.filterIntensity)
+            migrateQuickParamsDefaultsIfNeeded()
         }
-        .onChange(of: selectedParameterName) { _, newValue in
+        .onChange(of: activeParameterName) { _, newValue in
+            if selectedParameterName != newValue { selectedParameterName = newValue }
             if newValue == QuickParameter.filter.rawValue || newValue == QuickParameter.filterIntensity.rawValue {
                 pendingFilter = cam.cfg.filter
                 pendingFilterIntensity = Double(cam.cfg.filterIntensity)
             }
+        }
+        .onChange(of: pendingFilter) { _, _ in syncLiveFilter() }
+        .onChange(of: pendingFilterIntensity) { _, _ in syncLiveFilter() }
+    }
+
+    private func selectParameter(_ name: String) {
+        selectedParameterName = name
+        if let externalParameterName, externalParameterName.wrappedValue != name {
+            externalParameterName.wrappedValue = name
+        }
+    }
+
+    private func syncLiveFilter() {
+        let intensity = min(max(pendingFilterIntensity, 0), 1)
+        guard pendingFilter != cam.cfg.filter || abs(intensity - Double(cam.cfg.filterIntensity)) > 0.001 else { return }
+        cam.applyFilter(pendingFilter, intensity: CGFloat(intensity))
+    }
+
+    private func migrateQuickParamsDefaultsIfNeeded() {
+        let flag = "dualcam.quickParamConciseDefaultsV29"
+        guard !UserDefaults.standard.bool(forKey: flag) else { return }
+        UserDefaults.standard.set(true, forKey: flag)
+        let fullDefault = QuickParameter.allCases.map(\.rawValue).joined(separator: ",")
+        let storedVisible = UserDefaults.standard.string(forKey: "dualcam.quickParameterVisible")
+        if storedVisible == nil || storedVisible == fullDefault || storedVisible?.isEmpty == true {
+            let conciseNames = QuickParameter.conciseDefaultNames
+            visibleParameters = conciseNames.joined(separator: ",")
+            let rest = QuickParameter.allCases.map(\.rawValue).filter { !conciseNames.contains($0) }
+            parameterOrder = (conciseNames + rest).joined(separator: ",")
         }
     }
 
@@ -1861,7 +1937,7 @@ struct QuickParamsTab: View {
                             ForEach(visibleItems) { item in
                                 Button {
                                     HapticFeedback.play(.selection)
-                                    withAnimation(.easeOut(duration: 0.18)) { selectedParameterName = item.rawValue }
+                                    withAnimation(.easeOut(duration: 0.18)) { selectParameter(item.rawValue) }
                                 } label: {
                                     HStack(spacing: 7) {
                                         Image(systemName: item.icon)
@@ -1902,13 +1978,8 @@ struct QuickParamsTab: View {
 
     // QuickParams v17: concise portrait panel — icon utilities, one tile row, one control.
     private func portraitContent(slot: Int, parameter: QuickParameter) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Text(parameter.rawValue)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.92))
-                    .lineLimit(1)
-                Spacer(minLength: 6)
                 Menu {
                     ForEach(0..<2, id: \.self) { index in
                         Button {
@@ -1921,17 +1992,19 @@ struct QuickParamsTab: View {
                 } label: {
                     HStack(spacing: 3) {
                         Text(cam.slotInfos[min(max(cam.paramTarget, 0), 1)].name)
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: 11.5, weight: .semibold))
                             .lineLimit(1)
                         Image(systemName: "chevron.down")
                             .font(.system(size: 8, weight: .bold))
                     }
-                    .foregroundStyle(Color.white.opacity(0.85))
-                    .padding(.horizontal, 9)
-                    .frame(height: 30)
-                    .background { LiquidGlassSurface(shape: Capsule(), prominence: 0.55) }
+                    .foregroundStyle(Color.white.opacity(0.88))
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(Capsule().fill(Color.white.opacity(0.10)))
                 }
                 .accessibilityLabel("调节镜头")
+
+                Spacer(minLength: 4)
 
                 utilityButton(icon: "arrow.counterclockwise", label: "恢复默认", disabled: cam.isRecording) {
                     guard !cam.isRecording else { return }
@@ -1948,45 +2021,49 @@ struct QuickParamsTab: View {
                 }
             }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(visibleItems) { item in
-                        let isSelected = parameter == item
-                        Button {
-                            if !isSelected { HapticFeedback.play(.selection) }
-                            withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
-                                selectedParameterName = item.rawValue
-                            }
-                        } label: {
-                            VStack(spacing: 3) {
-                                Image(systemName: item.icon)
-                                    .rotationEffect(.degrees(rotationDegrees))
-                                    .animation(.smooth(duration: 0.28), value: rotationDegrees)
-                                    .font(.system(size: 15, weight: .semibold))
-                                Text(item.rawValue)
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.75)
-                            }
-                            .foregroundStyle(isSelected ? Color.yellow : Color.white.opacity(0.78))
-                            .frame(width: 58, height: 46)
-                            .background {
-                                if isSelected {
-                                    // One glass lens slides between tiles as categories switch,
-                                    // instead of each tile flashing its own static background.
-                                    LiquidGlassSurface(
-                                        shape: RoundedRectangle(cornerRadius: 13, style: .continuous),
-                                        prominence: 0.9
-                                    )
-                                    .matchedGeometryEffect(id: "quickParamSelectedTile", in: tileSelectionNamespace)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(visibleItems) { item in
+                            let isSelected = parameter == item
+                            Button {
+                                if !isSelected { HapticFeedback.play(.selection) }
+                                selectParameter(item.rawValue)
+                            } label: {
+                                VStack(spacing: 2) {
+                                    Image(systemName: item.icon)
+                                        .rotationEffect(.degrees(rotationDegrees))
+                                        .font(.system(size: 14, weight: .semibold))
+                                    Text(item.rawValue)
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.72)
                                 }
+                                .foregroundStyle(isSelected ? Color.yellow : Color.white.opacity(0.76))
+                                .frame(width: 56, height: 44)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                        .fill(isSelected ? Color.white.opacity(0.14) : Color.white.opacity(0.03))
+                                )
                             }
+                            .buttonStyle(.plain)
+                            .id(item.rawValue)
                         }
-                        .buttonStyle(LiquidGlassPressStyle())
+                    }
+                    .padding(.vertical, 1)
+                }
+                .onAppear {
+                    DispatchQueue.main.async {
+                        proxy.scrollTo(parameter.rawValue, anchor: .center)
                     }
                 }
-                .padding(.vertical, 1)
+                .onChange(of: parameter) { _, newValue in
+                    withAnimation(.easeOut(duration: 0.22)) {
+                        proxy.scrollTo(newValue.rawValue, anchor: .center)
+                    }
+                }
             }
+            .frame(height: 46)
 
             if visibleItems.isEmpty {
                 Text("没有启用的快捷参数")
@@ -1996,7 +2073,6 @@ struct QuickParamsTab: View {
                 controlBody(slot: slot, parameter: parameter)
                     .disabled(controlsLocked)
                     .opacity(controlsLocked ? 0.55 : 1)
-                    .padding(.top, 1)
             }
         }
     }
@@ -2014,16 +2090,11 @@ struct QuickParamsTab: View {
         } label: {
             Image(systemName: icon)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(active ? Color.yellow : Color.white.opacity(disabled ? 0.35 : 0.82))
-                .frame(width: 30, height: 30)
-                .background {
-                    LiquidGlassSurface(
-                        shape: Circle(),
-                        prominence: active ? 0.8 : 0.55
-                    )
-                }
+                .foregroundStyle(active ? Color.yellow : Color.white.opacity(disabled ? 0.35 : 0.85))
+                .frame(width: 28, height: 28)
+                .background(Circle().fill(active ? Color.white.opacity(0.14) : Color.white.opacity(0.08)))
         }
-        .buttonStyle(LiquidGlassPressStyle())
+        .buttonStyle(.plain)
         .disabled(disabled)
         .accessibilityLabel(label)
     }
@@ -2085,7 +2156,8 @@ struct QuickParamsTab: View {
                 step: 0.1,
                 onReset: {
                     cam.resetExposureBias(i)
-                }
+                },
+                formatValue: { String(format: "%+.1f EV", $0) }
             )
         case .iso:
             if !st.manualExposure {
@@ -2103,7 +2175,9 @@ struct QuickParamsTab: View {
                 LabeledSlider(icon: "camera.aperture", title: "ISO",
                               value: numberBinding(i, \.iso) { cam.applyExposure($0) },
                               range: Double(info.minISO)...Double(max(info.maxISO, info.minISO + 1)),
-                              valueText: "\(Int(st.iso))")
+                              valueText: "\(Int(st.iso))",
+                              formatValue: { "\(Int($0.rounded()))" },
+                              logStepsPerOctave: 3)
             }
         case .shutter:
             if !st.manualExposure {
@@ -2120,7 +2194,8 @@ struct QuickParamsTab: View {
             } else {
                 LabeledSlider(icon: "timer", title: "快门",
                               value: numberBinding(i, \.shutter) { cam.applyExposure($0) },
-                              range: 0...1, valueText: shutterText(info: info, t: st.shutter))
+                              range: 0...1, valueText: shutterText(info: info, t: st.shutter),
+                              formatValue: { self.shutterText(info: info, t: $0) })
             }
         case .focus:
             VStack(alignment: .leading, spacing: 10) {
@@ -2165,7 +2240,8 @@ struct QuickParamsTab: View {
                     LabeledSlider(icon: "scope", title: "对焦距离",
                                   value: numberBinding(i, \.lensPosition) { cam.applyFocus($0) },
                                   range: 0...1, valueText: String(format: "%.2f", Double(st.lensPosition)),
-                                  disabled: !info.supportsManualFocus)
+                                  disabled: !info.supportsManualFocus,
+                                  formatValue: { String(format: "%.2f", $0) })
                 }
             }
         case .whiteBalance:
@@ -2174,10 +2250,10 @@ struct QuickParamsTab: View {
             if st.manualWB {
                 LabeledSlider(icon: "thermometer", title: "色温",
                               value: numberBinding(i, \.temperature) { cam.applyWhiteBalance($0) },
-                              range: 2500...9000, valueText: "\(Int(st.temperature))K")
+                              range: 2500...9000, valueText: "\(Int(st.temperature))K", formatValue: { "\(Int($0.rounded()))K" })
                 LabeledSlider(icon: "circle.lefthalf.filled", title: "色调",
                               value: numberBinding(i, \.tint) { cam.applyWhiteBalance($0) },
-                              range: -150...150, valueText: "\(Int(st.tint))")
+                              range: -150...150, valueText: "\(Int(st.tint))", formatValue: { "\(Int($0.rounded()))" })
             }
             Button {
                 cam.slotStates[i].manualWB = false
@@ -2196,7 +2272,8 @@ struct QuickParamsTab: View {
                             get: { Double(cam.displayZoom(slot: i)) },
                             set: { cam.setZoom(slot: i, factor: CGFloat($0) / base) }),
                           range: Double(base)...Double(max(base * info.maxZoom, base + 0.01)),
-                          valueText: String(format: "%.1f×", Double(cam.displayZoom(slot: i))))
+                          valueText: String(format: "%.1f×", Double(cam.displayZoom(slot: i))),
+                          formatValue: { String(format: "%.1f×", $0) })
         case .resolution:
             HStack {
                 Text("分辨率").font(.system(size: 13, weight: .semibold))
@@ -2251,7 +2328,8 @@ struct QuickParamsTab: View {
                 LabeledSlider(icon: "scope", title: "对焦距离",
                               value: numberBinding(i, \.lensPosition) { cam.applyFocus($0) },
                               range: 0...1, valueText: String(format: "%.2f", Double(st.lensPosition)),
-                              disabled: !info.supportsManualFocus)
+                              disabled: !info.supportsManualFocus,
+                              formatValue: { String(format: "%.2f", $0) })
             }
         case .focusExposureLock:
             Toggle("锁定对焦 / 曝光", isOn: Binding(
@@ -2275,7 +2353,7 @@ struct QuickParamsTab: View {
             } else {
                 LabeledSlider(icon: "thermometer", title: "色温",
                               value: numberBinding(i, \.temperature) { cam.applyWhiteBalance($0) },
-                              range: 2500...9000, valueText: "\(Int(st.temperature))K")
+                              range: 2500...9000, valueText: "\(Int(st.temperature))K", formatValue: { "\(Int($0.rounded()))K" })
             }
         case .tint:
             if !st.manualWB {
@@ -2291,7 +2369,7 @@ struct QuickParamsTab: View {
             } else {
                 LabeledSlider(icon: "circle.lefthalf.filled", title: "色调",
                               value: numberBinding(i, \.tint) { cam.applyWhiteBalance($0) },
-                              range: -150...150, valueText: "\(Int(st.tint))")
+                              range: -150...150, valueText: "\(Int(st.tint))", formatValue: { "\(Int($0.rounded()))" })
             }
         case .pipWidth:
             LabeledSlider(title: "小窗大小",
@@ -2337,39 +2415,30 @@ struct QuickParamsTab: View {
             }
         case .filter:
             VStack(alignment: .leading, spacing: 8) {
-                Picker("滤镜", selection: $pendingFilter) {
-                    ForEach(FilterKind.allCases) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.menu)
+                HStack {
+                    Text("滤镜").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Color.white.opacity(0.88))
+                    Spacer(minLength: 8)
+                    Picker("滤镜", selection: $pendingFilter) {
+                        ForEach(FilterKind.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.menu)
+                    .tint(.white)
+                }
                 LabeledSlider(title: "强度", value: $pendingFilterIntensity, range: 0...1,
                               valueText: "\(Int(pendingFilterIntensity * 100))%",
-                              disabled: pendingFilter == .original)
-                Button {
-                    HapticFeedback.play(.success)
-                    cam.applyFilter(pendingFilter, intensity: CGFloat(pendingFilterIntensity))
-                } label: {
-                    Label("应用滤镜", systemImage: "checkmark")
-                        .font(.system(size: 13, weight: .semibold))
-                        .frame(maxWidth: .infinity).frame(height: 34)
-                        .background(Capsule().fill(Color.yellow))
-                        .foregroundStyle(.black)
-                }.buttonStyle(.plain)
+                              disabled: pendingFilter == .original,
+                              formatValue: { "\(Int($0 * 100))%" })
             }
         case .filterIntensity:
             VStack(alignment: .leading, spacing: 8) {
-                Text("当前滤镜：\(pendingFilter.rawValue)").font(.system(size: 13, weight: .semibold))
-                LabeledSlider(title: "滤镜强度", value: $pendingFilterIntensity, range: 0...1,
+                HStack {
+                    Text("当前滤镜：\(pendingFilter.rawValue)").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.white.opacity(0.75))
+                    Spacer(minLength: 0)
+                }
+                LabeledSlider(title: "强度", value: $pendingFilterIntensity, range: 0...1,
                               valueText: "\(Int(pendingFilterIntensity * 100))%",
-                              disabled: pendingFilter == .original)
-                Button {
-                    HapticFeedback.play(.success)
-                    cam.applyFilter(pendingFilter, intensity: CGFloat(pendingFilterIntensity))
-                } label: {
-                    Label("应用强度", systemImage: "checkmark")
-                        .font(.system(size: 13, weight: .semibold))
-                        .frame(maxWidth: .infinity).frame(height: 34)
-                        .background(Capsule().fill(Color.yellow))
-                        .foregroundStyle(.black)
-                }.buttonStyle(.plain)
+                              disabled: pendingFilter == .original,
+                              formatValue: { "\(Int($0 * 100))%" })
             }
         case .outputMode:
             HStack {
@@ -2467,6 +2536,7 @@ struct QuickParamsTab: View {
 // MARK: - 快捷栏优先显示（持久化）
 
 private struct QuickParameterPreferencesSection: View {
+    @AppStorage("dualcam.quickParameterSelected") private var selectedParameterName = "曝光补偿"
     @Environment(\.toolPanelIconRotationDegrees) private var iconRotationDegrees
     @AppStorage("dualcam.quickParameterOrder") private var parameterOrder = "曝光补偿,ISO,快门,手动曝光,对焦,手动对焦,对焦距离,锁定对焦/曝光,白平衡,手动白平衡,色温,色调,变焦,小窗大小,小窗形状,小窗比例,小窗圆角,小窗边框,小窗透明度,小窗吸附,分屏比例,画幅,滤镜,滤镜强度,分辨率,帧率,保存模式,实况照片,实况动态来源,定时器,弱光增亮,防抖,前置镜像,参考线,镜头组合,触觉反馈,提示音总开关,拍照提示音,开始录像提示音,结束录像提示音"
     @AppStorage("dualcam.quickParameterVisible") private var visibleParameters = "曝光补偿,ISO,快门,手动曝光,对焦,手动对焦,对焦距离,锁定对焦/曝光,白平衡,手动白平衡,色温,色调,变焦,小窗大小,小窗形状,小窗比例,小窗圆角,小窗边框,小窗透明度,小窗吸附,分屏比例,画幅,滤镜,滤镜强度,分辨率,帧率,保存模式,实况照片,实况动态来源,定时器,弱光增亮,防抖,前置镜像,参考线,镜头组合,触觉反馈,提示音总开关,拍照提示音,开始录像提示音,结束录像提示音"
@@ -2538,8 +2608,11 @@ private struct QuickParameterPreferencesSection: View {
             }
 
             NativeSettingsButtonRow(title: "恢复默认快捷栏", icon: "arrow.counterclockwise", showsDivider: false) {
-                parameterOrder = QuickParameter.allCases.map(\.rawValue).joined(separator: ",")
-                visibleParameters = QuickParameter.allCases.map(\.rawValue).joined(separator: ",")
+                let concise = QuickParameter.conciseDefaultNames
+                visibleParameters = concise.joined(separator: ",")
+                let rest = QuickParameter.allCases.map(\.rawValue).filter { !concise.contains($0) }
+                parameterOrder = (concise + rest).joined(separator: ",")
+                if !concise.contains(selectedParameterName) { selectedParameterName = concise[0] }
             }
         }
     }

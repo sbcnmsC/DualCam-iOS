@@ -70,7 +70,14 @@ final class CameraManager: NSObject, ObservableObject {
     @Published var combos: [LensCombo] = []
     @Published var comboIndex = 0
     @Published var statusText = "正在准备相机…"
-    @Published var ready = false
+    @Published var ready = false {
+        didSet {
+            if ready && !oldValue {
+                DispatchQueue.main.async { [weak self] in self?.flushPendingShutterIfNeeded() }
+            }
+        }
+    }
+    private var pendingShutterDeadline: TimeInterval = 0
     /// 相机至少成功启动过一次。之后 ready 变回 false 就是「切换中」，用遮罩盖住而不是显示空白图标。
     @Published var hasStarted = false
     @Published var permissionDenied = false
@@ -983,17 +990,19 @@ final class CameraManager: NSObject, ObservableObject {
             enqueueCompositeFrame(finalImage, recorder: live, time: pts)
         }
 
-        // Preview and wireless monitor share the same final composite. Raise its long-edge cap to 2560px
-        // for sharper iPad/1440p monitoring while keeping the same single scaling pass.
-        // During composite recording, the full-size render above is scaled once here;
-        // while idle, no large intermediate is built.
-        let scale = min(1, 2560 / max(renderCanvas.width, renderCanvas.height))
-        let pw = max(2, (renderCanvas.width * scale / 2).rounded() * 2)
-        let ph = max(2, (renderCanvas.height * scale / 2).rounded() * 2)
-        let previewImage = finalImage.transformed(by: CGAffineTransform(
-            scaleX: pw / renderCanvas.width,
-            y: ph / renderCanvas.height
-        ))
+        // ProjectPolish v29: idle preview was rendered at <=1920 then upscaled back to 2560,
+        // which added a full extra resampling pass and blurred the image. Render the already
+        // composed image once at native preview canvas size; only recording / live-motion
+        // sessions use the larger <=2560 preview canvas for external monitor fidelity.
+        let previewScale = needsFullResolution ? min(1, 2560 / max(renderCanvas.width, renderCanvas.height)) : 1
+        let pw = max(2, (renderCanvas.width * previewScale / 2).rounded() * 2)
+        let ph = max(2, (renderCanvas.height * previewScale / 2).rounded() * 2)
+        let previewImage = (abs(pw - renderCanvas.width) < 0.5 && abs(ph - renderCanvas.height) < 0.5)
+            ? finalImage
+            : finalImage.transformed(by: CGAffineTransform(
+                scaleX: pw / renderCanvas.width,
+                y: ph / renderCanvas.height
+            ))
         if let buffer = renderPreviewBuffer(previewImage, width: Int(pw), height: Int(ph)) {
             // Fan out this exact preview buffer: composition, PiP/split, crop/aspect and filter
             // have already been applied. The sink must return immediately and never block videoQueue.
@@ -1169,8 +1178,11 @@ final class CameraManager: NSObject, ObservableObject {
         HapticFeedback.play(.zoom)
         comboIndex = idx
         let combo = combos[idx]
-        slotStates[0] = SlotState(zoom: stop.zoom)
-        if combo.b != current.b { slotStates[1] = SlotState() }
+        // Preserve the user's exposure / WB / focus / lock settings when switching focal length;
+        // rebuild(resetStates: false) re-applies them (with per-device clamps) to the new sensor.
+        var mainState = slotStates[0]
+        mainState.zoom = stop.zoom
+        slotStates[0] = mainState
         ready = false
         sessionQueue.async {
             self.currentCombo = combo
@@ -1552,9 +1564,23 @@ final class CameraManager: NSObject, ObservableObject {
             return
         }
         guard ready else {
-            HapticFeedback.play(.error)
+            // A focal-length switch or session rebuild is momentarily setting ready = false.
+            // Queue this single press for up to 1.5s instead of dropping the user's shot.
+            guard hasStarted, !permissionDenied else {
+                HapticFeedback.play(.error)
+                return
+            }
+            HapticFeedback.play(.button)
+            pendingShutterDeadline = Date().timeIntervalSinceReferenceDate + 1.5
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                guard let self else { return }
+                if Date().timeIntervalSinceReferenceDate >= self.pendingShutterDeadline {
+                    self.pendingShutterDeadline = 0
+                }
+            }
             return
         }
+        pendingShutterDeadline = 0
         switch captureMode {
         case .photo:
             // A high-resolution still is still being processed: takePhoto() would ignore this press,
@@ -1765,6 +1791,18 @@ final class CameraManager: NSObject, ObservableObject {
         if let rearFlashSlot { setTorch(slot: rearFlashSlot, on: on) }
     }
 
+    private func flushPendingShutterIfNeeded() {
+        guard pendingShutterDeadline > 0 else { return }
+        let now = Date().timeIntervalSinceReferenceDate
+        guard now <= pendingShutterDeadline else {
+            pendingShutterDeadline = 0
+            return
+        }
+        guard ready, !isCapturingPhoto else { return }
+        pendingShutterDeadline = 0
+        shutterTapped()
+    }
+
     func takePhoto() {
         guard !isCapturingPhoto else { return }
         CaptureCuePlayer.shared.play(.shutter)
@@ -1820,7 +1858,7 @@ final class CameraManager: NSObject, ObservableObject {
                         let isDualLayout = captureConfig.layout != .single
                         // Give the gallery button instant feedback from the native main still;
                         // processed/composite encoding and disk archiving continue off-thread.
-                        if let mainPhoto = highResolutionPhotos[primarySlot] {
+                        if !captureConfig.outputMode.savesComposite, let mainPhoto = highResolutionPhotos[primarySlot] {
                             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                                 self?.setThumb(data: mainPhoto)
                             }
@@ -1888,6 +1926,14 @@ final class CameraManager: NSObject, ObservableObject {
                                     primaryImages: compositePrimaryDatas,
                                     secondaryImages: compositeSecondaryDatas
                                 )
+                            }
+                            // Show the exact saved composite / filtered result in the gallery button,
+                            // not an unfiltered sensor frame, whenever a composite was produced.
+                            let galleryPreviewData: Data? = captureConfig.outputMode.savesComposite
+                                ? (compositeDatas.last ?? datas.last)
+                                : datas.last
+                            if let galleryPreviewData {
+                                self.setThumb(data: galleryPreviewData)
                             }
                             DispatchQueue.main.async {
                                 if useScreenFlash { self.flash(on: false) }
