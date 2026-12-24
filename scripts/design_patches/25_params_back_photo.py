@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Pass 25+26: photo speed / navigation stack / direct-follow parameter slider.
+"""Pass 25+26+27: photo speed / navigation stack / direct-follow slider / hub-rooted Back.
 
 Pass 25 payload lives in .github/design_patch_cache/p25_*.b64 and is idempotent
 via the PhotoSpeed v25 marker in CameraManager.swift. Pass 26 payload lives in
 p26_*.b64 and is idempotent via the PanelHistory v26 marker in CameraScreen.swift.
+Pass 27 payload lives in p27_*.b64 and is idempotent via PanelHistory v27; it keeps
+the control hub as the parent when a parameter page is opened directly.
 """
 import base64
 import glob
@@ -35,6 +37,7 @@ def apply_cached(pattern, marker_file, marker, label):
 def main():
     apply_cached("p25_*.b64", CAMERA, "PhotoSpeed v25: the archive is exclusively", "25_params_back_photo")
     apply_cached("p26_*.b64", SCREEN, "PanelHistory v26: pure stack", "26_panel_back_slider")
+    apply_cached("p27_*.b64", SCREEN, "PanelHistory v27: Back never jumps straight out of the panel", "27_panel_back_fallback")
 
 
 if __name__ == "__main__":
