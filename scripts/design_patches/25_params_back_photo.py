@@ -50,6 +50,7 @@ def main():
     apply_cached("p31_*.b64", os.path.join(ROOT, "DualCam", "UI", "ToolPanel.swift"), "NativeControlCenter v31: Apple native hub and sheet navigation", "31_apple_native_control_center")
     apply_cached("p32_*.b64", CAMERA, "NativeStillCapture v32: main session photo output", "32_native_still_in_session")
     apply_cached("p33_*.b64", CAMERA, "NativeStillCapture v32: xcode26 quality type fix", "33_native_still_xcode26_fix")
+    apply_cached("p34_*.b64", CAMERA, "CameraPerformance v34: pipelined shutter", "34_camera_performance")
 
 
 if __name__ == "__main__":
