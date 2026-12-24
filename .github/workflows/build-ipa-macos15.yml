@@ -1,4 +1,5 @@
 # build pass 21: native Apple Liquid Glass retry
+# pass25 retry: trigger fresh macOS runner
 name: Build IPA Xcode26
 
 on:
@@ -98,7 +99,7 @@ jobs:
           mkdir -p Payload
           cp -R "$APP" Payload/
           zip -qry "$APP_NAME.ipa" Payload
-          ls -l "$APP_NAME.ipa" | awk '{printf "::notice::IPA size: %.2f MB\n", $5/1048576}'
+          ls -l "$APP_NAME.ipa" | awk '{printf "::notice::IPA size: %.2f MB\\n", $5/1048576}'
 
       - name: Annotate compiler errors
         if: failure()
