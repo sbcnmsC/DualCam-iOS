@@ -1383,7 +1383,7 @@ final class CameraManager: NSObject, ObservableObject {
                 let maxD = max(min(CMTimeGetSeconds(f.maxExposureDuration), CMTimeGetSeconds(d.activeVideoMaxFrameDuration)), minD * 2)
                 let seconds = minD * pow(maxD / minD, s.shutter)
                 let changed = d.exposureMode != .custom
-                    || abs(Double(d.ISO) - Double(iso)) > 0.5
+                    || abs(Double(d.iso) - Double(iso)) > 0.5
                     || abs(CMTimeGetSeconds(d.exposureDuration) - seconds) > seconds * 0.0005
                 if changed {
                     d.setExposureModeCustom(duration: CMTimeMakeWithSeconds(seconds, preferredTimescale: 1_000_000),
