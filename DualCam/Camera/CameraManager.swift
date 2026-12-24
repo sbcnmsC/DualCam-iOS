@@ -563,7 +563,9 @@ final class CameraManager: NSObject, ObservableObject {
             return
         }
 
-        if (session.hardwareCost > 1.0 || session.systemPressureCost > 1.0) && step + 1 < heights.count {
+        // HardwareLimit v36: only hardwareCost is a hard ISP limit; systemPressureCost briefly
+        // exceeds 1.0 right after commit and used to drop 4K down to 1080p/720p at launch.
+        if session.hardwareCost > 1.0 && step + 1 < heights.count {
             rebuild(attempt: attempt + 1, resetStates: resetStates)
             return
         }
@@ -585,7 +587,7 @@ final class CameraManager: NSObject, ObservableObject {
             let prepared = makeNativePhotoSettings(
                 for: pOut,
                 dimensions: dims,
-                prioritization: .balanced,
+                prioritization: .quality,
                 flashMode: .off
             )
             pOut.setPreparedPhotoSettingsArray([prepared], completionHandler: nil)
@@ -642,38 +644,59 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    /// 选择多摄支持的格式和帧率，返回实际生效的帧率。
+    /// 选择多摄支持的格式和帧率，返回实际生效的帧率（贴向硬件上限）。
     private func configureFormat(_ dev: AVCaptureDevice, targetHeight: Int, fps: Int) -> Int {
-        var chosenFPS = fps
-
         func supports(_ f: AVCaptureDevice.Format, _ rate: Int) -> Bool {
             return f.videoSupportedFrameRateRanges.contains {
                 $0.minFrameRate <= Double(rate) && Double(rate) <= $0.maxFrameRate
             }
         }
+        func maxRate(_ f: AVCaptureDevice.Format) -> Double {
+            f.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 30
+        }
         func score(_ f: AVCaptureDevice.Format) -> Int {
             let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
             let h = Int(min(d.width, d.height))
-            let is169 = abs(Double(d.width) / Double(max(d.height, 1)) - 16.0 / 9.0) < 0.02
-            return abs(h - targetHeight) * 10 + (is169 ? 0 : 5)
+            let w = Int(max(d.width, d.height))
+            let is169 = abs(Double(w) / Double(max(h, 1)) - 16.0 / 9.0) < 0.02
+            // Same target height: prefer native 16:9 FOV and formats with higher frame-rate headroom.
+            let rateBonus = maxRate(f) >= 120 ? 0 : (maxRate(f) >= 60 ? 1 : 4)
+            return abs(h - targetHeight) * 100 + (is169 ? 0 : 40) + rateBonus
         }
 
         let multi = dev.formats.filter { $0.isMultiCamSupported }
-        var pool = multi.filter { supports($0, chosenFPS) }
-        if pool.isEmpty {
-            chosenFPS = 30
-            pool = multi.filter { supports($0, 30) }
+        guard !multi.isEmpty else { return fps }
+
+        // Never silently drop a 60/120 fps request down to 30 when hardware supports higher rates;
+        // step down only through supported tiers (120 -> 60 -> 30, or 60 -> 30).
+        let tiers: [Int] = fps >= 120 ? [120, 60, 30] : (fps >= 60 ? [60, 30] : [fps, 30, 24])
+        var chosenFPS = fps
+        var pool: [AVCaptureDevice.Format] = []
+        for tier in tiers {
+            let candidates = multi.filter { supports($0, tier) }
+            if !candidates.isEmpty {
+                chosenFPS = tier
+                pool = candidates
+                break
+            }
         }
-        if pool.isEmpty { pool = multi }
+        if pool.isEmpty {
+            pool = multi
+            let bestMax = pool.map(maxRate).max() ?? 30
+            chosenFPS = max(1, Int(bestMax.rounded(.down)))
+        }
 
         do {
             try dev.lockForConfiguration()
             if let best = pool.min(by: { score($0) < score($1) }) {
                 dev.activeFormat = best
             }
-            let duration = CMTime(value: 1, timescale: CMTimeScale(chosenFPS))
+            let safeFPS = max(chosenFPS, 1)
+            let duration = CMTime(value: 1, timescale: CMTimeScale(safeFPS))
             dev.activeVideoMinFrameDuration = duration
             dev.activeVideoMaxFrameDuration = duration
+            // Frame-rate lock: low-light boost overrides activeVideoMaxFrameDuration and drops
+            // 60 fps preview to 15–20 fps indoors. Only apply it when explicitly enabled.
             if dev.isLowLightBoostSupported {
                 dev.automaticallyEnablesLowLightBoostWhenAvailable = snapshot().lowLight
             }
@@ -1002,7 +1025,7 @@ final class CameraManager: NSObject, ObservableObject {
         if needsFullResolution {
             renderCanvas = canvas
         } else {
-            let scale = min(1, 1920 / max(canvas.width, canvas.height))
+            let scale = min(1, 2560 / max(canvas.width, canvas.height))
             renderCanvas = CGSize(
                 width: max(2, floor(canvas.width * scale / 2) * 2),
                 height: max(2, floor(canvas.height * scale / 2) * 2)
@@ -1181,7 +1204,7 @@ final class CameraManager: NSObject, ObservableObject {
         guard let pool = previewPool else { return nil }
         var pb: CVPixelBuffer?
         // 池上限 6 个：显示积压时直接丢这一帧，不让缓冲无限增长拖慢管线。
-        let limits: [String: Any] = [kCVPixelBufferPoolAllocationThresholdKey as String: 6]
+        let limits: [String: Any] = [kCVPixelBufferPoolAllocationThresholdKey as String: 8]
         guard CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
             kCFAllocatorDefault, pool, limits as CFDictionary, &pb
         ) == kCVReturnSuccess, let out = pb else { return nil }
@@ -1305,7 +1328,7 @@ final class CameraManager: NSObject, ObservableObject {
     private func withDeviceCoalesced(
         _ slot: Int,
         key: String,
-        minimumInterval: TimeInterval = 1.0 / 40.0,
+        minimumInterval: TimeInterval = 1.0 / 60.0,
         _ body: @escaping (AVCaptureDevice) -> Void
     ) {
         sessionQueue.async { [weak self] in
@@ -1405,7 +1428,7 @@ final class CameraManager: NSObject, ObservableObject {
 
     func applyWhiteBalance(_ slot: Int) {
         let s = slotStates[slot]
-        withDeviceCoalesced(slot, key: "white-balance", minimumInterval: 1.0 / 40.0) { d in
+        withDeviceCoalesced(slot, key: "white-balance", minimumInterval: 1.0 / 60.0) { d in
             if s.manualWB, d.isLockingWhiteBalanceWithCustomDeviceGainsSupported {
                 let tt = AVCaptureDevice.WhiteBalanceTemperatureAndTintValues(temperature: s.temperature, tint: s.tint)
                 var gains = d.deviceWhiteBalanceGains(for: tt)
@@ -2419,7 +2442,7 @@ final class CameraManager: NSObject, ObservableObject {
         let settings = makeNativePhotoSettings(
             for: output,
             dimensions: dims,
-            prioritization: .balanced,
+            prioritization: .quality,
             flashMode: flashMode
         )
 
@@ -2765,7 +2788,7 @@ final class CameraManager: NSObject, ObservableObject {
         // PhotoSpeed v25: 0.95 is visually transparent for camera output and much faster /
         // lighter to encode than 0.99 on 12–48 MP frames.
         let key = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
-        return stillCIContext.jpegRepresentation(of: image, colorSpace: srgb, options: [key: 0.95])
+        return stillCIContext.jpegRepresentation(of: image, colorSpace: srgb, options: [key: 0.98])
     }
 
     /// 读取 JPEG 的像素尺寸，用于保存成功后的提示（如「8064×6048」）。
@@ -2790,7 +2813,7 @@ final class CameraManager: NSObject, ObservableObject {
         let props: [CFString: Any] = [
             // Live Photo's still frame is the visual anchor for the motion clip; retain
             // more fine detail when embedding the pairing identifier in its JPEG.
-            kCGImageDestinationLossyCompressionQuality: 0.96,
+            kCGImageDestinationLossyCompressionQuality: 0.98,
             kCGImagePropertyMakerAppleDictionary: ["17": id]
         ]
         CGImageDestinationAddImage(dest, cg, props as CFDictionary)
@@ -3111,8 +3134,9 @@ final class CameraManager: NSObject, ObservableObject {
                     if let m = item.movie { try? FileManager.default.removeItem(at: m) }
                     if let p = photoURLs[i] { try? FileManager.default.removeItem(at: p) }
                 }
-                let dimNote = Self.pixelSizeText(items.first?.photo).map { " · \($0)" } ?? ""
-                self.showToast(ok ? "实况照片已保存（\(items.count) 张\(dimNote)）" : "保存失败：\(error?.localizedDescription ?? "未知错误")")
+                if !ok {
+                    self.showToast("保存失败：\(error?.localizedDescription ?? "未知错误")")
+                }
             })
             if let first = items.first { self.setThumb(data: first.photo) }
         }
@@ -3131,13 +3155,7 @@ final class CameraManager: NSObject, ObservableObject {
                     req.addResource(with: .photo, data: d, options: nil)
                 }
             }, completionHandler: { ok, error in
-                if ok {
-                    if let message = successMessage {
-                        if !message.isEmpty { self.showToast(message) }
-                    } else {
-                        self.showToast("照片已保存（\(datas.count) 张）")
-                    }
-                } else {
+                if !ok {
                     self.showToast("保存失败：\(error?.localizedDescription ?? "未知错误")")
                 }
             })
@@ -3288,7 +3306,7 @@ final class CameraManager: NSObject, ObservableObject {
                 PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
             }, completionHandler: { ok, error in
                 try? FileManager.default.removeItem(at: url)
-                self.showToast(ok ? "视频已保存" : "保存失败：\(error?.localizedDescription ?? "未知错误")")
+                if !ok { self.showToast("保存失败：\(error?.localizedDescription ?? "未知错误")") }
             })
         }
     }

@@ -40,10 +40,11 @@ private func appleGlassStyle(
     interactive: Bool,
     variant: LiquidGlassVariant
 ) -> Glass {
-    var glass: Glass = variant == .clear ? .clear : .regular
-    if let tint {
-        glass = glass.tint(tint)
-    }
+    // Pure optical Liquid Glass: always Glass.clear with no tint color and no dark frosted
+    // slab, so the live viewfinder refracts straight through the control surface.
+    let _ = tint
+    let _ = variant
+    var glass: Glass = .clear
     if interactive {
         glass = glass.interactive()
     }
@@ -61,16 +62,16 @@ private struct NestedGlassFill<S: Shape>: View {
     var body: some View {
         let level = Double(p - 0.35)
         ZStack {
-            shape.fill(Color.white.opacity(0.05 + 0.10 * level))
-            shape.fill(LiquidGlassOptics.darkTint.opacity(0.12))
-            if let tint {
-                shape.fill(tint.opacity(0.14))
-            }
+            shape.fill(Color.white.opacity(0.03 + 0.05 * level))
         }
         .overlay {
-            shape.stroke(
-                Color.white.opacity(0.12 + 0.10 * level),
-                lineWidth: 0.7
+            shape.strokeBorder(
+                LinearGradient(
+                    colors: [Color.white.opacity(0.20 + 0.06 * level), Color.white.opacity(0.06)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                lineWidth: 0.6
             )
         }
         .allowsHitTesting(false)
@@ -88,15 +89,8 @@ private struct FrostedFallbackSurface<S: Shape>: View {
 
     var body: some View {
         ZStack {
-            if variant == .clear {
-                shape.fill(.thinMaterial)
-            } else {
-                shape.fill(.ultraThinMaterial)
-            }
-            shape.fill(LiquidGlassOptics.darkTint.opacity(0.18 + 0.16 * Double(min(p, 1.0))))
-            if let tint {
-                shape.fill(tint.opacity(0.14))
-            }
+            shape.fill(.ultraThinMaterial)
+            shape.fill(Color.white.opacity(0.02))
         }
         .overlay {
             shape.stroke(
@@ -175,12 +169,9 @@ struct LiquidGlassModifier<S: Shape>: ViewModifier {
 /// Bottom dock veil: pure dark gradient so the floating glass controls stay legible.
 struct LiquidGlassDockBackground: View {
     var body: some View {
-        LinearGradient(
-            colors: [Color.black.opacity(0.0), Color.black.opacity(0.62)],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-        .allowsHitTesting(false)
+        // Floating glass controls sit directly over the unobstructed viewfinder (no black veil).
+        Color.clear
+            .allowsHitTesting(false)
     }
 }
 

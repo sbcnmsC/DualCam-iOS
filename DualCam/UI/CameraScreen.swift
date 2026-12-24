@@ -1317,13 +1317,13 @@ struct CaptureProcessingMask: View {
     var body: some View {
         VStack {
             if let text {
-                Text(text)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.9))
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(Color.black.opacity(0.52)))
-                    .padding(.top, 10)
+                ProgressView()
+                    .tint(Color.white)
+                    .scaleEffect(0.85)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Capsule().fill(Color.white.opacity(0.12)))
+                    .padding(.top, 12)
                     .transition(.opacity)
             }
             Spacer(minLength: 0)
@@ -1812,9 +1812,8 @@ struct TimerSettingsOverlay: View {
                         isPresented = false
                     }
                     .frame(maxWidth: .infinity).padding(.vertical, 11)
-                    .background(Color.yellow, in: Capsule())
+                    .background(Color.white.opacity(0.94), in: Capsule())
                     .foregroundStyle(Color.black)
-                    .shadow(color: Color.yellow.opacity(0.3), radius: 10, x: 0, y: 4)
                 }
             }
             .padding(20)
@@ -2127,9 +2126,13 @@ struct TopBar: View {
                 }
                 .overlay(alignment: .topTrailing) {
                     if let badge, !isCustomizing {
-                        Text(badge).font(.system(size: 11, weight: .bold, design: .rounded))
-                            .foregroundStyle(.black).frame(minWidth: 16, minHeight: 16)
-                            .background(Circle().fill(Color.yellow)).offset(x: 4, y: -3)
+                        Text(badge)
+                            .font(.system(size: 9, weight: .semibold, design: .rounded))
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, 4)
+                            .frame(minHeight: 15)
+                            .background(Capsule().fill(Color.white.opacity(0.20)))
+                            .offset(x: 5, y: -3)
                     }
                 }
                 .overlay(alignment: .topLeading) {
@@ -2545,18 +2548,16 @@ struct ZoomChips: View { // ZoomScrub v22: direct-follow liquid lens
                         .fill(
                             LinearGradient(
                                 colors: [
-                                    Color.white.opacity(0.30),
-                                    LiquidGlassOptics.darkTint.opacity(0.14),
-                                    Color.white.opacity(0.08)
+                                    Color.white.opacity(0.32),
+                                    Color.white.opacity(0.08),
+                                    Color.white.opacity(0.22)
                                 ],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
                         )
                     Capsule()
-                        .fill(Color.white.opacity(0.05))
-                    Capsule()
-                        .stroke(Color.white.opacity(0.58), lineWidth: 0.9)
+                        .stroke(Color.white.opacity(0.55), lineWidth: 0.8)
                 }
                 .frame(width: blobWidth, height: blobHeight)
                 .scaleEffect(y: isDragging ? 0.97 : 1)

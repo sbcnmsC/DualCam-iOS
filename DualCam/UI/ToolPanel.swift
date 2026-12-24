@@ -108,7 +108,7 @@ struct ToolPanel: View {
         HStack(spacing: 8) {
             if tab == .home {
                 Color.clear
-                    .frame(width: 68, height: 32)
+                    .frame(width: 44, height: 32)
             } else {
                 Button {
                     HapticFeedback.play(.button)
@@ -118,15 +118,11 @@ struct ToolPanel: View {
                         tab = tab.isSettingsChild ? .settings : .home
                     }
                 } label: {
-                    HStack(spacing: 2) {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 16, weight: .semibold))
-                        Text("返回")
-                            .font(.system(size: 14.5, weight: .regular))
-                    }
-                    .foregroundStyle(Color.white)
-                    .frame(width: 68, height: 32, alignment: .leading)
-                    .contentShape(Rectangle())
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(Color.white)
+                        .frame(width: 44, height: 32, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("返回上一页")
@@ -134,10 +130,12 @@ struct ToolPanel: View {
 
             Spacer(minLength: 0)
 
-            Text(pageTitle)
-                .font(.system(size: 16.5, weight: .semibold))
-                .foregroundStyle(Color.white)
-                .lineLimit(1)
+            if tab != .home {
+                Text(pageTitle)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.88))
+                    .lineLimit(1)
+            }
 
             Spacer(minLength: 0)
 
@@ -145,18 +143,17 @@ struct ToolPanel: View {
                 HapticFeedback.play(.button)
                 onClose?()
             } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 22))
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(Color.white.opacity(0.88), Color.white.opacity(0.22))
-                    .frame(width: 68, height: 32, alignment: .trailing)
+                Image(systemName: "xmark")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.85))
+                    .frame(width: 44, height: 32, alignment: .trailing)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("关闭面板")
         }
         .padding(.horizontal, 14)
-        .frame(height: 36)
+        .frame(height: 34)
     }
 
     private var portraitContent: some View {
@@ -181,7 +178,7 @@ struct ToolPanel: View {
                 }
                 .scrollIndicators(.hidden)
                 .scrollBounceBehavior(.basedOnSize)
-                .frame(maxHeight: 344)
+                .frame(maxHeight: 278)
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
                     selectedContent
@@ -216,7 +213,7 @@ struct ToolPanel: View {
                                         .lineLimit(1)
                                     Spacer(minLength: 0)
                                 }
-                                .foregroundStyle(tab == item ? Color.yellow : Color.white.opacity(0.6))
+                                .foregroundStyle(tab == item ? Color.white : Color.white.opacity(0.6))
                                 .padding(.horizontal, 8)
                                 .frame(width: 96, height: 34)
                                 .background {
@@ -238,14 +235,9 @@ struct ToolPanel: View {
                                 HapticFeedback.play(.button)
                                 onClose()
                             } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "xmark")
-                                        .font(.system(size: 13, weight: .bold))
-                                        .frame(width: 18)
-                                    Text("关闭")
-                                        .font(.system(size: 11, weight: .medium))
-                                    Spacer(minLength: 0)
-                                }
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .frame(width: 96, alignment: .center)
                                 .foregroundStyle(Color.white.opacity(0.6))
                                 .padding(.horizontal, 8)
                                 .frame(width: 96, height: 30)
@@ -323,6 +315,7 @@ struct ToolPanel: View {
 // MARK: - 控制中心多页面导航（v19）
 
 // NativeControlCenter v31: Apple native hub and sheet navigation
+// HardwareLimit v36: pure clear glass, minimal type, hardware-max IQ & FPS
 /// Cheap translucent tile kept for secondary grids (e.g. CaptureGridPage).
 private struct GridTileGlass: View {
     var active = false
@@ -332,11 +325,10 @@ private struct GridTileGlass: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         ZStack {
-            shape.fill(active ? activeColor.opacity(0.13) : Color.white.opacity(0.075))
-            shape.fill(LiquidGlassOptics.darkTint.opacity(0.10))
+            shape.fill(active ? Color.white.opacity(0.13) : Color.white.opacity(0.05))
         }
         .overlay {
-            shape.stroke(active ? activeColor.opacity(0.28) : Color.white.opacity(0.08), lineWidth: 0.6)
+            shape.stroke(active ? Color.white.opacity(0.28) : Color.white.opacity(0.08), lineWidth: 0.6)
         }
         .allowsHitTesting(false)
     }
@@ -508,7 +500,7 @@ private struct ControlCenterHubGrid: View {
                         }
                     }
                 } label: {
-                    menuCapsuleLabel(icon: "aspectratio", text: "画幅 \(cam.cfg.aspect.rawValue)")
+                    menuCapsuleLabel(icon: "aspectratio", text: cam.cfg.aspect.rawValue)
                 }
                 .buttonStyle(.plain)
 
@@ -543,10 +535,6 @@ private struct ControlCenterHubGrid: View {
                 }
             }
 
-            Text("长按按钮可自定义功能与位置")
-                .font(.system(size: 10, weight: .regular))
-                .foregroundStyle(Color.white.opacity(0.35))
-                .frame(maxWidth: .infinity, alignment: .center)
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
@@ -826,23 +814,18 @@ private struct ControlCenterHubGrid: View {
             HapticFeedback.play(.selection)
             action()
         } label: {
-            VStack(spacing: 5) {
-                ZStack {
-                    Circle()
-                        .fill(info.isActive ? Color.white : Color.white.opacity(0.13))
-                    Image(systemName: info.icon)
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(info.isActive ? Color.black : Color.white)
-                }
-                .frame(width: 50, height: 50)
-                Text(info.shortTitle)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(info.isActive ? 0.95 : 0.62))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+            ZStack {
+                Circle()
+                    .fill(info.isActive ? Color.white.opacity(0.95) : Color.white.opacity(0.07))
+                Circle()
+                    .strokeBorder(Color.white.opacity(info.isActive ? 0.0 : 0.16), lineWidth: 0.6)
+                Image(systemName: info.icon)
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(info.isActive ? Color.black : Color.white)
             }
+            .frame(width: 50, height: 50)
             .frame(maxWidth: .infinity)
-            .frame(height: 70)
+            .frame(height: 52)
             .contentShape(Rectangle())
             .opacity(info.disabled ? 0.38 : 1)
         }
@@ -858,28 +841,32 @@ private struct ControlCenterHubGrid: View {
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: info.icon)
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(info.tint)
-                    .frame(width: 26, height: 26)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(info.title)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(Color.white)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                    Text(info.subtitle)
-                        .font(.system(size: 11, weight: .regular))
-                        .foregroundStyle(Color.white.opacity(0.58))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                }
-                Spacer(minLength: 0)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(info.isActive ? Color.white : Color.white.opacity(0.88))
+                    .frame(width: 22, height: 22)
+                Text(info.title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(info.isActive ? 1.0 : 0.9))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 2)
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 5, height: 5)
+                    .opacity(info.isActive ? 1 : 0)
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 13)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: 68)
-            .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .frame(height: 50)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color.white.opacity(info.isActive ? 0.14 : 0.05))
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.white.opacity(info.isActive ? 0.28 : 0.10), lineWidth: 0.6)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .opacity(info.disabled ? 0.45 : 1)
         }
         .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.97))
@@ -901,8 +888,9 @@ private struct ControlCenterHubGrid: View {
         .foregroundStyle(Color.white.opacity(0.92))
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity)
-        .frame(height: 40)
-        .background(Capsule().fill(Color.white.opacity(0.10)))
+        .frame(height: 36)
+        .background(Capsule().fill(Color.white.opacity(0.05)))
+        .overlay { Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6) }
     }
 
     private func miniCapsule(info: HubActionPresentation, action: @escaping () -> Void) -> some View {
@@ -919,10 +907,15 @@ private struct ControlCenterHubGrid: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
             }
-            .foregroundStyle(info.isActive ? Color.yellow : Color.white.opacity(0.78))
+            .foregroundStyle(info.isActive ? Color.black : Color.white.opacity(0.88))
             .frame(maxWidth: .infinity)
             .frame(height: 32)
-            .background(Capsule().fill(info.isActive ? Color.yellow.opacity(0.16) : Color.white.opacity(0.08)))
+            .background(Capsule().fill(info.isActive ? Color.white.opacity(0.92) : Color.white.opacity(0.05)))
+            .overlay {
+                if !info.isActive {
+                    Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6)
+                }
+            }
             .contentShape(Capsule())
             .opacity(info.disabled ? 0.4 : 1)
         }
@@ -1079,21 +1072,18 @@ private struct SettingsHubPage: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text("相机偏好")
-                .font(.system(size: 12, weight: .regular))
-                .foregroundStyle(Color.white.opacity(0.50))
-                .padding(.horizontal, 12)
-
-            VStack(spacing: 0) {
-                ForEach(pages.indices, id: \.self) { index in
-                    settingsRow(page: pages[index], showsDivider: index < pages.count - 1)
-                }
+        VStack(spacing: 0) {
+            ForEach(pages.indices, id: \.self) { index in
+                settingsRow(page: pages[index], showsDivider: index < pages.count - 1)
             }
-            .background(
-                Color.white.opacity(0.09),
-                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-            )
+        }
+        .background(
+            Color.white.opacity(0.05),
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5)
         }
         .padding(.top, 2)
         .padding(.bottom, 8)
@@ -1112,7 +1102,7 @@ private struct SettingsHubPage: View {
                         .frame(width: 28, height: 28)
                         .background(
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(Color.white.opacity(0.16))
+                                .fill(Color.white.opacity(0.10))
                         )
                     Text(title(for: page))
                         .font(.system(size: 14.5, weight: .regular))
@@ -1165,7 +1155,7 @@ private struct SettingsCapturePage: View {
                 )
                 NativeSettingsPickerRow(
                     title: "帧率",
-                    options: [(value: 30, label: "30 fps"), (value: 60, label: "60 fps")],
+                    options: [(value: 30, label: "30 fps"), (value: 60, label: "60 fps"), (value: 120, label: "120 fps")],
                     selection: $cam.cfg.fps,
                     disabled: cam.isRecording
                 )
@@ -1374,7 +1364,7 @@ struct LabeledSlider: View {
 
     private func scheduleCommit(_ next: Double) {
         let now = DispatchTime.now().uptimeNanoseconds
-        if lastCommitTime == 0 || now &- lastCommitTime >= 33_000_000 {
+        if lastCommitTime == 0 || now &- lastCommitTime >= 16_000_000 {
             pendingCommit?.cancel()
             pendingCommit = nil
             lastCommitTime = now
@@ -1386,7 +1376,7 @@ struct LabeledSlider: View {
                 binding.wrappedValue = next
             }
             pendingCommit = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.034, execute: work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.017, execute: work)
         }
     }
 
@@ -1419,9 +1409,9 @@ struct LabeledSlider: View {
                         dragValue = nil
                         onReset()
                     } label: {
-                        Text("归零")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(disabled ? Color.white.opacity(0.3) : Color.white.opacity(0.78))
+                        Image(systemName: "arrow.counterclockwise")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(disabled ? Color.white.opacity(0.3) : Color.white.opacity(0.85))
                             .padding(.horizontal, 4)
                             .frame(height: 22)
                             .contentShape(Rectangle())
@@ -1696,17 +1686,21 @@ private struct NativeSettingsSection<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
-                .font(.system(size: 13))
-                .foregroundStyle(Color(uiColor: .secondaryLabel))
-                .padding(.horizontal, 16)
+                .font(.system(size: 12.5))
+                .foregroundStyle(Color.white.opacity(0.55))
+                .padding(.horizontal, 12)
             VStack(spacing: 0) {
                 content
             }
-            .background(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.72), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5)
+            }
             if let footer {
                 Text(footer)
-                    .font(.system(size: 13))
-                    .foregroundStyle(Color(uiColor: .secondaryLabel))
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Color.white.opacity(0.45))
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 16)
             }
@@ -1732,7 +1726,7 @@ private struct NativeSettingsRow<Content: View>: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             if showsDivider {
                 Rectangle()
-                    .fill(Color(uiColor: .separator).opacity(0.6))
+                    .fill(Color.white.opacity(0.08))
                     .frame(height: 0.5)
                     .padding(.leading, 16)
             }
@@ -1791,7 +1785,7 @@ private struct NativeSettingsPickerRow<Value: Hashable>: View {
                     Spacer(minLength: 4)
                     Text(selectedLabel)
                         .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(Color(uiColor: .systemBlue))
+                        .foregroundStyle(Color.white.opacity(0.88))
                         .lineLimit(1)
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 10, weight: .semibold))
@@ -1826,7 +1820,7 @@ private struct NativeSettingsButtonRow: View {
                     .font(.system(size: 15))
                 Spacer(minLength: 0)
             }
-            .foregroundStyle(disabled ? Color(uiColor: .tertiaryLabel) : Color(uiColor: .systemBlue))
+            .foregroundStyle(disabled ? Color.white.opacity(0.3) : Color.white.opacity(0.92))
             .padding(.horizontal, 16)
             .frame(minHeight: 42)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1837,7 +1831,7 @@ private struct NativeSettingsButtonRow: View {
         .overlay(alignment: .bottom) {
             if showsDivider {
                 Rectangle()
-                    .fill(Color(uiColor: .separator).opacity(0.6))
+                    .fill(Color.white.opacity(0.08))
                     .frame(height: 0.5)
                     .padding(.leading, 16)
             }
@@ -2087,7 +2081,7 @@ struct QuickParamsTab: View {
                             Text(cam.slotInfos[1].name).tag(1)
                         }
                         .pickerStyle(.menu)
-                        .tint(.yellow)
+                        .tint(.white)
                         .frame(maxWidth: 170)
                     }
 
@@ -2107,7 +2101,7 @@ struct QuickParamsTab: View {
                                             .font(.system(size: 13, weight: .medium))
                                             .lineLimit(1)
                                     }
-                                    .foregroundStyle(parameter == item ? Color.yellow : Color.white.opacity(0.85))
+                                    .foregroundStyle(parameter == item ? Color.white : Color.white.opacity(0.72))
                                     .padding(.horizontal, 13)
                                     .frame(height: 42)
                                     .liquidGlassCard(
@@ -2200,7 +2194,7 @@ struct QuickParamsTab: View {
                                         .lineLimit(1)
                                         .minimumScaleFactor(0.72)
                                 }
-                                .foregroundStyle(isSelected ? Color.yellow : Color.white.opacity(0.76))
+                                .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.62))
                                 .frame(width: 56, height: 44)
                                 .background(
                                     RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -2251,7 +2245,7 @@ struct QuickParamsTab: View {
         } label: {
             Image(systemName: icon)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(active ? Color.yellow : Color.white.opacity(disabled ? 0.35 : 0.85))
+                .foregroundStyle(active ? Color.white : Color.white.opacity(disabled ? 0.35 : 0.75))
                 .frame(width: 28, height: 28)
                 .background(Circle().fill(active ? Color.white.opacity(0.14) : Color.white.opacity(0.08)))
         }
@@ -2267,24 +2261,24 @@ struct QuickParamsTab: View {
                 HapticFeedback.play(.success)
                 cam.resetParameterDefaults(slot)
             } label: {
-                Label("恢复默认", systemImage: "arrow.counterclockwise")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.85))
+                Image(systemName: "arrow.counterclockwise")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.9))
                     .frame(maxWidth: .infinity)
                     .frame(height: 30)
                     .background { LiquidGlassSurface(shape: Capsule(), prominence: 0.55) }
             }
             .buttonStyle(LiquidGlassPressStyle())
+            .accessibilityLabel("恢复默认")
             .disabled(cam.isRecording)
 
             Button {
                 HapticFeedback.play(.selection)
                 controlsLocked.toggle()
             } label: {
-                Label(controlsLocked ? "解锁参数" : "锁定参数",
-                      systemImage: controlsLocked ? "lock.open.fill" : "lock.fill")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(controlsLocked ? Color.yellow : Color.white.opacity(0.85))
+                Image(systemName: controlsLocked ? "lock.open.fill" : "lock.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(controlsLocked ? Color.white : Color.white.opacity(0.85))
                     .frame(maxWidth: .infinity)
                     .frame(height: 30)
                     .background {
@@ -2295,6 +2289,7 @@ struct QuickParamsTab: View {
                     }
             }
             .buttonStyle(LiquidGlassPressStyle())
+            .accessibilityLabel(controlsLocked ? "解锁参数" : "锁定参数")
             .accessibilityHint(controlsLocked ? "重新启用快捷参数调节" : "禁用快捷参数调节，避免误触")
         }
     }
@@ -2328,7 +2323,7 @@ struct QuickParamsTab: View {
                 } label: {
                     Label("开启手动曝光", systemImage: "lock.open")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color.yellow)
+                        .foregroundStyle(Color.white)
                         .frame(maxWidth: .infinity).frame(height: 36)
                         .background { LiquidGlassSurface(shape: Capsule(), prominence: 0.7) }
                 }.buttonStyle(.plain)
@@ -2348,7 +2343,7 @@ struct QuickParamsTab: View {
                 } label: {
                     Label("开启手动曝光", systemImage: "lock.open")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color.yellow)
+                        .foregroundStyle(Color.white)
                         .frame(maxWidth: .infinity).frame(height: 36)
                         .background { LiquidGlassSurface(shape: Capsule(), prominence: 0.7) }
                 }.buttonStyle(.plain)
@@ -2371,9 +2366,9 @@ struct QuickParamsTab: View {
                         } label: {
                             Text("自动")
                                 .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(!st.manualFocus ? Color.black : Color.white.opacity(0.6))
+                                .foregroundStyle(!st.manualFocus ? Color.black : Color.white.opacity(0.65))
                                 .frame(width: 48, height: 30)
-                                .background(Capsule().fill(!st.manualFocus ? Color.yellow : Color.white.opacity(0.06)))
+                                .background(Capsule().fill(!st.manualFocus ? Color.white.opacity(0.94) : Color.white.opacity(0.05)))
                         }
                         .buttonStyle(.plain)
 
@@ -2385,9 +2380,9 @@ struct QuickParamsTab: View {
                         } label: {
                             Text("手动")
                                 .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(st.manualFocus ? Color.black : Color.white.opacity(0.6))
+                                .foregroundStyle(st.manualFocus ? Color.black : Color.white.opacity(0.65))
                                 .frame(width: 48, height: 30)
-                                .background(Capsule().fill(st.manualFocus ? Color.yellow : Color.white.opacity(0.06)))
+                                .background(Capsule().fill(st.manualFocus ? Color.white.opacity(0.94) : Color.white.opacity(0.05)))
                         }
                         .buttonStyle(.plain)
                         .disabled(!info.supportsManualFocus)
@@ -2449,6 +2444,7 @@ struct QuickParamsTab: View {
                 Picker("帧率", selection: $cam.cfg.fps) {
                     Text("30 fps").tag(30)
                     Text("60 fps").tag(60)
+                    Text("120 fps").tag(120)
                 }
                 .pickerStyle(.segmented).disabled(cam.isRecording)
             }
@@ -2483,7 +2479,7 @@ struct QuickParamsTab: View {
                     Label("启用手动对焦", systemImage: "scope")
                         .font(.system(size: 13, weight: .semibold))
                         .frame(maxWidth: .infinity).frame(height: 34)
-                        .background(Capsule().fill(Color.yellow.opacity(0.16)))
+                        .background(Capsule().fill(Color.white.opacity(0.10)))
                 }.buttonStyle(.plain).disabled(!info.supportsManualFocus)
             } else {
                 LabeledSlider(icon: "scope", title: "对焦距离",
@@ -2509,7 +2505,7 @@ struct QuickParamsTab: View {
                     Label("开启手动白平衡", systemImage: "thermometer")
                         .font(.system(size: 13, weight: .semibold))
                         .frame(maxWidth: .infinity).frame(height: 34)
-                        .background(Capsule().fill(Color.yellow.opacity(0.16)))
+                        .background(Capsule().fill(Color.white.opacity(0.10)))
                 }.buttonStyle(.plain)
             } else {
                 LabeledSlider(icon: "thermometer", title: "色温",
@@ -2525,7 +2521,7 @@ struct QuickParamsTab: View {
                     Label("开启手动白平衡", systemImage: "circle.lefthalf.filled")
                         .font(.system(size: 13, weight: .semibold))
                         .frame(maxWidth: .infinity).frame(height: 34)
-                        .background(Capsule().fill(Color.yellow.opacity(0.16)))
+                        .background(Capsule().fill(Color.white.opacity(0.10)))
                 }.buttonStyle(.plain)
             } else {
                 LabeledSlider(icon: "circle.lefthalf.filled", title: "色调",
@@ -2711,8 +2707,7 @@ private struct QuickParameterPreferencesSection: View {
     }
 
     var body: some View {
-        NativeSettingsSection("快捷栏优先显示（\(visibleSet.count)/\(QuickParameter.allCases.count)）",
-                              footer: "开关控制显示；上下箭头调整快捷栏从左到右的优先顺序，设置会自动保存。") {
+        NativeSettingsSection("快捷栏显示") {
             ForEach(Array(orderedItems.enumerated()), id: \.element.id) { index, item in
                 NativeSettingsRow {
                     HStack(spacing: 8) {

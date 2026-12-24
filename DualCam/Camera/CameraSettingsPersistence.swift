@@ -28,7 +28,7 @@ enum CameraSettingsPersistence {
             // Version 1 could contain the invalid PiP dimensions seen in early builds.
             snapshot.config.pipWidth = 0.32
             didMigrate = true
-        case 2, 3:
+        case 2, 3, 4:
             break
         default:
             return nil
@@ -56,8 +56,13 @@ enum CameraSettingsPersistence {
             }
         }
 
-        if snapshot.version != 3 {
-            snapshot.version = 3
+        // v4: unlock hardware ceiling by default — 60 fps target and maximum resolution,
+        // and keep low-light boost (which drops preview FPS) off unless user explicitly enables it.
+        if snapshot.version < 4 {
+            snapshot.config.resolution = .maximum
+            snapshot.config.fps = 60
+            snapshot.config.lowLight = false
+            snapshot.version = 4
             didMigrate = true
         }
         if didMigrate { save(snapshot) }

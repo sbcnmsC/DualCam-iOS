@@ -186,11 +186,11 @@ struct Config: Equatable, Codable {
     var filterIntensity: CGFloat = 1
     // 采集
     var resolution: ResolutionOption = .maximum
-    var fps = 30
+    var fps = 60
     var outputMode: OutputMode = .composite
     var livePhoto = false
     var liveMotion: LiveMotionSource = .composite
-    var lowLight = true
+    var lowLight = false
     var stabilization = false   // 默认关闭：防抖会让预览多延迟几帧
     var showGrid = true
 }

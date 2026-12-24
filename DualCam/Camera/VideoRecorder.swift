@@ -21,7 +21,7 @@ final class VideoRecorder {
     // late frame is preferable to retaining an unbounded queue of large BGRA buffers.
     private let pendingVideoLock = NSLock()
     private var pendingVideoFrames = 0
-    private let maxPendingVideoFrames = 3
+    private let maxPendingVideoFrames = 6
 
     // 以下仅在 queue 上访问
     private var sessionStarted = false
@@ -40,16 +40,23 @@ final class VideoRecorder {
         // Live Photo motion is only 1.6 seconds, so spend more bitrate on preserving fine
         // texture and reducing HEVC smearing than on long-form recording. Keep a hard ceiling
         // to avoid oversized 4K buffers/files; ordinary video recording keeps its existing profile.
-        let bitrate = liveID != nil
-            ? min(55_000_000, max(12_000_000, width * height * 8))
-            : max(4_000_000, width * height * 5)
-        var compression: [String: Any] = [
-            AVVideoAverageBitRateKey: bitrate,
-            AVVideoExpectedSourceFrameRateKey: fps
-        ]
+        // Hardware-limit HEVC quality: ~0.16 bits per pixel per frame with resolution floors
+        // matching iPhone native Pro-grade bitrates (1080p ~24 Mbps, 4K30 ~48 Mbps, 4K60 ~82 Mbps).
+        let px = Double(width) * Double(height)
+        let rate = Double(max(fps, 24))
+        let bitrate: Int
         if liveID != nil {
-            compression[AVVideoMaxKeyFrameIntervalDurationKey] = 1.0
+            bitrate = min(80_000_000, max(20_000_000, Int(px * 0.16)))
+        } else {
+            let floorBitrate = min(width, height) >= 2000 ? 48_000_000 : (min(width, height) >= 1080 ? 24_000_000 : 10_000_000)
+            bitrate = min(120_000_000, max(floorBitrate, Int(px * rate * 0.16)))
         }
+        let compression: [String: Any] = [
+            AVVideoAverageBitRateKey: bitrate,
+            AVVideoExpectedSourceFrameRateKey: fps,
+            AVVideoMaxKeyFrameIntervalDurationKey: 1.0,
+            AVVideoAllowFrameReorderingKey: false
+        ]
         var settings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.hevc,
             AVVideoWidthKey: width,
@@ -156,7 +163,7 @@ final class VideoRecorder {
         }
         var created: CVPixelBuffer?
         let poolLimits: [String: Any] = [
-            kCVPixelBufferPoolAllocationThresholdKey as String: 5
+            kCVPixelBufferPoolAllocationThresholdKey as String: 8
         ]
         let result = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
             kCFAllocatorDefault, pool, poolLimits as CFDictionary, &created
