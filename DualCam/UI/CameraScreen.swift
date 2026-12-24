@@ -60,7 +60,7 @@ struct CameraScreen: View {
     private func navigatePanel(to next: PanelTab) {
         guard next != panelTab else { return }
         if next == .home {
-            // 主页是控制中心根页面，回主页时清空历史。
+            // PanelHistory v27: home is the single root of the control-center stack.
             panelHistory.removeAll()
             panelTab = .home
             return
@@ -75,15 +75,15 @@ struct CameraScreen: View {
     }
 
     private func goBackPanel() {
+        // PanelHistory v27: Back never jumps straight out of the panel from a sub-page.
+        // If a page was opened directly (for example a top-bar quick parameter), its
+        // parent is the control-center hub. Only Back on home closes the panel.
         withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
             if let previous = panelHistory.popLast() {
                 panelTab = previous
             } else if showPanel && panelTab != .home {
-                // Opened directly from the top-bar quick parameter: the previous screen
-                // is the camera viewfinder, so Back dismisses the whole panel.
                 panelHistory.removeAll()
                 panelTab = .home
-                showPanel = false
             } else if showPanel {
                 panelHistory.removeAll()
                 showPanel = false
@@ -345,7 +345,9 @@ struct CameraScreen: View {
                                     if showPanel {
                                         navigatePanel(to: .params)
                                     } else {
-                                        panelHistory.removeAll()
+                                        // Opened straight from the viewfinder: keep the
+                                        // control hub underneath so one Back returns home.
+                                        panelHistory = [.home]
                                         panelTab = .params
                                         showPanel = true
                                     }
