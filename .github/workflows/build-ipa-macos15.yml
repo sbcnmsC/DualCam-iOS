@@ -1,4 +1,4 @@
-# build pass 19: multi-page control hub retry
+# build pass 21: native Apple Liquid Glass retry
 name: Build IPA Xcode26
 
 on:
