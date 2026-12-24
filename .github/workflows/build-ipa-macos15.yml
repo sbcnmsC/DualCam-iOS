@@ -31,13 +31,19 @@ jobs:
         timeout-minutes: 3
         run: |
           python3 - <<'PY'
-          import glob, os, subprocess
+          import glob, os, re, subprocess
 
-          apps = sorted(glob.glob("/Applications/Xcode_26*.app"))
-          apps.sort(key=lambda p: (os.path.basename(p) != "Xcode_26.app", p))
+          def version_key(path):
+              nums = re.findall(r"\d+", os.path.basename(path))
+              return tuple(int(n) for n in nums) if nums else (0,)
+
+          # Highest Xcode 26 first, and only candidates with a real iPhoneOS SDK on disk.
+          apps = sorted(glob.glob("/Applications/Xcode_26*.app"), key=version_key, reverse=True)
           for app in apps:
               dev = os.path.join(app, "Contents", "Developer")
-              if not os.path.isdir(dev):
+              sdk = os.path.join(dev, "Platforms", "iPhoneOS.platform", "Developer", "SDKs", "iPhoneOS.sdk")
+              if not os.path.isdir(dev) or not os.path.isdir(sdk):
+                  print("Skipping (missing iPhoneOS SDK):", app, flush=True)
                   continue
               print("Trying", app, flush=True)
               subprocess.run(["sudo", "xcode-select", "-s", dev], check=True)
@@ -51,7 +57,7 @@ jobs:
                   print("Selected", app)
                   raise SystemExit(0)
               print("Probe failed for", app, r.stderr.strip(), flush=True)
-          print("::error::No responsive Xcode 26 found on runner")
+          print("::error::No responsive Xcode 26 with iPhoneOS SDK found on runner")
           raise SystemExit(1)
           PY
 
