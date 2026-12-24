@@ -61,7 +61,9 @@ jobs:
             python3 scripts/design_patches/17_clean_quick_params.py
             python3 scripts/design_patches/18_liquid_zoom_scrub.py
             python3 scripts/design_patches/19_control_hub_pages.py
-            python3 scripts/design_patches/20_frosted_performance.py
+            if ! grep -q "Native Liquid Glass v4" DualCam/UI/LiquidGlass.swift; then
+              python3 scripts/design_patches/20_frosted_performance.py
+            fi
             python3 scripts/design_patches/21_native_apple_glass.py
           else
             python3 scripts/design_patches/run_all.py
@@ -90,7 +92,9 @@ jobs:
             python3 scripts/design_patches/17_clean_quick_params.py
             python3 scripts/design_patches/18_liquid_zoom_scrub.py
             python3 scripts/design_patches/19_control_hub_pages.py
-            python3 scripts/design_patches/20_frosted_performance.py
+            if ! grep -q "Native Liquid Glass v4" DualCam/UI/LiquidGlass.swift; then
+              python3 scripts/design_patches/20_frosted_performance.py
+            fi
             python3 scripts/design_patches/21_native_apple_glass.py
           else
             python3 scripts/design_patches/run_all.py
