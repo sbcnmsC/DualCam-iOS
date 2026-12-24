@@ -67,6 +67,7 @@ jobs:
             python3 scripts/design_patches/21_native_apple_glass.py
             sed -i 's/DsazjD2NX/DsazjDz2NX/' scripts/design_patches/22_zoom_touch_and_settings_hit.py
             python3 scripts/design_patches/22_zoom_touch_and_settings_hit.py
+            python3 scripts/design_patches/23_panel_history.py
           else
             python3 scripts/design_patches/run_all.py
           fi
@@ -100,6 +101,7 @@ jobs:
             python3 scripts/design_patches/21_native_apple_glass.py
             sed -i 's/DsazjD2NX/DsazjDz2NX/' scripts/design_patches/22_zoom_touch_and_settings_hit.py
             python3 scripts/design_patches/22_zoom_touch_and_settings_hit.py
+            python3 scripts/design_patches/23_panel_history.py
           else
             python3 scripts/design_patches/run_all.py
           fi
