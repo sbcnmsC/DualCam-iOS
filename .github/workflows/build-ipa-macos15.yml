@@ -1,4 +1,4 @@
-# build pass 15: neutral transparent glass
+# build pass 19: multi-page control hub retry
 name: Build IPA Xcode26
 
 on:
