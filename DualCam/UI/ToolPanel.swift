@@ -251,6 +251,31 @@ struct ToolPanel: View {
 
 // MARK: - 控制中心多页面导航（v19）
 
+/// Cheap translucent tile used inside the already-frosted control panel. Avoids a second
+/// backdrop blur per tile, keeping the 3×3 grids smooth over the live camera preview.
+private struct GridTileGlass: View {
+    var active = false
+    var activeColor: Color = .white
+    var cornerRadius: CGFloat = 16
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        ZStack {
+            shape.fill(
+                active
+                    ? activeColor.opacity(0.13)
+                    : Color.white.opacity(0.075)
+            )
+            shape.fill(LiquidGlassOptics.darkTint.opacity(0.10))
+            shape.stroke(
+                active ? activeColor.opacity(0.42) : Color.white.opacity(0.16),
+                lineWidth: 0.8
+            )
+        }
+        .allowsHitTesting(false)
+    }
+}
+
 /// Root page opened by the bottom-bar sliders button: a clean 3×3 hub where every tile
 /// opens its own dedicated page instead of mixing controls and settings in one panel.
 private struct ControlCenterHubGrid: View {
@@ -292,10 +317,7 @@ private struct ControlCenterHubGrid: View {
                         .frame(maxWidth: .infinity)
                         .frame(height: 54)
                         .background {
-                            LiquidGlassSurface(
-                                shape: RoundedRectangle(cornerRadius: 16, style: .continuous),
-                                prominence: 0.58
-                            )
+                            GridTileGlass(cornerRadius: 16)
                         }
                     }
                     .buttonStyle(LiquidGlassPressStyle())
@@ -418,10 +440,7 @@ struct CaptureGridPage: View {
             .frame(maxWidth: .infinity)
             .frame(height: 58)
             .background {
-                LiquidGlassSurface(
-                    shape: RoundedRectangle(cornerRadius: 13, style: .continuous),
-                    prominence: active ? 0.82 : 0.5
-                )
+                GridTileGlass(active: active, activeColor: .yellow, cornerRadius: 13)
             }
         }
         .buttonStyle(LiquidGlassPressStyle())
@@ -465,7 +484,11 @@ private struct SettingsHubPage: View {
                             .font(.system(size: 18, weight: .semibold))
                             .foregroundStyle(Color.white)
                             .frame(width: 34, height: 34)
-                            .background { LiquidGlassSurface(shape: Circle(), prominence: 0.62) }
+                            .background {
+                                Circle()
+                                    .fill(Color.white.opacity(0.10))
+                                    .overlay { Circle().stroke(Color.white.opacity(0.16), lineWidth: 0.7) }
+                            }
                         Text(title(for: page))
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(Color.white.opacity(0.92))
@@ -476,10 +499,7 @@ private struct SettingsHubPage: View {
                     .frame(maxWidth: .infinity)
                     .frame(height: 64)
                     .background {
-                        LiquidGlassSurface(
-                            shape: RoundedRectangle(cornerRadius: 16, style: .continuous),
-                            prominence: 0.56
-                        )
+                        GridTileGlass(cornerRadius: 16)
                     }
                 }
                 .buttonStyle(LiquidGlassPressStyle())

@@ -2485,17 +2485,22 @@ struct ZoomChips: View { // ZoomScrub v18: liquid lens
                 let blobWidth = slotSize - 3 + stretch
                 let blobHeight = slotSize - 3 - stretch * 0.45
                 ZStack {
-                    LiquidGlassSurface(shape: Capsule(), prominence: 0.82)
-                    // Wet specular highlight and thin prism rim: gives the mover a liquid-lens
-                    // body instead of a flat on/off selection circle.
+                    // Frosted mover: translucent tint over the parent material instead of a
+                    // second backdrop blur, so dragging the lens stays at full frame rate.
                     Capsule()
                         .fill(
                             LinearGradient(
-                                colors: [Color.white.opacity(0.24), Color.clear, Color.white.opacity(0.05)],
+                                colors: [
+                                    Color.white.opacity(0.30),
+                                    LiquidGlassOptics.darkTint.opacity(0.16),
+                                    Color.white.opacity(0.10)
+                                ],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
                         )
+                    Capsule()
+                        .fill(Color.white.opacity(0.06))
                     Capsule()
                         .stroke(
                             LinearGradient(
