@@ -43,9 +43,22 @@ jobs:
       - name: Install build tools
         run: |
           set -euo pipefail
-          curl -fsSL --retry 3 -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.44.1/xcodegen.zip
-          unzip -q /tmp/xcodegen.zip -d /tmp
-          sudo /tmp/xcodegen/install.sh /usr/local
+          downloaded=0
+          for attempt in 1 2 3; do
+            if curl -fL -4 --http1.1 --connect-timeout 10 --max-time 60 -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.44.1/xcodegen.zip; then
+              downloaded=1
+              break
+            fi
+            echo "XcodeGen download attempt ${attempt} failed, retrying..."
+            sleep 2
+          done
+          if [ "$downloaded" = "1" ]; then
+            unzip -q /tmp/xcodegen.zip -d /tmp
+            sudo /tmp/xcodegen/install.sh /usr/local
+          else
+            echo "Prebuilt download unavailable, using Homebrew"
+            brew install xcodegen
+          fi
           xcodegen --version
 
       - name: Build pinned on-device 3DGS engine
