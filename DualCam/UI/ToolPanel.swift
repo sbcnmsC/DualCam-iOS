@@ -157,6 +157,7 @@ struct ToolPanel: View {
 
                 ScrollView {
                     selectedContent
+                        .id(tab.id)
                         .padding(.horizontal, 16)
                         .padding(.bottom, 14)
                 }
@@ -233,9 +234,41 @@ struct ToolPanel: View {
                             gridContent
                                 .frame(maxWidth: .infinity)
                         } else {
-                            selectedContent
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 8) {
+                                    Button {
+                                        HapticFeedback.play(.button)
+                                        if let onBack {
+                                            onBack()
+                                        } else {
+                                            withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                                                tab = tab.isSettingsChild ? .settings : .home
+                                            }
+                                        }
+                                    } label: {
+                                        Image(systemName: "chevron.left")
+                                            .font(.system(size: 14, weight: .bold))
+                                            .foregroundStyle(Color.white)
+                                            .frame(width: 32, height: 32)
+                                            .liquidGlassCircle(prominence: 0.6)
+                                    }
+                                    .buttonStyle(LiquidGlassPressStyle())
+                                    .accessibilityLabel("返回上一页")
+
+                                    Text(pageTitle)
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(Color.white)
+
+                                    Spacer(minLength: 0)
+                                }
                                 .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
+                                .padding(.top, 6)
+
+                                selectedContent
+                                    .id(tab.id)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                            }
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -670,11 +703,15 @@ struct LabeledSlider: View { // DialWheel v3
     @State private var lastHapticBucket: Int? = nil
     // SwipeSwitch v24: resisted edge pull gives tactile feedback at min/max while value stays clamped.
     @State private var edgePull: CGFloat = 0
+    // ParamsAdjust v25: tick rendering follows local drag state every frame, while the
+    // CameraManager binding is flushed at display rate instead of every ProMotion event.
+    @State private var dragValue: Double? = nil
+    @State private var lastCommitTime: UInt64 = 0
 
     private var fraction: CGFloat {
         let span = range.upperBound - range.lowerBound
         guard span > 0 else { return 0 }
-        return CGFloat(min(max((value - range.lowerBound) / span, 0), 1))
+        return CGFloat(min(max(((dragValue ?? value) - range.lowerBound) / span, 0), 1))
     }
 
     var body: some View {
@@ -813,6 +850,8 @@ struct LabeledSlider: View { // DialWheel v3
                             guard !disabled else { return }
                             if dragStartValue == nil {
                                 dragStartValue = value
+                                dragValue = value
+                                lastCommitTime = 0
                                 dragging = true
                                 HapticFeedback.play(.selection)
                             }
@@ -821,7 +860,14 @@ struct LabeledSlider: View { // DialWheel v3
                             let start = dragStartValue ?? value
                             let raw = start + Double(gesture.translation.width / travel) * span
                             let clamped = min(max(raw, range.lowerBound), range.upperBound)
-                            value = clamped
+                            // Update the local strip immediately; publish to the camera at most
+                            // once per frame so @Published re-renders cannot throttle the finger.
+                            dragValue = clamped
+                            let now = DispatchTime.now().uptimeNanoseconds
+                            if lastCommitTime == 0 || now &- lastCommitTime >= 16_000_000 {
+                                lastCommitTime = now
+                                value = clamped
+                            }
 
                             // Resisted strip pull: proportional rubber band capped at 9pt.
                             let overflow = CGFloat((raw - clamped) / max(span, 0.0001)) * travel
@@ -835,7 +881,7 @@ struct LabeledSlider: View { // DialWheel v3
                                 edgePull = 0
                             }
 
-                            let bucket = Int(((clamped - range.lowerBound) / max(span, 0.0001)) * 10)
+                            let bucket = Int(((clamped - range.lowerBound) / max(span, 0.0001)) * 20)
                             if bucket != lastHapticBucket {
                                 lastHapticBucket = bucket
                                 if abs(gesture.translation.width) > 4 {
@@ -844,9 +890,12 @@ struct LabeledSlider: View { // DialWheel v3
                             }
                         }
                         .onEnded { _ in
+                            if let finalValue = dragValue { value = finalValue }
                             dragging = false
+                            dragValue = nil
                             dragStartValue = nil
                             lastHapticBucket = nil
+                            lastCommitTime = 0
                             edgePull = 0
                             if !disabled { HapticFeedback.play(.selection) }
                         }
@@ -1550,6 +1599,13 @@ struct SettingsTab: View {
                          : "系统相册长按播放的动态片段取自上面选择的画面。")
         } else {
             lines.append("静态照片始终走单摄传感器原生最高像素通道，不受分辨率档位限制。")
+        }
+        if cam.cfg.layout == .single {
+            lines.append("单摄模式只保存普通单摄照片，不会写入双摄相册。")
+        } else if cam.cfg.outputMode.savesComposite {
+            lines.append("双摄模式的合成画面会保存到系统相册，并归档到双摄相册。")
+        } else {
+            lines.append("双摄模式的原图直出不会写入双摄相册。")
         }
         return lines.joined(separator: " ")
     }

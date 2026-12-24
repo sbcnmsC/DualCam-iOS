@@ -1817,11 +1817,19 @@ final class CameraManager: NSObject, ObservableObject {
                         slots: slots,
                         flashSlot: rearFlashSlot
                     ) { highResolutionPhotos in
+                        let isDualLayout = captureConfig.layout != .single
+                        // Give the gallery button instant feedback from the native main still;
+                        // processed/composite encoding and disk archiving continue off-thread.
+                        if let mainPhoto = highResolutionPhotos[primarySlot] {
+                            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                                self?.setThumb(data: mainPhoto)
+                            }
+                        }
                         // Do image composition and JPEG encoding off the main thread. A composite
                         // uses the native still from the displayed main camera and the other camera's
-                        // most recent video frame, retaining detail where the sensor still is available.
+                        // native still (or latest video frame fallback), retaining detail.
                         self.compositeRenderQueue.async {
-                            self.setCaptureStatus("合成并保存…")
+                            self.setCaptureStatus(isDualLayout ? "合成并保存…" : "保存单摄照片…")
                             var datas: [Data] = []
                             var compositeDatas: [Data] = []
                             var compositePrimaryDatas: [Data?] = []
@@ -1833,7 +1841,7 @@ final class CameraManager: NSObject, ObservableObject {
                             }
 
                             if captureConfig.outputMode.savesOriginal {
-                                let originalSlots = captureConfig.layout == .single ? [primarySlot] : [0, 1]
+                                let originalSlots = isDualLayout ? [0, 1] : [primarySlot]
                                 for slot in originalSlots {
                                     if let photo = highResolutionPhotos[slot] {
                                         datas.append(photo)
@@ -1845,34 +1853,42 @@ final class CameraManager: NSObject, ObservableObject {
 
                             if captureConfig.outputMode.savesComposite {
                                 let mainData = highResolutionPhotos[primarySlot] ?? fallbackForSlot(primarySlot)
-                                if let composite = self.highResolutionCompositeJPEG(
-                                    mainPhotoData: mainData,
-                                    secondaryFrame: captureConfig.layout == .single ? nil : fallbackFrames[1 - primarySlot],
-                                    config: captureConfig,
-                                    mainSlot: primarySlot,
-                                    secondaryPhotoData: captureConfig.layout == .single ? nil : highResolutionPhotos[1 - primarySlot]
-                                ) {
+                                let composite = autoreleasepool {
+                                    self.highResolutionCompositeJPEG(
+                                        mainPhotoData: mainData,
+                                        secondaryFrame: isDualLayout ? fallbackFrames[1 - primarySlot] : nil,
+                                        config: captureConfig,
+                                        mainSlot: primarySlot,
+                                        secondaryPhotoData: isDualLayout ? highResolutionPhotos[1 - primarySlot] : nil
+                                    )
+                                }
+                                if let composite {
                                     datas.append(composite)
-                                    compositeDatas.append(composite)
-                                    compositePrimaryDatas.append(mainData)
-                                    compositeSecondaryDatas.append(
-                                        captureConfig.layout == .single ? nil :
-                                            (highResolutionPhotos[1 - primarySlot]
+                                    // Only true dual-camera layouts enter the app's dual-camera archive.
+                                    // Single-camera shots stay normal single photos in Photos.
+                                    if isDualLayout {
+                                        compositeDatas.append(composite)
+                                        compositePrimaryDatas.append(mainData)
+                                        compositeSecondaryDatas.append(
+                                            highResolutionPhotos[1 - primarySlot]
                                                 ?? self.highResolutionSecondaryJPEG(
                                                     secondaryFrame: fallbackFrames[1 - primarySlot],
                                                     config: captureConfig,
                                                     slot: 1 - primarySlot
-                                                ))
-                                    )
+                                                )
+                                        )
+                                    }
                                 }
                             }
 
-                            self.saveCompositeArchive(
-                                compositeDatas,
-                                config: captureConfig,
-                                primaryImages: compositePrimaryDatas,
-                                secondaryImages: compositeSecondaryDatas
-                            )
+                            if isDualLayout {
+                                self.saveCompositeArchive(
+                                    compositeDatas,
+                                    config: captureConfig,
+                                    primaryImages: compositePrimaryDatas,
+                                    secondaryImages: compositeSecondaryDatas
+                                )
+                            }
                             DispatchQueue.main.async {
                                 if useScreenFlash { self.flash(on: false) }
                                 guard !datas.isEmpty else {
@@ -1883,18 +1899,36 @@ final class CameraManager: NSObject, ObservableObject {
 
                                 let highResolutionCount = highResolutionPhotos.count
                                 let message: String
-                                if captureConfig.outputMode == .composite {
+                                if !isDualLayout {
+                                    if captureConfig.outputMode.savesOriginal && captureConfig.outputMode.savesComposite {
+                                        message = highResolutionCount > 0
+                                            ? "高清单摄原片与画面已保存"
+                                            : "单摄原片与画面已保存（兼容分辨率）"
+                                    } else if captureConfig.outputMode.savesOriginal {
+                                        message = highResolutionCount > 0
+                                            ? "高清单摄原片已保存"
+                                            : "已保存兼容分辨率单摄原片"
+                                    } else {
+                                        message = highResolutionCount > 0
+                                            ? "高清单摄照片已保存"
+                                            : "已保存兼容分辨率单摄照片"
+                                    }
+                                } else if captureConfig.outputMode == .composite {
                                     message = highResolutionPhotos[primarySlot] != nil
-                                        ? "高清合成照片已保存"
-                                        : "高清静态输出不可用，已保存兼容分辨率合成照片"
+                                        ? "高清双摄合成照片已保存"
+                                        : "高清静态输出不可用，已保存兼容分辨率双摄照片"
                                 } else if highResolutionCount == 2 {
                                     message = captureConfig.outputMode.savesComposite
-                                        ? "两路高清原片与合成照片已保存"
+                                        ? "两路高清原片与双摄合成照片已保存"
                                         : "两路高清原片已保存"
                                 } else if highResolutionCount == 1 {
-                                    message = "已保存高清原片与兼容分辨率回退照片"
+                                    message = captureConfig.outputMode.savesComposite
+                                        ? "一路高清原片与双摄合成照片已保存"
+                                        : "已保存一路高清原片"
                                 } else {
-                                    message = "高清静态输出不可用，已保存兼容分辨率照片"
+                                    message = captureConfig.outputMode.savesComposite
+                                        ? "已保存兼容分辨率双摄照片"
+                                        : "已保存兼容分辨率原片"
                                 }
                                 let dimNote = Self.pixelSizeText(datas.first).map { " · \($0)" } ?? ""
                                 self.saveImages(datas, successMessage: message + dimNote)
@@ -1959,37 +1993,46 @@ final class CameraManager: NSObject, ObservableObject {
                     var compositePhotos: [Data] = []
                     var compositePrimaryPhotos: [Data?] = []
                     var compositeSecondaryPhotos: [Data?] = []
-                    let secondaryPreview = captureConfig.layout == .single ? nil :
+                    let isDualLayout = captureConfig.layout != .single
+                    let secondaryPreview: Data? = (isDualLayout && captureConfig.outputMode.savesComposite) ?
                         self.highResolutionSecondaryJPEG(
                             secondaryFrame: fallbackFrames[1 - primarySlot],
                             config: captureConfig,
                             slot: 1 - primarySlot
-                        )
+                        ) : nil
                     if captureConfig.outputMode.savesOriginal {
                         outputPhotos.append(contentsOf: capturedPhotos)
                     }
                     if captureConfig.outputMode.savesComposite {
                         for photo in capturedPhotos {
-                            if let composite = self.highResolutionCompositeJPEG(
-                                mainPhotoData: photo,
-                                secondaryFrame: captureConfig.layout == .single ? nil : fallbackFrames[1 - primarySlot],
-                                config: captureConfig,
-                                mainSlot: primarySlot
-                            ) {
-                                compositePhotos.append(composite)
-                                compositePrimaryPhotos.append(photo)
-                                compositeSecondaryPhotos.append(secondaryPreview)
+                            let composite = autoreleasepool {
+                                self.highResolutionCompositeJPEG(
+                                    mainPhotoData: photo,
+                                    secondaryFrame: isDualLayout ? fallbackFrames[1 - primarySlot] : nil,
+                                    config: captureConfig,
+                                    mainSlot: primarySlot
+                                )
+                            }
+                            if let composite {
                                 outputPhotos.append(composite)
+                                // Single-camera bursts stay single photos in Photos only.
+                                if isDualLayout {
+                                    compositePhotos.append(composite)
+                                    compositePrimaryPhotos.append(photo)
+                                    compositeSecondaryPhotos.append(secondaryPreview)
+                                }
                             }
                         }
                     }
 
-                    self.saveCompositeArchive(
-                        compositePhotos,
-                        config: captureConfig,
-                        primaryImages: compositePrimaryPhotos,
-                        secondaryImages: compositeSecondaryPhotos
-                    )
+                    if isDualLayout {
+                        self.saveCompositeArchive(
+                            compositePhotos,
+                            config: captureConfig,
+                            primaryImages: compositePrimaryPhotos,
+                            secondaryImages: compositeSecondaryPhotos
+                        )
+                    }
                     if !outputPhotos.isEmpty {
                         // Also save using the app's established Photos-library permission path.
                         self.saveImages(outputPhotos)
@@ -2058,7 +2101,22 @@ final class CameraManager: NSObject, ObservableObject {
         lock.lock()
         let front = slotFront
         lock.unlock()
-        if front.indices.contains(mainSlot), front[mainSlot] && config.mirrorFront {
+        let needsMirror = front.indices.contains(mainSlot) && front[mainSlot] && config.mirrorFront
+        let extent = main.extent
+        let aspect = max(config.aspectRatio, 0.1)
+        let width = max(2, floor(min(extent.width, extent.height * aspect) / 2) * 2)
+        let height = max(2, floor(width / aspect / 2) * 2)
+        // PhotoSpeed v25: single-layout photos with no filter/mirror and an already-matching
+        // aspect can reuse the native JPEG bytes directly — no decode, render or re-encode.
+        let sourceAspect = extent.height > 0 ? extent.width / extent.height : 0
+        if liveIdentifier == nil,
+           config.layout == .single,
+           config.filter == .original,
+           !needsMirror,
+           abs(sourceAspect - aspect) < 0.005 {
+            return mainPhotoData
+        }
+        if needsMirror {
             main = main.oriented(.upMirrored)
         }
 
@@ -2083,10 +2141,6 @@ final class CameraManager: NSObject, ObservableObject {
             sub = secondary
         }
 
-        let extent = main.extent
-        let aspect = max(config.aspectRatio, 0.1)
-        let width = max(2, floor(min(extent.width, extent.height * aspect) / 2) * 2)
-        let height = max(2, floor(width / aspect / 2) * 2)
         let canvas = CGSize(width: width, height: height)
         let bounds = CGRect(origin: .zero, size: canvas)
         let composed = Compositor.compose(main: main, sub: sub, cfg: config, canvas: canvas)
@@ -2223,12 +2277,11 @@ final class CameraManager: NSObject, ObservableObject {
         } else {
             settings = AVCapturePhotoSettings()
         }
-        // Use Apple's highest-quality still-photo processing for single captures. AVFoundation
-        // can apply device-supported noise reduction and low-light detail preservation here;
-        // this is not the private Night mode pipeline from Apple's Camera app. Keep burst capture
-        // balanced so repeated full-resolution frames remain responsive.
+        // Balanced still-photo processing keeps full-resolution shutter response fast while
+        // retaining Apple's device-supported noise reduction and detail preservation.
         settings.maxPhotoDimensions = dimensions
-        settings.photoQualityPrioritization = highResolutionBurstMode ? .balanced : .quality
+        // PhotoSpeed v25: balanced prioritization trims multi-frame shutter latency.
+        settings.photoQualityPrioritization = .balanced
         // The preview torch isn't guaranteed to survive tearing down the MultiCam graph, so ask the
         // photo pipeline itself to fire the flash for the main camera. Front cameras have no flash
         // and keep using the screen flash.
@@ -2394,10 +2447,10 @@ final class CameraManager: NSObject, ObservableObject {
         output.maxPhotoDimensions = dimensions
         // Prepare the high-quality still profile before the shutter is pressed. Burst requests
         // still select .balanced per capture to protect responsiveness.
-        output.maxPhotoQualityPrioritization = .quality
+        output.maxPhotoQualityPrioritization = .balanced
         let preparedSettings = AVCapturePhotoSettings()
         preparedSettings.maxPhotoDimensions = dimensions
-        preparedSettings.photoQualityPrioritization = .quality
+        preparedSettings.photoQualityPrioritization = .balanced
         output.setPreparedPhotoSettingsArray([preparedSettings], completionHandler: nil)
         singleSession.commitConfiguration()
 
@@ -2578,7 +2631,7 @@ final class CameraManager: NSObject, ObservableObject {
                 showToast("生成照片失败")
                 return
             }
-            let compositeShots = shots.filter { $0.slot == nil }
+            let compositeShots = c.layout == .single ? [] : shots.filter { $0.slot == nil }
             saveCompositeArchive(
                 compositeShots.compactMap { $0.data },
                 config: c,
@@ -2717,8 +2770,10 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     private func jpeg(_ image: CIImage) -> Data? {
+        // PhotoSpeed v25: 0.95 is visually transparent for camera output and much faster /
+        // lighter to encode than 0.99 on 12–48 MP frames.
         let key = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
-        return ciContext.jpegRepresentation(of: image, colorSpace: srgb, options: [key: 0.99])
+        return ciContext.jpegRepresentation(of: image, colorSpace: srgb, options: [key: 0.95])
     }
 
     /// 读取 JPEG 的像素尺寸，用于保存成功后的提示（如「8064×6048」）。
@@ -2743,7 +2798,7 @@ final class CameraManager: NSObject, ObservableObject {
         let props: [CFString: Any] = [
             // Live Photo's still frame is the visual anchor for the motion clip; retain
             // more fine detail when embedding the pairing identifier in its JPEG.
-            kCGImageDestinationLossyCompressionQuality: 0.99,
+            kCGImageDestinationLossyCompressionQuality: 0.96,
             kCGImagePropertyMakerAppleDictionary: ["17": id]
         ]
         CGImageDestinationAddImage(dest, cg, props as CFDictionary)
@@ -2817,7 +2872,36 @@ final class CameraManager: NSObject, ObservableObject {
         archiveQueue.async { [weak self] in
             guard let self else { return }
             try? self.prepareArchiveDirectory(directory)
-            let names = UserDefaults.standard.stringArray(forKey: self.compositeArchiveKey) ?? []
+            var names = UserDefaults.standard.stringArray(forKey: self.compositeArchiveKey) ?? []
+            // PhotoSpeed v25: purge legacy single-layout captures that earlier builds
+            // mistakenly put into the dual-camera archive. System Photos keeps its copies.
+            var kept: [String] = []
+            var changed = false
+            for name in names {
+                let url = directory.appendingPathComponent(name)
+                guard FileManager.default.fileExists(atPath: url.path) else {
+                    changed = true
+                    continue
+                }
+                if let data = try? Data(contentsOf: self.archiveLayoutURL(for: url)),
+                   let metadata = try? JSONDecoder().decode(ArchivedCompositeLayout.self, from: data),
+                   metadata.layout == LayoutMode.single.rawValue {
+                    for stale in [url,
+                                  self.archiveLayoutURL(for: url),
+                                  self.archivePrimaryURL(for: url),
+                                  self.archiveSecondaryURL(for: url),
+                                  self.archiveLiveMovieURL(for: url)] {
+                        try? FileManager.default.removeItem(at: stale)
+                    }
+                    changed = true
+                    continue
+                }
+                kept.append(name)
+            }
+            if changed {
+                names = kept
+                UserDefaults.standard.set(names, forKey: self.compositeArchiveKey)
+            }
             let urls = names.map { directory.appendingPathComponent($0) }
                 .filter { FileManager.default.fileExists(atPath: $0.path) }
             DispatchQueue.main.async { self.compositePhotoURLs = urls }
@@ -2860,6 +2944,9 @@ final class CameraManager: NSObject, ObservableObject {
         liveMovies: [URL?] = []
     ) {
         guard !images.isEmpty else { return }
+        // PhotoSpeed v25: the archive is exclusively the dual-camera gallery. Single-camera
+        // shots are saved to the system Photos library as ordinary single photos.
+        if let config, config.layout == .single { return }
         // The Live Photo writer deletes its temporary MOV after writing to Photos.
         // Snapshot each short motion file before queuing archive work to avoid a cleanup race.
         let liveMovieData: [Data?] = liveMovies.map { url in
@@ -2981,7 +3068,7 @@ final class CameraManager: NSObject, ObservableObject {
 
     private func saveLivePhotos(_ items: [SavedItem]) {
         guard !items.isEmpty else { return }
-        let compositeItems = items.filter { $0.isComposite }
+        let compositeItems = items.filter { $0.isComposite && $0.captureConfig.layout != .single }
         saveCompositeArchive(
             compositeItems.map { $0.photo },
             config: compositeItems.first?.captureConfig ?? cfg,

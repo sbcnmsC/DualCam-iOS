@@ -47,7 +47,9 @@ struct CameraScreen: View {
     private let topBarHeight: CGFloat = 56
 
     // PanelHistory v23: one-level back navigation
-    // 控制中心导航栈：每次进入子页面都记录来源，返回时只退回上一层。
+    // PanelHistory v25: predictable hierarchy stack
+    // 控制中心导航栈：顶层页面（双摄/滤镜/参数/设置）的上一级固定是主页；
+    // 设置子页面的上一级是设置页；其余页面按进入顺序记录来源。
     private var panelTabBinding: Binding<PanelTab> {
         Binding(
             get: { panelTab },
@@ -60,6 +62,14 @@ struct CameraScreen: View {
         if next == .home {
             panelHistory.removeAll()
             panelTab = .home
+            return
+        }
+        // Landing directly on a top-level tab (for example from the landscape sidebar)
+        // should make 主页 its single parent, not leave unrelated pages in the back stack.
+        if PanelTab.primaryTabs.contains(next) {
+            panelHistory.removeAll()
+            if panelTab != .home { panelHistory.append(.home) }
+            panelTab = next
             return
         }
         if panelHistory.last != panelTab {
