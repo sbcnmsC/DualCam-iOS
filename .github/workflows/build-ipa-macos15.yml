@@ -4,7 +4,7 @@ name: Build IPA Xcode26
 
 on:
   push:
-    branches: [feat/liquidglass-vue-style-2026-12-23]
+    branches: [feat/liquidglass-vue-style-2026-12-23, feat/liquidglass-vue-style-2026-12-23-p34]
     paths:
       - '.github/workflows/build-ipa-macos15.yml'
       - 'DualCam/**'
