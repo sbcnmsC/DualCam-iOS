@@ -37,10 +37,17 @@ struct ToolPanel: View {
     var onTimerTap: (() -> Void)? = nil
     var onNightAssistTap: (() -> Void)? = nil
 
+    @State private var pullDownOffset: CGFloat = 0
+
     private var pageTitle: String {
         switch tab {
-        case .home: return "控制"
+        case .home: return "控制中心"
         case .pip: return "双摄"
+        case .settings: return "设置"
+        case .settingsCapture: return "拍摄规格"
+        case .sound: return "提示音"
+        case .interaction: return "触感与交互"
+        case .quickBar: return "快捷栏"
         default: return tab.rawValue
         }
     }
@@ -67,66 +74,120 @@ struct ToolPanel: View {
     }
 
     private var gridContent: some View {
-        ControlCenterHubGrid(tab: $tab)
+        ControlCenterHubGrid(
+            tab: $tab,
+            onTimerTap: onTimerTap,
+            onNightAssistTap: onNightAssistTap,
+            onClose: onClose
+        )
     }
 
-    private var portraitContent: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
+    private var pullToDismissGesture: some Gesture {
+        DragGesture(minimumDistance: 10)
+            .onChanged { value in
+                let dy = value.translation.height
+                let dx = value.translation.width
+                guard dy > 0, dy > abs(dx) * 1.3 else { return }
+                pullDownOffset = min(dy, 320)
+            }
+            .onEnded { value in
+                let shouldDismiss = pullDownOffset > 88 || value.predictedEndTranslation.height > 230
+                if shouldDismiss {
+                    HapticFeedback.play(.button)
+                    onClose?()
+                    pullDownOffset = 0
+                } else {
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                        pullDownOffset = 0
+                    }
+                }
+            }
+    }
+
+    private var portraitHeader: some View {
+        HStack(spacing: 8) {
+            if tab == .home {
+                Color.clear
+                    .frame(width: 68, height: 32)
+            } else {
                 Button {
                     HapticFeedback.play(.button)
                     if let onBack {
                         onBack()
                     } else {
-                        withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
-                            tab = tab.isSettingsChild ? .settings : .home
-                        }
+                        tab = tab.isSettingsChild ? .settings : .home
                     }
                 } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(Color.white)
-                        .frame(width: 36, height: 36)
-                        .liquidGlassCircle(prominence: 0.6)
-                }
-                .buttonStyle(LiquidGlassPressStyle())
-                .accessibilityLabel("返回上一页")
-
-                Text(pageTitle)
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(Color.white)
-                    .lineLimit(1)
-
-                Spacer(minLength: 8)
-
-                if let onClose {
-                    Button {
-                        HapticFeedback.play(.button)
-                        onClose()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(Color.white.opacity(0.8))
-                            .frame(width: 32, height: 32)
-                            .liquidGlassCircle(prominence: 0.6)
+                    HStack(spacing: 2) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 16, weight: .semibold))
+                        Text("返回")
+                            .font(.system(size: 14.5, weight: .regular))
                     }
-                    .buttonStyle(LiquidGlassPressStyle())
-                    .accessibilityLabel("关闭面板")
+                    .foregroundStyle(Color.white)
+                    .frame(width: 68, height: 32, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("返回上一页")
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 12)
-            .padding(.bottom, tab == .home ? 10 : 4)
+
+            Spacer(minLength: 0)
+
+            Text(pageTitle)
+                .font(.system(size: 16.5, weight: .semibold))
+                .foregroundStyle(Color.white)
+                .lineLimit(1)
+
+            Spacer(minLength: 0)
+
+            Button {
+                HapticFeedback.play(.button)
+                onClose?()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 22))
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(Color.white.opacity(0.88), Color.white.opacity(0.22))
+                    .frame(width: 68, height: 32, alignment: .trailing)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭面板")
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 36)
+    }
+
+    private var portraitContent: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 0) {
+                Capsule()
+                    .fill(Color.white.opacity(0.30))
+                    .frame(width: 36, height: 5)
+                    .padding(.top, 9)
+                    .padding(.bottom, 3)
+
+                portraitHeader
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+            .gesture(pullToDismissGesture)
 
             if tab == .home {
-                gridContent
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 14)
+                ScrollView(.vertical, showsIndicators: false) {
+                    gridContent
+                        .frame(maxWidth: .infinity)
+                }
+                .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: 344)
             } else {
-                ScrollView {
+                ScrollView(.vertical, showsIndicators: false) {
                     selectedContent
                         .padding(.horizontal, 16)
-                        .padding(.bottom, 12)
+                        .padding(.top, 2)
+                        .padding(.bottom, 10)
                 }
                 .id(tab.id)
                 .scrollIndicators(.hidden)
@@ -252,7 +313,8 @@ struct ToolPanel: View {
         .labelStyle(RotatingSymbolLabelStyle(degrees: 0))
         .foregroundStyle(Color.white)
         .environment(\.liquidGlassIsNested, true)
-        .liquidGlassCard(cornerRadius: 28, prominence: 1.2)
+        .liquidGlassCard(cornerRadius: 32, prominence: 1.2)
+        .offset(y: pullDownOffset)
         .padding(.horizontal, isLandscape ? 4 : 8)
         .padding(.bottom, 4)
     }
@@ -260,8 +322,8 @@ struct ToolPanel: View {
 
 // MARK: - 控制中心多页面导航（v19）
 
-/// Cheap translucent tile used inside the already-frosted control panel. Avoids a second
-/// backdrop blur per tile, keeping the 3×3 grids smooth over the live camera preview.
+// NativeControlCenter v31: Apple native hub and sheet navigation
+/// Cheap translucent tile kept for secondary grids (e.g. CaptureGridPage).
 private struct GridTileGlass: View {
     var active = false
     var activeColor: Color = .white
@@ -270,71 +332,287 @@ private struct GridTileGlass: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         ZStack {
-            shape.fill(
-                active
-                    ? activeColor.opacity(0.13)
-                    : Color.white.opacity(0.075)
-            )
+            shape.fill(active ? activeColor.opacity(0.13) : Color.white.opacity(0.075))
             shape.fill(LiquidGlassOptics.darkTint.opacity(0.10))
-            shape.stroke(
-                active ? activeColor.opacity(0.42) : Color.white.opacity(0.16),
-                lineWidth: 0.8
-            )
+        }
+        .overlay {
+            shape.stroke(active ? activeColor.opacity(0.28) : Color.white.opacity(0.08), lineWidth: 0.6)
         }
         .allowsHitTesting(false)
     }
 }
 
-/// Root page opened by the bottom-bar sliders button: a clean 3×3 hub where every tile
-/// opens its own dedicated page instead of mixing controls and settings in one panel.
+/// Native Control Center landing page: circular toggles, 2×2 status tiles and native Menus.
+/// Flat fills inside the glass panel follow Apple HIG Materials (no glass-on-glass in content).
 private struct ControlCenterHubGrid: View {
     @EnvironmentObject private var cam: CameraManager
     @Binding var tab: PanelTab
+    var onTimerTap: (() -> Void)? = nil
+    var onNightAssistTap: (() -> Void)? = nil
+    var onClose: (() -> Void)? = nil
+
+    private let cardColumns = [
+        GridItem(.flexible(), spacing: 10),
+        GridItem(.flexible(), spacing: 10)
+    ]
 
     var body: some View {
-        VStack(spacing: 10) {
-            LazyVGrid(
-                columns: [
-                    GridItem(.flexible(), spacing: 10),
-                    GridItem(.flexible(), spacing: 10),
-                    GridItem(.flexible(), spacing: 10)
-                ],
-                spacing: 10
-            ) {
-                ForEach(PanelTab.hubPages) { item in
-                    Button {
-                        HapticFeedback.play(.selection)
-                        withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
-                            tab = item
+        VStack(spacing: 11) {
+            HStack(spacing: 0) {
+                circleToggle(
+                    icon: cam.flashEnabled ? "bolt.fill" : "bolt.slash.fill",
+                    label: "闪光灯",
+                    isOn: cam.flashEnabled
+                ) { cam.flashEnabled.toggle() }
+                Spacer(minLength: 4)
+                circleToggle(
+                    icon: "livephoto",
+                    label: "实况",
+                    isOn: cam.cfg.livePhoto && cam.captureMode == .photo,
+                    disabled: !cam.canToggleLivePhoto
+                ) { cam.setLivePhotoEnabled(!cam.cfg.livePhoto) }
+                Spacer(minLength: 4)
+                circleToggle(
+                    icon: "timer",
+                    label: cam.timerSeconds > 0 ? "\(cam.timerSeconds) 秒" : "计时器",
+                    isOn: cam.timerSeconds > 0
+                ) {
+                    if let onTimerTap {
+                        onClose?()
+                        onTimerTap()
+                    } else {
+                        cam.timerSeconds = cam.timerSeconds == 0 ? 3 : (cam.timerSeconds == 3 ? 10 : 0)
+                    }
+                }
+                Spacer(minLength: 4)
+                circleToggle(
+                    icon: "grid",
+                    label: "参考线",
+                    isOn: cam.cfg.showGrid
+                ) { cam.cfg.showGrid.toggle() }
+                Spacer(minLength: 4)
+                circleToggle(
+                    icon: "moon.stars.fill",
+                    label: "夜间",
+                    isOn: false
+                ) {
+                    if let onNightAssistTap {
+                        onClose?()
+                        onNightAssistTap()
+                    } else {
+                        cam.flashEnabled.toggle()
+                    }
+                }
+            }
+            .padding(.horizontal, 2)
+
+            LazyVGrid(columns: cardColumns, spacing: 10) {
+                hubCard(
+                    icon: PanelTab.params.icon,
+                    title: "参数",
+                    subtitle: String(format: "%+.1f EV", Double(cam.slotStates[0].exposureBias)),
+                    tint: .yellow
+                ) { tab = .params }
+                hubCard(
+                    icon: PanelTab.filter.icon,
+                    title: "滤镜",
+                    subtitle: cam.cfg.filter.rawValue,
+                    tint: cam.cfg.filter == .original ? .white : .pink
+                ) { tab = .filter }
+                hubCard(
+                    icon: PanelTab.pip.icon,
+                    title: "双摄",
+                    subtitle: cam.cfg.layout.rawValue,
+                    tint: cam.cfg.layout != .single ? .yellow : .white
+                ) { tab = .pip }
+                hubCard(
+                    icon: PanelTab.settings.icon,
+                    title: "设置",
+                    subtitle: "\(cam.cfg.resolution.rawValue) · \(cam.cfg.fps) fps",
+                    tint: .white
+                ) { tab = .settings }
+            }
+
+            HStack(spacing: 10) {
+                Menu {
+                    Picker("画幅", selection: Binding(
+                        get: { cam.cfg.aspect },
+                        set: { newValue in
+                            if newValue != cam.cfg.aspect { HapticFeedback.play(.selection) }
+                            cam.cfg.aspect = newValue
                         }
-                    } label: {
-                        VStack(spacing: 5) {
-                            Image(systemName: item.icon)
-                                .font(.system(size: 19, weight: .semibold))
-                                .foregroundStyle(Color.white)
-                            Text(item.rawValue)
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(Color.white.opacity(0.9))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 54)
-                        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .background {
-                            GridTileGlass(cornerRadius: 16)
+                    )) {
+                        ForEach(CanvasAspect.allCases, id: \.self) { item in
+                            Text(item.rawValue).tag(item)
                         }
                     }
-                    .buttonStyle(LiquidGlassPressStyle())
+                } label: {
+                    menuCapsuleLabel(icon: "aspectratio", text: "画幅 \(cam.cfg.aspect.rawValue)")
+                }
+                .buttonStyle(.plain)
+
+                Menu {
+                    Picker("保存", selection: Binding(
+                        get: { cam.cfg.outputMode },
+                        set: { newValue in
+                            if newValue != cam.cfg.outputMode { HapticFeedback.play(.selection) }
+                            cam.cfg.outputMode = newValue
+                        }
+                    )) {
+                        ForEach(OutputMode.allCases, id: \.self) { item in
+                            Text(item.rawValue).tag(item)
+                        }
+                    }
+                } label: {
+                    menuCapsuleLabel(icon: "square.and.arrow.down", text: cam.cfg.outputMode.rawValue)
+                }
+                .buttonStyle(.plain)
+                .disabled(cam.isRecording)
+                .opacity(cam.isRecording ? 0.45 : 1)
+            }
+
+            HStack(spacing: 8) {
+                miniToggle(icon: "moon.fill", title: "弱光增亮", isOn: cam.cfg.lowLight) {
+                    cam.cfg.lowLight.toggle()
+                }
+                miniToggle(icon: "hand.raised.fill", title: "视频防抖", isOn: cam.cfg.stabilization, disabled: cam.isRecording) {
+                    cam.cfg.stabilization.toggle()
+                }
+                miniToggle(icon: "arrow.left.and.right", title: "前置镜像", isOn: cam.cfg.mirrorFront) {
+                    cam.cfg.mirrorFront.toggle()
                 }
             }
         }
-        .padding(.horizontal, 18)
-        .padding(.bottom, 16)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+    }
+
+    private func circleToggle(
+        icon: String,
+        label: String,
+        isOn: Bool,
+        disabled: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            guard !disabled else { return }
+            HapticFeedback.play(.selection)
+            action()
+        } label: {
+            VStack(spacing: 5) {
+                ZStack {
+                    Circle()
+                        .fill(isOn ? Color.white : Color.white.opacity(0.13))
+                    Image(systemName: icon)
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(isOn ? Color.black : Color.white)
+                }
+                .frame(width: 50, height: 50)
+                Text(label)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(isOn ? 0.95 : 0.62))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 70)
+            .contentShape(Rectangle())
+            .opacity(disabled ? 0.38 : 1)
+        }
+        .buttonStyle(LiquidGlassPressStyle())
+        .disabled(disabled)
+        .accessibilityLabel(label)
+    }
+
+    private func hubCard(
+        icon: String,
+        title: String,
+        subtitle: String,
+        tint: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            HapticFeedback.play(.selection)
+            action()
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .frame(width: 26, height: 26)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(Color.white)
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(Color.white.opacity(0.58))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 68)
+            .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+        .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.97))
+    }
+
+    private func menuCapsuleLabel(icon: String, text: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .semibold))
+            Text(text)
+                .font(.system(size: 12, weight: .medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Spacer(minLength: 2)
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(0.45))
+        }
+        .foregroundStyle(Color.white.opacity(0.92))
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity)
+        .frame(height: 40)
+        .background(Capsule().fill(Color.white.opacity(0.10)))
+    }
+
+    private func miniToggle(
+        icon: String,
+        title: String,
+        isOn: Bool,
+        disabled: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            guard !disabled else { return }
+            HapticFeedback.play(.selection)
+            action()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .foregroundStyle(isOn ? Color.yellow : Color.white.opacity(0.78))
+            .frame(maxWidth: .infinity)
+            .frame(height: 32)
+            .background(Capsule().fill(isOn ? Color.yellow.opacity(0.16) : Color.white.opacity(0.08)))
+            .contentShape(Capsule())
+            .opacity(disabled ? 0.4 : 1)
+        }
+        .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.96))
+        .disabled(disabled)
     }
 }
 
-/// Dedicated capture page: a compact 3×3 multi-grid of on/off camera controls.
 struct CaptureGridPage: View {
     @EnvironmentObject private var cam: CameraManager
     var isLandscape: Bool = false
@@ -454,9 +732,12 @@ struct CaptureGridPage: View {
     }
 }
 
-/// Settings landing page: 2×2 grid, each tile opens its own focused settings page.
+/// Settings landing page: iOS Settings grouped list with live value subtitles and chevrons.
 private struct SettingsHubPage: View {
+    @EnvironmentObject private var cam: CameraManager
     @Binding var tab: PanelTab
+    @AppStorage("dualcam.sound.enabled") private var cueSoundsEnabled = true
+    @AppStorage("dualcam.haptics.enabled") private var hapticsEnabled = true
 
     private let pages: [PanelTab] = [.settingsCapture, .sound, .interaction, .quickBar]
 
@@ -464,60 +745,85 @@ private struct SettingsHubPage: View {
         switch page {
         case .settingsCapture: return "拍摄规格"
         case .sound: return "提示音"
-        case .interaction: return "触感交互"
+        case .interaction: return "触感与交互"
         case .quickBar: return "快捷栏"
         default: return page.rawValue
         }
     }
 
+    private func detail(for page: PanelTab) -> String {
+        switch page {
+        case .settingsCapture: return "\(cam.cfg.resolution.rawValue) · \(cam.cfg.fps)fps"
+        case .sound: return cueSoundsEnabled ? "开启" : "关闭"
+        case .interaction: return hapticsEnabled ? "开启" : "关闭"
+        case .quickBar: return "自定义"
+        default: return ""
+        }
+    }
+
     var body: some View {
-        LazyVGrid(
-            columns: [
-                GridItem(.flexible(), spacing: 10),
-                GridItem(.flexible(), spacing: 10)
-            ],
-            spacing: 10
-        ) {
-            ForEach(pages, id: \.self) { page in
-                Button {
-                    HapticFeedback.play(.selection)
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
-                        tab = page
-                    }
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: page.icon)
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(Color.white)
-                            .frame(width: 34, height: 34)
-                            .background {
-                                Circle()
-                                    .fill(Color.white.opacity(0.10))
-                                    .overlay { Circle().stroke(Color.white.opacity(0.16), lineWidth: 0.7) }
-                            }
-                        Text(title(for: page))
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Color.white.opacity(0.92))
-                            .lineLimit(1)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 64)
-                    .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .background {
-                        GridTileGlass(cornerRadius: 16)
-                    }
+        VStack(alignment: .leading, spacing: 7) {
+            Text("相机偏好")
+                .font(.system(size: 12, weight: .regular))
+                .foregroundStyle(Color.white.opacity(0.50))
+                .padding(.horizontal, 12)
+
+            VStack(spacing: 0) {
+                ForEach(pages.indices, id: \.self) { index in
+                    settingsRow(page: pages[index], showsDivider: index < pages.count - 1)
                 }
-                .buttonStyle(LiquidGlassPressStyle())
             }
+            .background(
+                Color.white.opacity(0.09),
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
         }
         .padding(.top, 2)
-        .padding(.bottom, 6)
+        .padding(.bottom, 8)
+    }
+
+    private func settingsRow(page: PanelTab, showsDivider: Bool) -> some View {
+        Button {
+            HapticFeedback.play(.selection)
+            tab = page
+        } label: {
+            VStack(spacing: 0) {
+                HStack(spacing: 11) {
+                    Image(systemName: page.icon)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Color.white)
+                        .frame(width: 28, height: 28)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Color.white.opacity(0.16))
+                        )
+                    Text(title(for: page))
+                        .font(.system(size: 14.5, weight: .regular))
+                        .foregroundStyle(Color.white)
+                    Spacer(minLength: 6)
+                    Text(detail(for: page))
+                        .font(.system(size: 12.5, weight: .regular))
+                        .foregroundStyle(Color.white.opacity(0.50))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.30))
+                }
+                .padding(.horizontal, 12)
+                .frame(minHeight: 48)
+
+                if showsDivider {
+                    Rectangle()
+                        .fill(Color.white.opacity(0.08))
+                        .frame(height: 0.5)
+                        .padding(.leading, 51)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
-
-/// Focused capture-settings page (no long footer copy).
 private struct SettingsCapturePage: View {
     @EnvironmentObject private var cam: CameraManager
 

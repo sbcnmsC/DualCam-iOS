@@ -92,9 +92,7 @@ struct CameraScreen: View {
         Binding(
             get: { activePanelParameter },
             set: { name in
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
-                    selectPanelParameter(name)
-                }
+                selectParameterInPlace(name)
             }
         )
     }
@@ -117,20 +115,51 @@ struct CameraScreen: View {
         trimPanelStack()
     }
 
-    /// Parameter chip switches inside 参数 also enter the stack, so Back walks through
-    /// the exact parameter pages visited before it.
+    // NativeControlCenter v31: Apple native hub and sheet navigation
+    /// TopBar shortcut opens 参数. Entering from another page pushes one real route;
+    /// switching while already inside 参数 updates the current route without stacking.
     private func selectPanelParameter(_ name: String) {
         selectedQuickParameterName = name
-        if panelStack.last?.tab == .params && activePanelParameter == name { return }
-        panelStack.append(PanelRoute(tab: .params, parameter: name))
-        trimPanelStack()
+        if panelStack.last?.tab == .params {
+            if activePanelParameter != name {
+                panelStack[panelStack.count - 1] = PanelRoute(tab: .params, parameter: name)
+            }
+            return
+        }
+        if panelStack.isEmpty {
+            panelStack = [PanelRoute(tab: .params, parameter: name)]
+        } else {
+            panelStack.append(PanelRoute(tab: .params, parameter: name))
+            trimPanelStack()
+        }
     }
 
-    /// One Back press = pop exactly one route. Popping the last route naturally empties
-    /// the stack, which closes the panel and returns to the viewfinder we came from.
+    /// In-page parameter chip selection: replaces the current 参数 route in place with no
+    /// navigation push and no full-panel spring bounce. Back pops straight to whichever
+    /// screen opened 参数 (home hub, settings, or viewfinder).
+    private func selectParameterInPlace(_ name: String) {
+        selectedQuickParameterName = name
+        if panelStack.last?.tab == .params {
+            if activePanelParameter != name {
+                panelStack[panelStack.count - 1] = PanelRoute(tab: .params, parameter: name)
+            }
+        } else if panelStack.isEmpty {
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.88)) {
+                panelStack = [PanelRoute(tab: .params, parameter: name)]
+            }
+        } else {
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
+                panelStack.append(PanelRoute(tab: .params, parameter: name))
+                trimPanelStack()
+            }
+        }
+    }
+
+    /// Native navigation pop: remove only the top page. Popping the last route closes the
+    /// panel and returns to the viewfinder that was underneath it.
     private func goBackPanel() {
         guard !panelStack.isEmpty else { return }
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
             panelStack.removeLast()
             if let top = panelStack.last, top.tab == .params, let parameter = top.parameter {
                 selectedQuickParameterName = parameter
@@ -138,10 +167,11 @@ struct CameraScreen: View {
         }
     }
 
-    /// Explicit close (X button or blank-area tap): close the panel completely.
+    /// Sheet dismissal (close button, swipe-down, blank tap or right-dock toggle): closes
+    /// the panel directly back to the viewfinder in one smooth motion.
     private func closePanel() {
         guard !panelStack.isEmpty else { return }
-        withAnimation(.easeInOut(duration: 0.22)) {
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.90)) {
             panelStack.removeAll()
         }
     }
@@ -439,7 +469,7 @@ struct CameraScreen: View {
                                 }
                             }
                         )
-                            .transition(.move(edge: .bottom).combined(with: .opacity).combined(with: .scale(scale: 0.94, anchor: .bottom)))
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
 
                     BottomBar(
@@ -452,7 +482,7 @@ struct CameraScreen: View {
                         iconRotationDegrees: iconRotationDegrees,
                         onParamsButtonTap: {
                             if showPanel {
-                                goBackPanel()
+                                closePanel()
                             } else {
                                 openPanelHub()
                             }
@@ -648,7 +678,7 @@ struct CameraScreen: View {
             }
         }
         .statusBarHidden(true)
-        .animation(.easeInOut(duration: 0.22), value: showPanel)
+        .animation(.spring(response: 0.36, dampingFraction: 0.88), value: showPanel)
         .sheet(item: $wirelessSheetRoute, onDismiss: {
             // Pairing remains separate from mode selection. A mode chosen by long-press
             // is resumed immediately after the safety-code sheet finishes.
