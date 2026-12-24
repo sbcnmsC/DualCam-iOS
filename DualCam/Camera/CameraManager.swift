@@ -211,6 +211,9 @@ final class CameraManager: NSObject, ObservableObject {
     private let sessionQueue = DispatchQueue(label: "dualcam.session")
     /// A 路（主渲染）队列：合成、预览、写录都在这里。
     private let videoQueue = DispatchQueue(label: "dualcam.video", qos: .userInteractive)
+    /// Dedicated serial queue for preview GPU rendering and AVSampleBufferDisplayLayer enqueueing.
+    /// All previewPool/displayLayer/displayFormat mutations run on this queue exclusively.
+    private let previewQueue = DispatchQueue(label: "dualcam.preview.render", qos: .userInteractive)
     /// Full-resolution composite encoding can be much slower than preview rendering.
     /// Keep it off the capture callback queue and cap in-flight frames to bound latency/memory.
     private let compositeRenderQueue = DispatchQueue(label: "dualcam.composite.render", qos: .userInitiated)
@@ -246,6 +249,10 @@ final class CameraManager: NSObject, ObservableObject {
     private static let highResolutionCaptureTimeout: TimeInterval = 8
     private let audioOutput = AVCaptureAudioDataOutput()
     private let ciContext = CIContext(options: [.cacheIntermediates: false, .highQualityDownsample: true])
+    // CameraPerformance v34: pipelined shutter, dedicated render contexts, nonblocking preview
+    /// Separate Core Image context for still-photo decode/composition/JPEG encoding so heavy
+    /// post-capture encoding never blocks the preview render context's internal serialization.
+    private let stillCIContext = CIContext(options: [.cacheIntermediates: false])
     /// 缩略图专用，和实时渲染互不干扰。
     private let thumbContext = CIContext(options: [.cacheIntermediates: false])
     private let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
@@ -291,6 +298,13 @@ final class CameraManager: NSObject, ObservableObject {
     // 只在 videoQueue 上访问：预览像素缓冲池与显示格式缓存
     private var previewPool: CVPixelBufferPool?
     private var previewPoolSize = CGSize.zero
+    /// Newest-frame-wins pending slot for idle preview rendering (all accesses under previewPendingLock).
+    private let previewPendingLock = NSLock()
+    private var pendingPreviewFrame: (image: CIImage, width: Int, height: Int, time: CMTime)? = nil
+    private var previewRenderScheduled = false
+    /// Monotonic sequence guarding against out-of-order async thumbnail updates on main.
+    private var thumbSeq: UInt64 = 0
+    private var appliedThumbSeq: UInt64 = 0
     private var displayFormat: CMVideoFormatDescription?
     private var displayFormatSize = CGSize.zero
     private var sharedFPS = 30
@@ -571,7 +585,7 @@ final class CameraManager: NSObject, ObservableObject {
             let prepared = makeNativePhotoSettings(
                 for: pOut,
                 dimensions: dims,
-                prioritization: .quality,
+                prioritization: .balanced,
                 flashMode: .off
             )
             pOut.setPreparedPhotoSettingsArray([prepared], completionHandler: nil)
@@ -923,7 +937,7 @@ final class CameraManager: NSObject, ObservableObject {
 
             // Flush the previous-size sample buffers once; subsequent frames rebuild the pool
             // at the new aspect and avoid a stale portrait frame flashing into landscape.
-            self.videoQueue.async {
+            self.previewQueue.async {
                 self.displayLayer.flush()
                 self.displayFormat = nil
                 self.displayFormatSize = .zero
@@ -1031,12 +1045,15 @@ final class CameraManager: NSObject, ObservableObject {
                 scaleX: pw / renderCanvas.width,
                 y: ph / renderCanvas.height
             ))
-        if let buffer = renderPreviewBuffer(previewImage, width: Int(pw), height: Int(ph)) {
-            // Fan out this exact preview buffer: composition, PiP/split, crop/aspect and filter
-            // have already been applied. The sink must return immediately and never block videoQueue.
-            compositedFrameSource.publish(buffer, presentationTime: pts)
-            display(buffer)
-        }
+        // GPU render and display enqueue run on previewQueue. Idle preview keeps only the newest
+        // pending frame so camera capture callbacks never block on GPU work or build latency.
+        enqueuePreviewRender(
+            previewImage,
+            width: Int(pw),
+            height: Int(ph),
+            immediate: needsFullResolution,
+            time: pts
+        )
 
         // Filter thumbnails are generated once per panel opening, on a separate low-priority queue.
         if beginThumbs() {
@@ -1109,6 +1126,52 @@ final class CameraManager: NSObject, ObservableObject {
         CVPixelBufferPoolCreate(nil, poolAttrs as CFDictionary, attrs as CFDictionary, &pool)
         previewPool = pool
         previewPoolSize = CGSize(width: width, height: height)
+    }
+
+    /// Must be called from videoQueue / videoQueueB (never from previewQueue).
+    private func enqueuePreviewRender(
+        _ image: CIImage,
+        width: Int,
+        height: Int,
+        immediate: Bool,
+        time: CMTime
+    ) {
+        if immediate {
+            // Recording and Live Photo motion previews keep synchronous per-frame ordering.
+            previewQueue.sync {
+                self.renderAndPresentPreview(image, width: width, height: height, time: time)
+            }
+            return
+        }
+
+        previewPendingLock.lock()
+        pendingPreviewFrame = (image: image, width: width, height: height, time: time)
+        let shouldSchedule = !previewRenderScheduled
+        previewRenderScheduled = true
+        previewPendingLock.unlock()
+        guard shouldSchedule else { return }
+
+        previewQueue.async { [weak self] in
+            guard let self = self else { return }
+            while true {
+                self.previewPendingLock.lock()
+                guard let next = self.pendingPreviewFrame else {
+                    self.previewRenderScheduled = false
+                    self.previewPendingLock.unlock()
+                    break
+                }
+                self.pendingPreviewFrame = nil
+                self.previewPendingLock.unlock()
+                self.renderAndPresentPreview(next.image, width: next.width, height: next.height, time: next.time)
+            }
+        }
+    }
+
+    /// Runs exclusively on previewQueue.
+    private func renderAndPresentPreview(_ image: CIImage, width: Int, height: Int, time: CMTime) {
+        guard let buffer = renderPreviewBuffer(image, width: width, height: height) else { return }
+        compositedFrameSource.publish(buffer, presentationTime: time)
+        display(buffer)
     }
 
     private func renderPreviewBuffer(_ image: CIImage, width: Int, height: Int) -> CVPixelBuffer? {
@@ -1242,7 +1305,7 @@ final class CameraManager: NSObject, ObservableObject {
     private func withDeviceCoalesced(
         _ slot: Int,
         key: String,
-        minimumInterval: TimeInterval = 1.0 / 30.0,
+        minimumInterval: TimeInterval = 1.0 / 40.0,
         _ body: @escaping (AVCaptureDevice) -> Void
     ) {
         sessionQueue.async { [weak self] in
@@ -1288,7 +1351,10 @@ final class CameraManager: NSObject, ObservableObject {
     func applyZoom(_ slot: Int) {
         let z = slotStates[slot].zoom
         withDeviceCoalesced(slot, key: "zoom", minimumInterval: 1.0 / 60.0) { d in
-            d.videoZoomFactor = min(max(z, 1), d.activeFormat.videoMaxZoomFactor)
+            let targetZoom = min(max(z, 1), d.activeFormat.videoMaxZoomFactor)
+            if abs(d.videoZoomFactor - targetZoom) > 0.0005 {
+                d.videoZoomFactor = targetZoom
+            }
         }
     }
 
@@ -1296,11 +1362,13 @@ final class CameraManager: NSObject, ObservableObject {
         let s = slotStates[slot]
         withDeviceCoalesced(slot, key: "focus") { d in
             if s.manualFocus, d.isLockingFocusWithCustomLensPositionSupported {
-                d.setFocusModeLocked(lensPosition: s.lensPosition, completionHandler: nil)
+                if d.focusMode != .locked || abs(d.lensPosition - s.lensPosition) > 0.001 {
+                    d.setFocusModeLocked(lensPosition: s.lensPosition, completionHandler: nil)
+                }
             } else if s.locked, d.isFocusModeSupported(.locked) {
-                d.focusMode = .locked
+                if d.focusMode != .locked { d.focusMode = .locked }
             } else if d.isFocusModeSupported(.continuousAutoFocus) {
-                d.focusMode = .continuousAutoFocus
+                if d.focusMode != .continuousAutoFocus { d.focusMode = .continuousAutoFocus }
             }
         }
     }
@@ -1314,23 +1382,30 @@ final class CameraManager: NSObject, ObservableObject {
                 let minD = max(CMTimeGetSeconds(f.minExposureDuration), 1.0 / 8000.0)
                 let maxD = max(min(CMTimeGetSeconds(f.maxExposureDuration), CMTimeGetSeconds(d.activeVideoMaxFrameDuration)), minD * 2)
                 let seconds = minD * pow(maxD / minD, s.shutter)
-                d.setExposureModeCustom(duration: CMTimeMakeWithSeconds(seconds, preferredTimescale: 1_000_000),
-                                        iso: iso, completionHandler: nil)
+                let changed = d.exposureMode != .custom
+                    || abs(Double(d.ISO) - Double(iso)) > 0.5
+                    || abs(CMTimeGetSeconds(d.exposureDuration) - seconds) > seconds * 0.0005
+                if changed {
+                    d.setExposureModeCustom(duration: CMTimeMakeWithSeconds(seconds, preferredTimescale: 1_000_000),
+                                            iso: iso, completionHandler: nil)
+                }
             } else if s.locked, d.isExposureModeSupported(.locked) {
-                d.exposureMode = .locked
+                if d.exposureMode != .locked { d.exposureMode = .locked }
             } else {
-                if d.isExposureModeSupported(.continuousAutoExposure) {
+                if d.isExposureModeSupported(.continuousAutoExposure), d.exposureMode != .continuousAutoExposure {
                     d.exposureMode = .continuousAutoExposure
                 }
                 let bias = min(max(s.exposureBias, d.minExposureTargetBias), d.maxExposureTargetBias)
-                d.setExposureTargetBias(bias, completionHandler: nil)
+                if abs(d.exposureTargetBias - bias) > 0.005 {
+                    d.setExposureTargetBias(bias, completionHandler: nil)
+                }
             }
         }
     }
 
     func applyWhiteBalance(_ slot: Int) {
         let s = slotStates[slot]
-        withDeviceCoalesced(slot, key: "white-balance") { d in
+        withDeviceCoalesced(slot, key: "white-balance", minimumInterval: 1.0 / 40.0) { d in
             if s.manualWB, d.isLockingWhiteBalanceWithCustomDeviceGainsSupported {
                 let tt = AVCaptureDevice.WhiteBalanceTemperatureAndTintValues(temperature: s.temperature, tint: s.tint)
                 var gains = d.deviceWhiteBalanceGains(for: tt)
@@ -1339,7 +1414,8 @@ final class CameraManager: NSObject, ObservableObject {
                 gains.greenGain = min(max(gains.greenGain, 1), m)
                 gains.blueGain = min(max(gains.blueGain, 1), m)
                 d.setWhiteBalanceModeLocked(with: gains, completionHandler: nil)
-            } else if d.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
+            } else if d.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance),
+                      d.whiteBalanceMode != .continuousAutoWhiteBalance {
                 d.whiteBalanceMode = .continuousAutoWhiteBalance
             }
         }
@@ -1856,6 +1932,7 @@ final class CameraManager: NSObject, ObservableObject {
         // no separate high-resolution session, no preview interruption.
         isCapturingPhoto = true
         captureStatus = nil
+        let thumbToken = nextThumbToken()
         let fallbackFrames = snapshotFallbackFrames()
         let slots = captureConfig.layout == .single ? [primarySlot] : [primarySlot, 1 - primarySlot]
         let rearFlashSlot: Int? = {
@@ -1873,19 +1950,25 @@ final class CameraManager: NSObject, ObservableObject {
             slots: slots,
             flashSlot: rearFlashSlot,
             completion: { highResolutionPhotos in
+                // Release shutter immediately once native stills are captured; composition,
+                // JPEG encoding and archive writes continue pipelined on background queues.
+                DispatchQueue.main.async {
+                    self.isCapturingPhoto = false
+                    self.captureStatus = nil
+                }
                 let isDualLayout = captureConfig.layout != .single
                 // Give the gallery button instant feedback from the native main still;
                 // processed/composite encoding and disk archiving continue off-thread.
                 if !captureConfig.outputMode.savesComposite, let mainPhoto = highResolutionPhotos[primarySlot] {
                     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                        self?.setThumb(data: mainPhoto)
+                        self?.setThumb(data: mainPhoto, token: thumbToken)
                     }
                 }
                 // Do image composition and JPEG encoding off the main thread. A composite
                 // uses the native still from the displayed main camera and the other camera's
                 // native still (or latest video frame fallback), retaining detail.
                 self.compositeRenderQueue.async {
-                        var datas: [Data] = []
+                    var datas: [Data] = []
                     var compositeDatas: [Data] = []
                     var compositePrimaryDatas: [Data?] = []
                     var compositeSecondaryDatas: [Data?] = []
@@ -1950,7 +2033,7 @@ final class CameraManager: NSObject, ObservableObject {
                         ? (compositeDatas.last ?? datas.last)
                         : datas.last
                     if let galleryPreviewData {
-                        self.setThumb(data: galleryPreviewData)
+                        self.setThumb(data: galleryPreviewData, token: thumbToken)
                     }
                     DispatchQueue.main.async {
                         guard !datas.isEmpty else {
@@ -2336,7 +2419,7 @@ final class CameraManager: NSObject, ObservableObject {
         let settings = makeNativePhotoSettings(
             for: output,
             dimensions: dims,
-            prioritization: batch.isBurst ? .balanced : .quality,
+            prioritization: .balanced,
             flashMode: flashMode
         )
 
@@ -2642,11 +2725,7 @@ final class CameraManager: NSObject, ObservableObject {
         }
         let orderedSlots = [primarySlot, 1 - primarySlot].filter { needed.contains($0) }
 
-        DispatchQueue.main.async {
-            self.isCapturingPhoto = true
-            self.captureStatus = "高清实况处理中…"
-        }
-
+        // Upgrade Live Photo stills in the background without locking the shutter for the user.
         captureNativeSessionStills(slots: orderedSlots, flashSlot: nil) { [weak self] photos in
             guard let self = self else { return }
             self.compositeRenderQueue.async {
@@ -2677,10 +2756,6 @@ final class CameraManager: NSObject, ObservableObject {
                         }
                     }
                 }
-                DispatchQueue.main.async {
-                    self.isCapturingPhoto = false
-                    self.captureStatus = nil
-                }
                 completion(upgraded)
             }
         }
@@ -2690,7 +2765,7 @@ final class CameraManager: NSObject, ObservableObject {
         // PhotoSpeed v25: 0.95 is visually transparent for camera output and much faster /
         // lighter to encode than 0.99 on 12–48 MP frames.
         let key = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
-        return ciContext.jpegRepresentation(of: image, colorSpace: srgb, options: [key: 0.95])
+        return stillCIContext.jpegRepresentation(of: image, colorSpace: srgb, options: [key: 0.95])
     }
 
     /// 读取 JPEG 的像素尺寸，用于保存成功后的提示（如「8064×6048」）。
@@ -2705,7 +2780,7 @@ final class CameraManager: NSObject, ObservableObject {
 
     /// 实况照片的静态图（含高清升级后的静态帧）：JPEG 的 Apple MakerNote 里写入与视频相同的 content identifier。
     private func jpegWithIdentifier(_ image: CIImage, id: String) -> Data? {
-        guard let cg = ciContext.createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: srgb) else {
+        guard let cg = stillCIContext.createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: srgb) else {
             return nil
         }
         let data = NSMutableData()
@@ -2723,7 +2798,16 @@ final class CameraManager: NSObject, ObservableObject {
         return data as Data
     }
 
-    private func setThumb(data: Data) {
+    private func nextThumbToken() -> UInt64 {
+        lock.lock()
+        thumbSeq &+= 1
+        let token = thumbSeq
+        lock.unlock()
+        return token
+    }
+
+    private func setThumb(data: Data, token: UInt64? = nil) {
+        let seq = token ?? nextThumbToken()
         // ImageIO decodes straight to a small bitmap. UIImage(data:) would decode the whole
         // 12–48 MP photo first, which is a large allocation just to draw a 160 px corner button.
         let options: [CFString: Any] = [
@@ -2741,7 +2825,12 @@ final class CameraManager: NSObject, ObservableObject {
         } else {
             return
         }
-        DispatchQueue.main.async { self.lastThumb = thumb }
+        DispatchQueue.main.async {
+            if seq >= self.appliedThumbSeq {
+                self.appliedThumbSeq = seq
+                self.lastThumb = thumb
+            }
+        }
     }
 
     private var compositeArchiveDirectory: URL {
@@ -3244,11 +3333,18 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapture
     }
 }
 
-/// Retained until the single-camera still request fully completes, including final JPEG delivery.
+/// Retained until the still request fully completes. AVFoundation calls photo delegate methods on
+/// the main thread, so only lightweight references are retained there and fileDataRepresentation()
+/// extraction runs on a concurrent background queue for parallel, main-thread-free JPEG delivery.
 private final class HighResolutionPhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
+    private static let extractionQueue = DispatchQueue(
+        label: "dualcam.photo.data",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
     private let stateLock = NSLock()
     private let onFinished: (Int64, Data?, Error?) -> Void
-    private var photoData: Data?
+    private var capturedPhoto: AVCapturePhoto?
 
     init(onFinished: @escaping (Int64, Data?, Error?) -> Void) {
         self.onFinished = onFinished
@@ -3258,9 +3354,8 @@ private final class HighResolutionPhotoCaptureDelegate: NSObject, AVCapturePhoto
     func photoOutput(_ output: AVCapturePhotoOutput,
                      didFinishProcessingPhoto photo: AVCapturePhoto,
                      error: Error?) {
-        let data = error == nil ? photo.fileDataRepresentation() : nil
         stateLock.lock()
-        photoData = data
+        capturedPhoto = (error == nil) ? photo : nil
         stateLock.unlock()
     }
 
@@ -3268,9 +3363,14 @@ private final class HighResolutionPhotoCaptureDelegate: NSObject, AVCapturePhoto
                      didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,
                      error: Error?) {
         stateLock.lock()
-        let data = photoData
+        let photo = capturedPhoto
+        capturedPhoto = nil
         stateLock.unlock()
-        onFinished(resolvedSettings.uniqueID, error == nil ? data : nil, error)
+        let requestID = resolvedSettings.uniqueID
+        Self.extractionQueue.async { [onFinished] in
+            let data = (error == nil) ? photo?.fileDataRepresentation() : nil
+            onFinished(requestID, data, error)
+        }
     }
 }
 
