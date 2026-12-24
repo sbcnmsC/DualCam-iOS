@@ -1,5 +1,5 @@
 # build pass 21: native Apple Liquid Glass retry
-# pass25 retry 3: macos-26 runner pool
+# pass25 retry 4: macos-26-intel runner pool
 name: Build IPA Xcode26
 
 on:
@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 70
     env:
       APP_NAME: DualCam
