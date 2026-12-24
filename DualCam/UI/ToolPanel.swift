@@ -317,6 +317,7 @@ private struct ControlCenterHubGrid: View {
                         }
                         .frame(maxWidth: .infinity)
                         .frame(height: 54)
+                        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                         .background {
                             GridTileGlass(cornerRadius: 16)
                         }
@@ -440,6 +441,7 @@ struct CaptureGridPage: View {
             }
             .frame(maxWidth: .infinity)
             .frame(height: 58)
+            .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
             .background {
                 GridTileGlass(active: active, activeColor: .yellow, cornerRadius: 13)
             }
@@ -499,6 +501,7 @@ private struct SettingsHubPage: View {
                     .padding(.horizontal, 12)
                     .frame(maxWidth: .infinity)
                     .frame(height: 64)
+                    .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .background {
                         GridTileGlass(cornerRadius: 16)
                     }
@@ -1410,7 +1413,7 @@ private struct NativeSettingsToggle: View {
     }
 }
 
-/// 菜单选择行：左侧标题，右侧系统蓝当前值与上下箭头，贴近 iOS 设置里的选项行。
+/// 菜单选择行：整行都可点击，右侧显示当前值与上下箭头，贴近 iOS 设置里的选项行。
 private struct NativeSettingsPickerRow<Value: Hashable>: View {
     let title: String
     let options: [(value: Value, label: String)]
@@ -1418,23 +1421,45 @@ private struct NativeSettingsPickerRow<Value: Hashable>: View {
     var disabled = false
     var showsDivider = true
 
+    private var selectedLabel: String {
+        options.first(where: { $0.value == selection })?.label ?? ""
+    }
+
     var body: some View {
         NativeSettingsRow(showsDivider: showsDivider) {
-            HStack(spacing: 8) {
-                Text(title)
-                    .font(.system(size: 15))
-                    .foregroundStyle(Color(uiColor: .label))
-                Spacer(minLength: 4)
-                Picker(title, selection: $selection) {
-                    ForEach(options.indices, id: \.self) { index in
-                        Text(options[index].label).tag(options[index].value)
+            Menu {
+                ForEach(options.indices, id: \.self) { index in
+                    Button {
+                        selection = options[index].value
+                    } label: {
+                        if options[index].value == selection {
+                            Label(options[index].label, systemImage: "checkmark")
+                        } else {
+                            Text(options[index].label)
+                        }
                     }
                 }
-                .pickerStyle(.menu)
-                .labelsHidden()
-                .tint(Color(uiColor: .systemBlue))
-                .disabled(disabled)
+            } label: {
+                HStack(spacing: 8) {
+                    Text(title)
+                        .font(.system(size: 15))
+                        .foregroundStyle(Color(uiColor: .label))
+                    Spacer(minLength: 4)
+                    Text(selectedLabel)
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(Color(uiColor: .systemBlue))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color(uiColor: .tertiaryLabel))
+                }
+                .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .disabled(disabled)
+            .opacity(disabled ? 0.45 : 1)
+            .accessibilityLabel("\(title)，\(selectedLabel)")
         }
     }
 }

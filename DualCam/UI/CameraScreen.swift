@@ -2300,13 +2300,13 @@ struct BottomBar: View {
                 cam.captureMode = cam.captureMode == .photo ? .video : .photo
             }
         } label: {
-            Image(systemName: cam.captureMode == .photo ? "video.fill" : "camera.fill")
+            Image(systemName: cam.captureMode == .photo ? "video" : "camera")
                 .contentTransition(.symbolEffect(.replace))
                 .rotationEffect(.degrees(iconRotationDegrees))
                 .animation(.smooth(duration: 0.28), value: iconRotationDegrees)
                 .animation(.easeInOut(duration: 0.18), value: cam.captureMode)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(cam.captureMode == .photo ? Color.white : Color.red)
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(Color.white)
                 .frame(width: sideButtonSize, height: sideButtonSize)
                 .liquidGlassCircle(prominence: 1, interactive: true)
                 .contentShape(Circle())
@@ -2389,36 +2389,29 @@ struct ThumbnailButton: View {
             HapticFeedback.play(.button)
             action()
         } label: {
-            ZStack(alignment: .bottomTrailing) {
-                Group {
-                    if let img = cam.lastThumb {
-                        Image(uiImage: img).resizable().scaledToFill()
-                    } else {
-                        Color.clear
-                            .overlay {
-                                Image(systemName: "photo.on.rectangle.angled")
-                                    .rotationEffect(.degrees(iconRotationDegrees))
-                                    .animation(.smooth(duration: 0.28), value: iconRotationDegrees)
-                                    .font(.system(size: 20, weight: .medium))
-                                    .foregroundStyle(Color.white.opacity(0.85))
-                            }
-                    }
+            ZStack {
+                if let img = cam.lastThumb {
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Color.clear
+                    Image(systemName: "photo.on.rectangle")
+                        .rotationEffect(.degrees(iconRotationDegrees))
+                        .animation(.smooth(duration: 0.28), value: iconRotationDegrees)
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.9))
                 }
-                .frame(width: 48, height: 48)
-                .clipShape(Circle())
-                .overlay(Circle().strokeBorder(Color.white.opacity(0.3), lineWidth: 1))
-                .liquidGlassCircle(prominence: 0.85, interactive: true)
-
-                Image(systemName: "square.stack")
-                    .rotationEffect(.degrees(iconRotationDegrees))
-                    .animation(.smooth(duration: 0.28), value: iconRotationDegrees)
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 19, height: 19)
-                    .background(Color.black.opacity(0.78), in: Circle())
-                    .offset(x: 3, y: 1)
             }
             .frame(width: 48, height: 48)
+            .clipShape(Circle())
+            .overlay {
+                Circle().strokeBorder(
+                    Color.white.opacity(cam.lastThumb == nil ? 0.24 : 0.32),
+                    lineWidth: 0.8
+                )
+            }
+            .liquidGlassCircle(prominence: 0.85, interactive: true)
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -2447,34 +2440,37 @@ struct ThumbnailButton: View {
     }
 }
 
-/// 焦段条：.5  1×  2  5。支持点按与横向滑动切换；横向拖动超过阈值才切换焦段，避免误触。
-struct ZoomChips: View { // ZoomScrub v18: liquid lens
+/// 焦段条：.5  1×  2  5。液态滑块实时跟随手指，松手后才切换镜头并回弹归位。
+// ZoomScrub v18: liquid lens
+struct ZoomChips: View { // ZoomScrub v22: direct-follow liquid lens
     @EnvironmentObject private var cam: CameraManager
     @State private var pressedIndex: Int? = nil
     @State private var didCrossDragThreshold = false
-    @State private var lastCommittedIndex: Int? = nil
-    // Liquid lens state: follows the finger continuously, stretches while travelling, then
-    // springs onto the chosen zoom stop on release.
+    // Liquid lens state. During the drag the blob is placed directly at the finger
+    // position with no implicit animation; only release springs onto the chosen stop.
     @State private var dragX: CGFloat? = nil
     @State private var dragStretch: CGFloat = 0
 
-    private let slotSize: CGFloat = 44
+    private let slotSize: CGFloat = 48
     private let barPadding: CGFloat = 4
-    private let dragThreshold: CGFloat = 8
+    private let dragThreshold: CGFloat = 6
 
     var body: some View {
         let stops = cam.zoomStops
         let current = cam.displayZoom(slot: 0)
         let active = activeIndex(stops: stops, current: current)
         let highlighted = pressedIndex ?? active
+        let isDragging = dragX != nil
         HStack(spacing: 0) {
             ForEach(Array(stops.enumerated()), id: \.element.id) { index, stop in
                 let selected = index == highlighted
-                Text(selected ? selectedText(stop: stop, current: current) : plainText(stop.value))
+                Text(selected
+                     ? selectedText(stop: stop, current: current, dragging: isDragging)
+                     : plainText(stop.value))
                     .font(.system(size: selected ? 14 : 13, weight: .semibold))
                     .foregroundStyle(selected ? Color.yellow : Color.white)
                     .frame(width: slotSize, height: slotSize)
-                    .contentShape(Circle())
+                    .contentShape(Rectangle())
             }
         }
         .padding(barPadding)
@@ -2483,39 +2479,42 @@ struct ZoomChips: View { // ZoomScrub v18: liquid lens
                 let fallbackIndex = CGFloat(active ?? 0)
                 let restingX = barPadding + slotSize * (fallbackIndex + 0.5)
                 let blobX = dragX ?? restingX
-                let stretch = min(dragStretch, 10)
-                let blobWidth = slotSize - 3 + stretch
-                let blobHeight = slotSize - 3 - stretch * 0.45
+                let stretch = min(dragStretch, 9)
+                let blobWidth = slotSize - 5 + stretch
+                let blobHeight = slotSize - 5 - stretch * 0.42
                 ZStack {
-                    // Frosted mover: translucent tint over the parent material instead of a
-                    // second backdrop blur, so dragging the lens stays at full frame rate.
+                    // Single light highlight layer over the native glass capsule. No backdrop blur,
+                    // shadow or gradient tint here, so per-frame motion stays glued to the finger.
                     Capsule()
                         .fill(
                             LinearGradient(
                                 colors: [
                                     Color.white.opacity(0.30),
-                                    LiquidGlassOptics.darkTint.opacity(0.16),
-                                    Color.white.opacity(0.10)
+                                    LiquidGlassOptics.darkTint.opacity(0.14),
+                                    Color.white.opacity(0.08)
                                 ],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
                         )
                     Capsule()
-                        .fill(Color.white.opacity(0.06))
+                        .fill(Color.white.opacity(0.05))
                     Capsule()
                         .stroke(Color.white.opacity(0.58), lineWidth: 0.9)
                 }
                 .frame(width: blobWidth, height: blobHeight)
-                .scaleEffect(y: dragX == nil ? 1 : 0.97)
+                .scaleEffect(y: isDragging ? 0.97 : 1)
                 .position(x: blobX, y: geo.size.height / 2)
+                // While dragging: no animation, so the lens renders on the exact touch point.
+                // On release dragX becomes nil and this spring pulls it onto the chosen stop.
                 .animation(
-                    dragX == nil
-                        ? .spring(response: 0.34, dampingFraction: 0.68)
-                        : .interactiveSpring(response: 0.16, dampingFraction: 0.84),
+                    isDragging ? nil : Animation.spring(response: 0.32, dampingFraction: 0.72),
                     value: blobX
                 )
-                .animation(.spring(response: 0.28, dampingFraction: 0.7), value: stretch)
+                .animation(
+                    isDragging ? nil : Animation.spring(response: 0.28, dampingFraction: 0.72),
+                    value: dragStretch
+                )
             }
         }
         .liquidGlassCapsule(prominence: 1.0)
@@ -2529,7 +2528,7 @@ struct ZoomChips: View { // ZoomScrub v18: liquid lens
         .allowsHitTesting(!cam.isRecording && !stops.isEmpty)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("焦距")
-        .accessibilityValue(active.map { selectedText(stop: stops[$0], current: current) } ?? "")
+        .accessibilityValue(active.map { selectedText(stop: stops[$0], current: current, dragging: false) } ?? "")
         .accessibilityAdjustableAction { direction in
             guard !cam.isRecording, !stops.isEmpty else { return }
             let currentIndex = active ?? 0
@@ -2560,27 +2559,25 @@ struct ZoomChips: View { // ZoomScrub v18: liquid lens
         guard !stops.isEmpty else { return }
         if pressedIndex == nil {
             pressedIndex = index(at: value.startLocation, count: stops.count)
-            dragX = clampedX(value.startLocation.x, count: stops.count)
-            dragStretch = 0
             didCrossDragThreshold = false
-            lastCommittedIndex = nil
         }
-        if abs(value.translation.width) > dragThreshold {
-            didCrossDragThreshold = true
-        }
-        guard didCrossDragThreshold else { return }
-        let idx = index(at: value.location, count: stops.count)
-        pressedIndex = idx
+        // Visual tracking is unconditional and unanimated: the blob is always under the finger,
+        // even for the first few points of movement before the stop-switch threshold is crossed.
         let nextX = clampedX(value.location.x, count: stops.count)
-        if let previousX = dragX {
-            // Momentum-like stretch: fast travel draws the glass into a capsule, stopping lets
-            // it relax back into a circle without needing a timer.
-            dragStretch = min(max(dragStretch * 0.5 + abs(nextX - previousX) * 0.7, 0), 10)
-        }
         dragX = nextX
-        guard idx != lastCommittedIndex else { return }
-        lastCommittedIndex = idx
-        cam.selectStop(stops[idx])
+
+        let travel = abs(value.translation.width)
+        guard travel > dragThreshold else {
+            dragStretch = 0
+            return
+        }
+        didCrossDragThreshold = true
+        let idx = index(at: value.location, count: stops.count)
+        if idx != pressedIndex {
+            pressedIndex = idx
+            HapticFeedback.play(.selection)
+        }
+        dragStretch = min(travel * 0.12, 9)
     }
 
     private func handleEnded(_ value: DragGesture.Value, stops: [ZoomStop]) {
@@ -2589,16 +2586,12 @@ struct ZoomChips: View { // ZoomScrub v18: liquid lens
             dragX = nil
             dragStretch = 0
             didCrossDragThreshold = false
-            lastCommittedIndex = nil
         }
         guard !stops.isEmpty else { return }
-        let idx: Int
-        if didCrossDragThreshold {
-            idx = index(at: value.location, count: stops.count)
-        } else {
-            idx = index(at: value.startLocation, count: stops.count)
-        }
-        guard idx != lastCommittedIndex else { return }
+        let pointX = didCrossDragThreshold ? value.location.x : value.startLocation.x
+        let idx = index(at: CGPoint(x: pointX, y: value.location.y), count: stops.count)
+        // Commit once on lift. Switching lenses rebuilds the capture session, so doing it
+        // mid-drag was what made the old liquid control lag behind the finger.
         cam.selectStop(stops[idx])
     }
 
@@ -2609,8 +2602,12 @@ struct ZoomChips: View { // ZoomScrub v18: liquid lens
         return best
     }
     private func plainText(_ value: CGFloat) -> String { value < 1 ? ".5" : "\(Int(value))" }
-    private func selectedText(stop: ZoomStop, current: CGFloat) -> String {
+    private func selectedText(stop: ZoomStop, current: CGFloat, dragging: Bool) -> String {
+        if dragging { return stopText(stop.value) }
         let value = abs(stop.value - current) < 0.05 ? stop.value : current
+        return stopText(value)
+    }
+    private func stopText(_ value: CGFloat) -> String {
         if abs(value - value.rounded()) < 0.05 { return "\(Int(value.rounded()))×" }
         if value < 1 { return ".5×" }
         return String(format: "%.1f×", Double(value))
