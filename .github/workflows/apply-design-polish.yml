@@ -68,6 +68,7 @@ jobs:
             sed -i 's/DsazjD2NX/DsazjDz2NX/' scripts/design_patches/22_zoom_touch_and_settings_hit.py
             python3 scripts/design_patches/22_zoom_touch_and_settings_hit.py
             python3 scripts/design_patches/23_panel_history.py
+            python3 scripts/design_patches/24_swipe_switch.py
           else
             python3 scripts/design_patches/run_all.py
           fi
@@ -102,6 +103,7 @@ jobs:
             sed -i 's/DsazjD2NX/DsazjDz2NX/' scripts/design_patches/22_zoom_touch_and_settings_hit.py
             python3 scripts/design_patches/22_zoom_touch_and_settings_hit.py
             python3 scripts/design_patches/23_panel_history.py
+            python3 scripts/design_patches/24_swipe_switch.py
           else
             python3 scripts/design_patches/run_all.py
           fi
