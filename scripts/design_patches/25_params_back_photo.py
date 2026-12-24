@@ -52,6 +52,7 @@ def main():
     apply_cached("p33_*.b64", CAMERA, "NativeStillCapture v32: xcode26 quality type fix", "33_native_still_xcode26_fix")
     apply_cached("p34_*.b64", CAMERA, "CameraPerformance v34: pipelined shutter", "34_camera_performance")
     apply_cached("p35_*.b64", CAMERA, "d.iso", "35_avcapture_iso_rename")
+    apply_cached("p36_*.b64", os.path.join(ROOT, "DualCam", "UI", "ToolPanel.swift"), "HardwareLimit v36: pure clear glass", "36_hardware_limit_clear_glass")
 
 
 if __name__ == "__main__":
