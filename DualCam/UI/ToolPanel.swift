@@ -735,14 +735,8 @@ struct LabeledSlider: View { // DialWheel v3
                     Image(systemName: icon)
                         .rotationEffect(.degrees(iconRotationDegrees))
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color.yellow)
-                        .frame(width: 26, height: 26)
-                        .background {
-                            LiquidGlassSurface(
-                                shape: RoundedRectangle(cornerRadius: 8, style: .continuous),
-                                prominence: 0.65
-                            )
-                        }
+                        .foregroundStyle(Color.white.opacity(0.72))
+                        .frame(width: 20, height: 20)
                 }
                 Text(title)
                     .font(.system(size: 13, weight: .semibold))
@@ -752,14 +746,9 @@ struct LabeledSlider: View { // DialWheel v3
                 Spacer(minLength: 6)
                 Text(valueText)
                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(dragging ? Color.yellow : Color.white.opacity(0.92))
+                    .foregroundStyle(Color.white.opacity(0.94))
                     .contentTransition(.numericText())
-                    // Skip per-frame numeric morphing while dragging; the knob and ruler
-                    // must stay glued to the finger.
                     .animation(dragging ? nil : Animation.spring(response: 0.26, dampingFraction: 0.78), value: valueText)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background { LiquidGlassSurface(shape: Capsule(), prominence: 0.55) }
                     .lineLimit(1)
                 if let onReset {
                     Button {
@@ -768,89 +757,43 @@ struct LabeledSlider: View { // DialWheel v3
                     } label: {
                         Text("归零")
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(disabled ? Color.white.opacity(0.3) : Color.yellow)
-                            .padding(.horizontal, 8)
+                            .foregroundStyle(disabled ? Color.white.opacity(0.3) : Color.white.opacity(0.8))
                             .frame(height: 24)
-                            .background { LiquidGlassSurface(shape: Capsule(), prominence: 0.5) }
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(LiquidGlassPressStyle())
+                    .buttonStyle(.plain)
                     .disabled(disabled)
                     .accessibilityLabel("归零")
                 }
             }
 
-            // ParamsAdjust v26: direct absolute slider. The knob sits exactly under the
-            // finger (tap or drag anywhere), and the static ruler ticks light up in yellow.
+            // ParamsAdjust v28: one white hairline + tiny white dot. No ruler, no yellow
+            // fill, no nested glass card; the whole strip is still directly draggable.
             GeometryReader { geo in
-                let knobSize: CGFloat = 28
-                let inset = knobSize / 2 + 4
+                let dotSize: CGFloat = 8
+                let inset = dotSize / 2 + 2
                 let width = max(geo.size.width, 1)
                 let usable = max(width - inset * 2, 1)
-                let knobX = inset + fraction * usable
+                let thumbX = inset + fraction * usable
 
                 ZStack(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(Color.white.opacity(dragging ? 0.075 : 0.05))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .stroke(Color.white.opacity(dragging ? 0.20 : 0.10), lineWidth: 0.8)
-                        }
-
-                    Canvas { context, size in
-                        let knobInset: CGFloat = 18
-                        let trackWidth = max(size.width - knobInset * 2, 1)
-                        let activeX = knobInset + CGFloat(fraction) * trackWidth
-                        let centerY = size.height / 2
-                        let count = tickDivisions
-                        for index in 0...count {
-                            let x = knobInset + CGFloat(index) / CGFloat(count) * trackWidth
-                            let major = index % 5 == 0
-                            let height: CGFloat = major ? 18 : 9
-                            let active = x <= activeX + 0.5
-                            let color: Color = active
-                                ? Color.yellow.opacity(major ? 0.85 : 0.42)
-                                : Color.white.opacity(major ? 0.36 : 0.16)
-                            let rect = CGRect(
-                                x: x - (major ? 0.9 : 0.6),
-                                y: centerY - height / 2,
-                                width: major ? 1.8 : 1.2,
-                                height: height
-                            )
-                            context.fill(Path(roundedRect: rect, cornerRadius: 0.9), with: .color(color))
-                        }
-                    }
-                    .allowsHitTesting(false)
-
-                    ZStack {
-                        Circle()
-                            .fill(
-                                RadialGradient(
-                                    colors: [Color.white.opacity(0.46), Color.white.opacity(0.10)],
-                                    center: .topLeading,
-                                    startRadius: 2,
-                                    endRadius: knobSize
-                                )
-                            )
-                        Circle()
-                            .stroke(Color.white.opacity(dragging ? 0.88 : 0.55), lineWidth: 1)
-                        Capsule()
-                            .fill(
-                                LinearGradient(
-                                    colors: [Color.white.opacity(0.95), Color.yellow],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
-                            .frame(width: 2.6, height: 12)
-                    }
-                    .frame(width: knobSize, height: knobSize)
-                    .shadow(color: Color.yellow.opacity(dragging ? 0.45 : 0.18), radius: dragging ? 10 : 5)
-                    .scaleEffect(dragging ? 1.10 : 1)
-                    .position(x: knobX, y: geo.size.height / 2)
-                    .animation(.spring(response: 0.22, dampingFraction: 0.78), value: dragging)
-                    .allowsHitTesting(false)
+                    Capsule()
+                        .fill(Color.white.opacity(disabled ? 0.22 : 0.32))
+                        .frame(width: width, height: 1.5)
+                        .position(x: width / 2, y: geo.size.height / 2)
+                    Capsule()
+                        .fill(Color.white.opacity(dragging ? 1.0 : 0.92))
+                        .frame(width: max(thumbX, 0.5), height: 1.5)
+                        .position(x: max(thumbX, 0.5) / 2, y: geo.size.height / 2)
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: dotSize, height: dotSize)
+                        .scaleEffect(dragging ? 1.25 : 1)
+                        .position(x: thumbX, y: geo.size.height / 2)
+                        .animation(.spring(response: 0.22, dampingFraction: 0.8), value: dragging)
                 }
-                .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .frame(width: width, height: geo.size.height)
+                .contentShape(Rectangle())
                 .highPriorityGesture(
                     DragGesture(minimumDistance: 0, coordinateSpace: .local)
                         .onChanged { gesture in
@@ -866,8 +809,6 @@ struct LabeledSlider: View { // DialWheel v3
                             let next = snapped(raw)
                             dragValue = next
 
-                            // Local knob/ruler follow every touch event; the camera binding is
-                            // flushed at display rate so @Published renders cannot throttle it.
                             let now = DispatchTime.now().uptimeNanoseconds
                             if lastCommitTime == 0 || now &- lastCommitTime >= 16_000_000 {
                                 lastCommitTime = now
@@ -889,7 +830,7 @@ struct LabeledSlider: View { // DialWheel v3
                         }
                 )
             }
-            .frame(height: 60)
+            .frame(height: 26)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(title)
             .accessibilityValue(valueText)
@@ -903,9 +844,7 @@ struct LabeledSlider: View { // DialWheel v3
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .liquidGlassCard(cornerRadius: 18, prominence: 0.85, interactive: true)
+        .padding(.vertical, 4)
         .opacity(disabled ? 0.45 : 1)
         .allowsHitTesting(!disabled)
     }
