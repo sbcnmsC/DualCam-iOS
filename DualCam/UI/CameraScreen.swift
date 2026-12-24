@@ -23,6 +23,7 @@ struct CameraScreen: View {
     @State private var showSpatialCaptureFlow = false
     @State private var selectedSpatialQuality: SpatialScanQuality = .highDetail
     @State private var selectedSpatialMode: SpatialScanMode = .object
+    // ProjectPolish v30: dead code cleanup and panel/slider cleanup
     // ProjectPolish v29: unified panel stack (single source of truth).
     // Empty stack == viewfinder (panel closed); last element == current screen.
     // Legacy markers kept verbatim so old CI patch scripts stay idempotent:
@@ -130,7 +131,6 @@ struct CameraScreen: View {
     private func goBackPanel() {
         guard !panelStack.isEmpty else { return }
         withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-            guard !panelStack.isEmpty else { return }
             panelStack.removeLast()
             if let top = panelStack.last, top.tab == .params, let parameter = top.parameter {
                 selectedQuickParameterName = parameter
@@ -405,7 +405,6 @@ struct CameraScreen: View {
                             onParameterTap: { parameterName in
                                 HapticFeedback.play(.selection)
                                 withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-                                    selectedQuickParameterName = parameterName
                                     selectPanelParameter(parameterName)
                                 }
                             },
@@ -905,7 +904,6 @@ struct CameraScreen: View {
     }
 }
 
-
 /// A zero-size SwiftUI anchor that installs the stop button directly in the active
 /// UIWindow. It does not participate in camera layout or expand CameraScreen's hit bounds.
 private struct StopShareWindowOverlayAnchor: UIViewRepresentable {
@@ -1306,56 +1304,6 @@ struct CaptureProcessingMask: View {
     }
 }
 
-/// 光圈图标外圈的旋转弧线。
-struct ApertureSpinner: View {
-    @State private var spin = false
-
-    var body: some View {
-        ZStack {
-            Circle().stroke(Color.white.opacity(0.12), lineWidth: 3)
-            Circle()
-                .trim(from: 0, to: 0.28)
-                .stroke(Color.yellow, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                .rotationEffect(.degrees(spin ? 360 : 0))
-            Image(systemName: "camera.aperture")
-                .font(.system(size: 22))
-                .foregroundStyle(Color.white.opacity(0.85))
-        }
-        .frame(width: 58, height: 58)
-        .onAppear {
-            withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) {
-                spin = true
-            }
-        }
-    }
-}
-
-/// 预览左上角：点一下循环「原图直出 / 合成画面 / 两者都存」。
-struct OutputModePill: View {
-    @EnvironmentObject private var cam: CameraManager
-
-    var body: some View {
-        Button {
-            let all = OutputMode.allCases
-            let i = all.firstIndex(of: cam.cfg.outputMode) ?? 0
-            cam.cfg.outputMode = all[(i + 1) % all.count]
-        } label: {
-            Text(cam.cfg.outputMode.rawValue)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.yellow)
-                .padding(.horizontal, 12)
-                .frame(minWidth: 112, minHeight: 36)
-                .background(Capsule().fill(Color.black.opacity(0.45)))
-                .contentShape(Capsule())
-        }
-        .frame(minWidth: 120, minHeight: 44, alignment: .leading)
-        .contentShape(Rectangle())
-        .buttonStyle(.plain)
-        .disabled(cam.isRecording)
-        .opacity(cam.isRecording ? 0.5 : 1)
-    }
-}
-
 /// Focus frame with a directly draggable exposure control on the right rail.
 struct FocusMarkerView: View {
     var iconRotationDegrees: CGFloat = 0
@@ -1485,48 +1433,6 @@ private struct FocusReticleTicks: Shape {
         path.move(to: CGPoint(x: rect.maxX - inset, y: midY))
         path.addLine(to: CGPoint(x: rect.maxX - inset - length, y: midY))
         return path
-    }
-}
-
-private struct FocusReticleCorners: Shape {
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        let length: CGFloat = 12
-        path.move(to: CGPoint(x: 1, y: length))
-        path.addLine(to: CGPoint(x: 1, y: 1))
-        path.addLine(to: CGPoint(x: length, y: 1))
-        path.move(to: CGPoint(x: rect.maxX - length, y: 1))
-        path.addLine(to: CGPoint(x: rect.maxX - 1, y: 1))
-        path.addLine(to: CGPoint(x: rect.maxX - 1, y: length))
-        path.move(to: CGPoint(x: 1, y: rect.maxY - length))
-        path.addLine(to: CGPoint(x: 1, y: rect.maxY - 1))
-        path.addLine(to: CGPoint(x: length, y: rect.maxY - 1))
-        path.move(to: CGPoint(x: rect.maxX - length, y: rect.maxY - 1))
-        path.addLine(to: CGPoint(x: rect.maxX - 1, y: rect.maxY - 1))
-        path.addLine(to: CGPoint(x: rect.maxX - 1, y: rect.maxY - length))
-        return path
-    }
-}
-
-private enum PiPResizeCorner: Equatable {
-    case topLeading
-    case topTrailing
-    case bottomLeading
-    case bottomTrailing
-
-    var growsRight: Bool {
-        self == .topTrailing || self == .bottomTrailing
-    }
-
-    var growsDown: Bool {
-        self == .bottomLeading || self == .bottomTrailing
-    }
-
-    var alignment: Alignment {
-        Alignment(
-            horizontal: growsRight ? .trailing : .leading,
-            vertical: growsDown ? .bottom : .top
-        )
     }
 }
 
@@ -1719,7 +1625,6 @@ struct PiPOverlay: View {
     }
 }
 
-
 struct SplitDivider: View {
     @EnvironmentObject private var cam: CameraManager
     let size: CGSize
@@ -1785,7 +1690,6 @@ struct GridOverlay: Shape {
         return p
     }
 }
-
 
 /// The timer editor is presented by the full-screen camera canvas, not clipped to the top bar.
 struct TimerSettingsOverlay: View {

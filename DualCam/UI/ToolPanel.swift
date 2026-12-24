@@ -66,103 +66,72 @@ struct ToolPanel: View {
         }
     }
 
-    private func gridButton(
-        icon: String,
-        title: String,
-        active: Bool = false,
-        disabled: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button {
-            guard !disabled else { return }
-            action()
-        } label: {
-            VStack(spacing: 6) {
-                ZStack {
-                    LiquidGlassSurface(
-                        shape: Circle(),
-                        prominence: active ? 0.9 : 0.58
-                    )
-                    Image(systemName: icon)
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundStyle(active ? Color.yellow : Color.white)
-                        .shadow(color: active ? Color.yellow.opacity(0.35) : Color.white.opacity(0.18), radius: 5)
-                }
-                .frame(width: 56, height: 56)
-                Text(title)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(disabled ? 0.35 : 0.9))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(LiquidGlassPressStyle())
-        .disabled(disabled)
-    }
-
     private var gridContent: some View {
         ControlCenterHubGrid(tab: $tab)
     }
 
     private var portraitContent: some View {
         VStack(spacing: 0) {
-            if tab == .home {
-                gridContent
-            } else {
-                HStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Button {
+                    HapticFeedback.play(.button)
+                    if let onBack {
+                        onBack()
+                    } else {
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                            tab = tab.isSettingsChild ? .settings : .home
+                        }
+                    }
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(Color.white)
+                        .frame(width: 36, height: 36)
+                        .liquidGlassCircle(prominence: 0.6)
+                }
+                .buttonStyle(LiquidGlassPressStyle())
+                .accessibilityLabel("返回上一页")
+
+                Text(pageTitle)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(Color.white)
+                    .lineLimit(1)
+
+                Spacer(minLength: 8)
+
+                if let onClose {
                     Button {
                         HapticFeedback.play(.button)
-                        if let onBack {
-                            onBack()
-                        } else {
-                            withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
-                                tab = tab.isSettingsChild ? .settings : .home
-                            }
-                        }
+                        onClose()
                     } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(Color.white)
-                            .frame(width: 36, height: 36)
+                        Image(systemName: "xmark")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(Color.white.opacity(0.8))
+                            .frame(width: 32, height: 32)
                             .liquidGlassCircle(prominence: 0.6)
                     }
                     .buttonStyle(LiquidGlassPressStyle())
-                    .accessibilityLabel("返回上一页")
-
-                    Text(pageTitle)
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(Color.white)
-
-                    Spacer(minLength: 8)
-
-                    if let onClose {
-                        Button {
-                            HapticFeedback.play(.button)
-                            onClose()
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(Color.white.opacity(0.8))
-                                .frame(width: 32, height: 32)
-                                .liquidGlassCircle(prominence: 0.6)
-                        }
-                        .buttonStyle(LiquidGlassPressStyle())
-                        .accessibilityLabel("关闭面板")
-                    }
+                    .accessibilityLabel("关闭面板")
                 }
-                .padding(.horizontal, 14)
-                .padding(.top, 12)
-                .padding(.bottom, 6)
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 12)
+            .padding(.bottom, tab == .home ? 10 : 4)
 
+            if tab == .home {
+                gridContent
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 14)
+            } else {
                 ScrollView {
                     selectedContent
-                        .id(tab.id)
                         .padding(.horizontal, 16)
-                        .padding(.bottom, 14)
+                        .padding(.bottom, 12)
                 }
-                .frame(height: 246)
+                .id(tab.id)
+                .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: 300)
             }
         }
     }
@@ -324,11 +293,6 @@ private struct ControlCenterHubGrid: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            Capsule()
-                .fill(Color.white.opacity(0.3))
-                .frame(width: 36, height: 4)
-                .padding(.top, 8)
-
             LazyVGrid(
                 columns: [
                     GridItem(.flexible(), spacing: 10),
@@ -733,10 +697,27 @@ struct LabeledSlider: View {
     }
 
     private var displayText: String {
-        if let dragValue, let formatValue {
-            return formatValue(dragValue)
+        guard let dragValue else { return valueText }
+        if let formatValue { return formatValue(dragValue) }
+        return defaultFormat(dragValue)
+    }
+
+    /// Preserves unit suffix, leading '+' and decimal precision from `valueText` so
+    /// callers that don't pass `formatValue` still see 0-latency numeric feedback.
+    private func defaultFormat(_ v: Double) -> String {
+        let suffixes = [" EV", "EV", "%", "K", "×"]
+        for suf in suffixes where valueText.hasSuffix(suf) {
+            let numPart = String(valueText.dropLast(suf.count))
+            let hasPlus = numPart.hasPrefix("+")
+            if numPart.contains(".") {
+                return String(format: hasPlus ? "%+.1f%@" : "%.1f%@", v, suf)
+            }
+            return hasPlus ? String(format: "%+d%@", Int(v.rounded()), suf) : "\(Int(v.rounded()))\(suf)"
         }
-        return valueText
+        if valueText.contains(".") {
+            return String(format: valueText.hasPrefix("+") ? "%+.1f" : "%.1f", v)
+        }
+        return "\(Int(v.rounded()))"
     }
 
     private func fraction(for rawValue: Double) -> Double {
@@ -870,7 +851,7 @@ struct LabeledSlider: View {
                         }
                 )
             }
-            .frame(height: 28)
+            .frame(height: 34)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(title)
             .accessibilityValue(displayText)
@@ -976,12 +957,8 @@ struct FilterTab: View {
     @State private var pendingFilter: FilterKind = .original
     @State private var pendingIntensity: Double = 1
 
-    private var hasPendingChanges: Bool {
-        pendingFilter != cam.cfg.filter || abs(pendingIntensity - Double(cam.cfg.filterIntensity)) > 0.005
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
                     ForEach(FilterKind.allCases) { kind in cell(kind) }
@@ -989,63 +966,34 @@ struct FilterTab: View {
                 .padding(.vertical, 2)
             }
 
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(pendingFilter.rawValue)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color.yellow)
-                    Text("先选择风格和强度，再点击应用；调整过程中不会改变实时画面。")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color.white.opacity(0.6))
-                        .lineLimit(2)
-                }
-                Spacer(minLength: 8)
-                Text("\(Int(pendingIntensity * 100))%")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(Color.white.opacity(0.85))
-            }
-
-            LabeledSlider(title: "强度",
+            LabeledSlider(icon: "camera.filters",
+                          title: "滤镜强度",
                           value: $pendingIntensity,
                           range: 0...1,
                           valueText: "\(Int(pendingIntensity * 100))%",
-                          disabled: pendingFilter == .original)
+                          disabled: pendingFilter == .original,
+                          formatValue: { "\(Int($0 * 100))%" })
 
-            HStack(spacing: 8) {
+            HStack {
+                Text("点选滤镜、拖动强度即刻生效")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.white.opacity(0.5))
+                Spacer(minLength: 8)
                 Button {
                     HapticFeedback.play(.button)
-                    pendingFilter = cam.cfg.filter
-                    pendingIntensity = Double(cam.cfg.filterIntensity)
+                    pendingFilter = .original
+                    pendingIntensity = 1
+                    cam.applyFilter(.original, intensity: 1)
                 } label: {
-                    Label("还原", systemImage: "arrow.uturn.backward")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.85))
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 36)
-                        .liquidGlassCapsule(prominence: 0.75)
+                    Label("恢复原图", systemImage: "arrow.counterclockwise")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(pendingFilter == .original ? Color.white.opacity(0.4) : Color.white.opacity(0.85))
+                        .frame(height: 28)
+                        .padding(.horizontal, 12)
+                        .background(Capsule().fill(Color.white.opacity(0.10)))
                 }
                 .buttonStyle(.plain)
-                .disabled(!hasPendingChanges)
-
-                Button {
-                    HapticFeedback.play(.success)
-                    cam.applyFilter(pendingFilter, intensity: CGFloat(pendingIntensity))
-                } label: {
-                    Label("应用到画面", systemImage: "checkmark")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(hasPendingChanges ? Color.black : Color.white.opacity(0.6))
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 36)
-                        .background {
-                            if hasPendingChanges {
-                                Capsule().fill(Color.yellow)
-                            } else {
-                                LiquidGlassSurface(shape: Capsule(), prominence: 0.75)
-                            }
-                        }
-                }
-                .buttonStyle(.plain)
-                .disabled(!hasPendingChanges)
+                .disabled(pendingFilter == .original)
             }
         }
         .onAppear {
@@ -1054,6 +1002,14 @@ struct FilterTab: View {
             cam.thumbsActive = true
         }
         .onDisappear { cam.thumbsActive = false }
+        .onChange(of: pendingFilter) { _, _ in applyLiveFilter() }
+        .onChange(of: pendingIntensity) { _, _ in applyLiveFilter() }
+    }
+
+    private func applyLiveFilter() {
+        let intensity = min(max(pendingIntensity, 0), 1)
+        guard pendingFilter != cam.cfg.filter || abs(intensity - Double(cam.cfg.filterIntensity)) > 0.001 else { return }
+        cam.applyFilter(pendingFilter, intensity: CGFloat(intensity))
     }
 
     private func cell(_ kind: FilterKind) -> some View {
@@ -1096,284 +1052,7 @@ struct FilterTab: View {
     }
 }
 
-/// Vertical camera-style EV ruler. The yellow horizontal pointer stays fixed
-/// while the tick scale moves vertically beneath the user's finger.
-private struct ExposureRuler: View {
-    @AppStorage("dualcam.adjustmentHandedness") private var leftHanded = false
-    @Binding var value: Double
-    let range: ClosedRange<Double>
-    var disabled = false
-
-    @State private var dragStartIndex: Int?
-    @State private var dragOffset: CGFloat = 0
-    @State private var lastHapticIndex: Int?
-
-    private let step = 0.1
-    private let tickSpacing: CGFloat = 13
-    private let rulerHeight: CGFloat = 96
-    private let rulerWidth: CGFloat = 38
-
-    private var minIndex: Int { Int(ceil(range.lowerBound / step)) }
-    private var maxIndex: Int { Int(floor(range.upperBound / step)) }
-    private var currentIndex: Int {
-        min(max(Int((value / step).rounded()), minIndex), maxIndex)
-    }
-    private var displayValue: String { String(format: "%+.1f EV", value) }
-
-    var body: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 7) {
-                Text("曝光")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.85))
-                Text(displayValue)
-                    .font(.system(size: 17, weight: .semibold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(.white)
-                    .contentTransition(.numericText())
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                Text("0.1 EV / 格")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.6))
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            GeometryReader { proxy in
-                let centerY = proxy.size.height / 2
-                ZStack {
-                    VStack(spacing: 0) {
-                        ForEach(-3...3, id: \.self) { offset in
-                            let tickIndex = (dragStartIndex ?? currentIndex) + offset
-                            let inRange = tickIndex >= minIndex && tickIndex <= maxIndex
-                            HStack(spacing: 0) {
-                                Spacer(minLength: 0)
-                                Rectangle()
-                                    .fill(Color.white.opacity(inRange ? (offset.isMultiple(of: 2) ? 0.6 : 0.3) : 0.06))
-                                    .frame(width: offset.isMultiple(of: 2) ? 22 : 12, height: 1.5)
-                            }
-                            .frame(width: rulerWidth, height: tickSpacing)
-                        }
-                    }
-                    .frame(width: rulerWidth, height: tickSpacing * 7)
-                    .offset(y: dragOffset)
-                    .position(x: proxy.size.width / 2, y: centerY)
-
-                    Rectangle()
-                        .fill(Color.yellow)
-                        .frame(width: 25, height: 2.5)
-                        .position(x: proxy.size.width / 2, y: centerY)
-                        .allowsHitTesting(false)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
-                .clipped()
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { gesture in
-                            guard !disabled else { return }
-                            if dragStartIndex == nil {
-                                dragStartIndex = currentIndex
-                                lastHapticIndex = currentIndex
-                            }
-                            guard let startIndex = dragStartIndex else { return }
-                            dragOffset = gesture.translation.height
-                            let delta = Int((-gesture.translation.height / tickSpacing).rounded())
-                            let nextIndex = min(max(startIndex + delta, minIndex), maxIndex)
-                            let nextValue = min(max(Double(nextIndex) * step, range.lowerBound), range.upperBound)
-                            if abs(nextValue - value) >= 0.0001 {
-                                value = nextValue
-                                if lastHapticIndex != nextIndex {
-                                    HapticFeedback.play(.selection)
-                                    lastHapticIndex = nextIndex
-                                }
-                            }
-                        }
-                        .onEnded { _ in
-                            dragStartIndex = nil
-                            dragOffset = 0
-                            lastHapticIndex = nil
-                        }
-                )
-            }
-            .frame(width: rulerWidth, height: rulerHeight)
-            .environment(\.layoutDirection, .leftToRight)
-            .accessibilityElement()
-            .accessibilityLabel("曝光补偿")
-            .accessibilityValue(displayValue)
-            .accessibilityAdjustableAction { direction in
-                guard !disabled else { return }
-                switch direction {
-                case .increment: value = min(value + step, range.upperBound)
-                case .decrement: value = max(value - step, range.lowerBound)
-                @unknown default: break
-                }
-                HapticFeedback.play(.selection)
-            }
-        }
-        .frame(maxWidth: .infinity, minHeight: rulerHeight)
-        .opacity(disabled ? 0.4 : 1)
-        .disabled(disabled)
-    }
-}
-
 // MARK: - 参数
-
-struct ParamsTab: View {
-    @EnvironmentObject private var cam: CameraManager
-
-    var body: some View {
-        let i = min(max(cam.paramTarget, 0), 1)
-        let info = cam.slotInfos[i]
-        let st = cam.slotStates[i]
-        let base = max(info.baseMultiplier, 0.01)
-
-        VStack(alignment: .leading, spacing: 12) {
-            Picker("当前镜头", selection: $cam.paramTarget) {
-                Text(cam.slotInfos[0].name).tag(0)
-                Text(cam.slotInfos[1].name).tag(1)
-            }
-            .pickerStyle(.segmented)
-
-            VStack(alignment: .leading, spacing: 9) {
-                HStack {
-                    Label("曝光与测光", systemImage: "sun.max")
-                        .font(.system(size: 13, weight: .semibold))
-                    Spacer()
-                    Button("归零") {
-                    HapticFeedback.play(.selection)
-                    cam.resetExposureBias(i)
-                }
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Color.yellow)
-                        .disabled(st.manualExposure || st.locked)
-                        .opacity(st.manualExposure || st.locked ? 0.4 : 1)
-                }
-
-                LabeledSlider(
-                    icon: "sun.max",
-                    title: "曝光",
-                    value: dbl(i, \.exposureBias) { cam.applyExposure($0) },
-                    range: Double(info.minBias)...Double(max(info.maxBias, info.minBias + 0.1)),
-                    valueText: String(format: "%+.1f EV", st.exposureBias),
-                    disabled: st.manualExposure || st.locked
-                )
-
-                Text("预览画面上下滑动也可以调曝光；点按画面会重新测光与对焦。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.white.opacity(0.6))
-
-                Toggle("手动 ISO / 快门", isOn: flag(i, \.manualExposure) { cam.applyExposure($0) })
-                    .font(.system(size: 13))
-                if st.manualExposure {
-                    LabeledSlider(icon: "camera.aperture", title: "ISO",
-                                  value: dbl(i, \.iso) { cam.applyExposure($0) },
-                                  range: Double(info.minISO)...Double(max(info.maxISO, info.minISO + 1)),
-                                  valueText: "\(Int(st.iso))")
-                    LabeledSlider(icon: "timer", title: "快门",
-                                  value: dbl(i, \.shutter) { cam.applyExposure($0) },
-                                  range: 0...1,
-                                  valueText: shutterText(info: info, t: st.shutter))
-                }
-            }
-            .padding(10)
-            .liquidGlassCard(cornerRadius: 14, prominence: 0.8)
-
-            VStack(alignment: .leading, spacing: 9) {
-                HStack {
-                    Label("对焦", systemImage: "scope")
-                        .font(.system(size: 13, weight: .semibold))
-                    Spacer()
-                    Button("自动对焦") {
-                    HapticFeedback.play(.selection)
-                    cam.setAutoFocus(i)
-                }
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Color.yellow)
-                }
-
-                Toggle("手动对焦", isOn: flag(i, \.manualFocus) { cam.applyFocus($0) })
-                    .font(.system(size: 13))
-                    .disabled(!info.supportsManualFocus)
-                    .opacity(info.supportsManualFocus ? 1 : 0.4)
-                if st.manualFocus {
-                    LabeledSlider(icon: "scope", title: "对焦距离",
-                                  value: dbl(i, \.lensPosition) { cam.applyFocus($0) },
-                                  range: 0...1,
-                                  valueText: String(format: "%.2f", Double(st.lensPosition)))
-                        .disabled(!info.supportsManualFocus)
-                }
-
-                Toggle("锁定对焦 / 曝光", isOn: Binding(
-                    get: { cam.slotStates[i].locked },
-                    set: { newValue in
-                        if cam.slotStates[i].locked != newValue { cam.toggleLock(i) }
-                    }))
-                    .font(.system(size: 13))
-
-                Text("轻点预览对焦，黄色框旁显示当前曝光值。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.white.opacity(0.6))
-            }
-            .padding(10)
-            .liquidGlassCard(cornerRadius: 14, prominence: 0.8)
-
-            VStack(alignment: .leading, spacing: 9) {
-                Label("白平衡", systemImage: "thermometer.medium")
-                    .font(.system(size: 13, weight: .semibold))
-                Toggle("手动白平衡", isOn: flag(i, \.manualWB) { cam.applyWhiteBalance($0) })
-                    .font(.system(size: 13))
-                if st.manualWB {
-                    LabeledSlider(icon: "thermometer", title: "色温",
-                                  value: dbl(i, \.temperature) { cam.applyWhiteBalance($0) },
-                                  range: 2500...9000,
-                                  valueText: "\(Int(st.temperature))K")
-                    LabeledSlider(icon: "circle.lefthalf.filled", title: "色调",
-                                  value: dbl(i, \.tint) { cam.applyWhiteBalance($0) },
-                                  range: -150...150,
-                                  valueText: "\(Int(st.tint))")
-                }
-            }
-            .padding(10)
-            .liquidGlassCard(cornerRadius: 14, prominence: 0.8)
-
-            LabeledSlider(icon: "plus.magnifyingglass", title: "变焦",
-                          value: Binding(
-                            get: { Double(cam.displayZoom(slot: i)) },
-                            set: { cam.setZoom(slot: i, factor: CGFloat($0) / base) }),
-                          range: Double(base)...Double(max(base * info.maxZoom, base + 0.01)),
-                          valueText: String(format: "%.1f×", Double(cam.displayZoom(slot: i))))
-        }
-    }
-
-    private func shutterText(info: SlotInfo, t: Double) -> String {
-        let ratio = max(info.maxShutter / max(info.minShutter, 0.000001), 1)
-        let seconds = info.minShutter * pow(ratio, t)
-        if seconds >= 0.5 { return String(format: "%.1fs", seconds) }
-        return "1/\(Int((1 / max(seconds, 0.000001)).rounded()))"
-    }
-
-    private func dbl<T: BinaryFloatingPoint>(_ i: Int, _ keyPath: WritableKeyPath<SlotState, T>,
-                                             apply: @escaping (Int) -> Void) -> Binding<Double> {
-        return Binding(
-            get: { Double(cam.slotStates[i][keyPath: keyPath]) },
-            set: {
-                cam.slotStates[i][keyPath: keyPath] = T($0)
-                apply(i)
-            }
-        )
-    }
-
-    private func flag(_ i: Int, _ keyPath: WritableKeyPath<SlotState, Bool>,
-                      apply: @escaping (Int) -> Void) -> Binding<Bool> {
-        return Binding(
-            get: { cam.slotStates[i][keyPath: keyPath] },
-            set: {
-                cam.slotStates[i][keyPath: keyPath] = $0
-                apply(i)
-            }
-        )
-    }
-}
 
 // MARK: - 设置
 
@@ -1539,150 +1218,6 @@ private struct NativeSettingsButtonRow: View {
                     .frame(height: 0.5)
                     .padding(.leading, 16)
             }
-        }
-    }
-}
-
-struct SettingsTab: View {
-    @EnvironmentObject private var cam: CameraManager
-    @AppStorage("dualcam.sound.enabled") private var cueSoundsEnabled = true
-    @AppStorage("dualcam.sound.shutter") private var shutterSoundEnabled = true
-    @AppStorage("dualcam.sound.recordingStart") private var recordingStartSoundEnabled = true
-    @AppStorage("dualcam.sound.recordingStop") private var recordingStopSoundEnabled = true
-    @AppStorage("dualcam.haptics.enabled") private var hapticsEnabled = true
-    @AppStorage("dualcam.dismissOnBlankTap") private var dismissOnBlankTap = true
-    @AppStorage("dualcam.adjustmentHandedness") private var leftHandedAdjustments = false
-
-    private var captureFooter: String {
-        var lines: [String] = []
-        if cam.cfg.aspect == .free {
-            lines.append("全屏自由会随屏幕方向与可用尺寸自动调整输出比例。")
-        }
-        if cam.cfg.livePhoto {
-            lines.append("高清实况：动态片段录完后，静态帧会自动升级为传感器原生高像素；设备不支持时保留兼容帧。")
-            lines.append(cam.cfg.outputMode == .original
-                         ? "原图直出没有合成图，动态片段取自各自镜头。"
-                         : "系统相册长按播放的动态片段取自上面选择的画面。")
-        } else {
-            lines.append("静态照片始终走单摄传感器原生最高像素通道，不受分辨率档位限制。")
-        }
-        if cam.cfg.layout == .single {
-            lines.append("单摄模式只保存普通单摄照片，不会写入双摄相册。")
-        } else if cam.cfg.outputMode.savesComposite {
-            lines.append("双摄模式的合成画面会保存到系统相册，并归档到双摄相册。")
-        } else {
-            lines.append("双摄模式的原图直出不会写入双摄相册。")
-        }
-        return lines.joined(separator: " ")
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            NativeSettingsSection("拍摄", footer: captureFooter) {
-                NativeSettingsPickerRow(
-                    title: "画幅",
-                    options: CanvasAspect.allCases.map { (value: $0, label: $0.rawValue) },
-                    selection: Binding(
-                        get: { cam.cfg.aspect },
-                        set: { newValue in
-                            withAnimation(.smooth(duration: 0.3)) { cam.cfg.aspect = newValue }
-                        }
-                    )
-                )
-                NativeSettingsPickerRow(
-                    title: "分辨率",
-                    options: ResolutionOption.allCases.map { (value: $0, label: $0.rawValue) },
-                    selection: $cam.cfg.resolution,
-                    disabled: cam.isRecording
-                )
-                NativeSettingsPickerRow(
-                    title: "帧率",
-                    options: [(value: 30, label: "30 fps"), (value: 60, label: "60 fps")],
-                    selection: $cam.cfg.fps,
-                    disabled: cam.isRecording
-                )
-                NativeSettingsPickerRow(
-                    title: "保存",
-                    options: OutputMode.allCases.map { (value: $0, label: $0.rawValue) },
-                    selection: $cam.cfg.outputMode,
-                    disabled: cam.isRecording
-                )
-                NativeSettingsToggle(
-                    title: "实况照片",
-                    isOn: Binding(
-                        get: { cam.cfg.livePhoto },
-                        set: { cam.setLivePhotoEnabled($0) }
-                    ),
-                    disabled: !cam.canChangeLivePhotoSetting
-                )
-                if cam.cfg.livePhoto {
-                    NativeSettingsPickerRow(
-                        title: "实况动态",
-                        options: LiveMotionSource.allCases.map { (value: $0, label: $0.rawValue) },
-                        selection: Binding(
-                            get: { cam.cfg.liveMotion },
-                            set: { newValue in
-                                if newValue != cam.cfg.liveMotion { HapticFeedback.play(.selection) }
-                                cam.cfg.liveMotion = newValue
-                            }
-                        ),
-                        disabled: cam.cfg.outputMode == .original
-                    )
-                }
-                NativeSettingsPickerRow(
-                    title: "定时器",
-                    options: [(value: 0, label: "关"), (value: 3, label: "3 秒"), (value: 10, label: "10 秒")],
-                    selection: $cam.timerSeconds
-                )
-                if cam.combos.count > 1 {
-                    NativeSettingsPickerRow(
-                        title: "镜头组合",
-                        options: cam.combos.indices.map { (value: $0, label: cam.combos[$0].title) },
-                        selection: Binding(get: { cam.comboIndex }, set: { cam.selectCombo($0) }),
-                        disabled: cam.isRecording
-                    )
-                }
-                NativeSettingsToggle(title: "弱光增亮", isOn: $cam.cfg.lowLight)
-                NativeSettingsToggle(title: "视频防抖", isOn: $cam.cfg.stabilization)
-                NativeSettingsToggle(title: "前置镜像（左右翻转）", isOn: $cam.cfg.mirrorFront)
-                NativeSettingsToggle(title: "三分参考线", isOn: $cam.cfg.showGrid, showsDivider: false)
-            }
-
-            NativeSettingsSection("提示音", footer: "关闭总开关会静音所有操作提示，不影响视频麦克风录音。快门、开始录像和结束录像均使用 iOS 系统原生音效。") {
-                NativeSettingsToggle(title: "启用全部提示音", isOn: $cueSoundsEnabled)
-                NativeSettingsButtonRow(title: "试听快门提示声", icon: "play.circle.fill") {
-                    CaptureCuePlayer.shared.previewShutter()
-                }
-                NativeSettingsToggle(title: "拍照快门提示音", isOn: $shutterSoundEnabled, disabled: !cueSoundsEnabled)
-                NativeSettingsToggle(title: "开始录像提示音", isOn: $recordingStartSoundEnabled, disabled: !cueSoundsEnabled)
-                NativeSettingsToggle(title: "结束录像提示音", isOn: $recordingStopSoundEnabled, disabled: !cueSoundsEnabled, showsDivider: false)
-            }
-
-            NativeSettingsSection("触觉与交互", footer: "快门、录像、切换镜头、画中画吸附和参数调整使用不同力度的震感；调节刻度位置决定刻度条的可拖动侧。") {
-                NativeSettingsToggle(title: "启用按钮与相机触感", isOn: $hapticsEnabled)
-                NativeSettingsToggle(title: "点击空白处关闭弹窗", isOn: $dismissOnBlankTap)
-                NativeSettingsPickerRow(
-                    title: "调节刻度位置",
-                    options: [(value: false, label: "右手"), (value: true, label: "左手")],
-                    selection: $leftHandedAdjustments,
-                    showsDivider: false
-                )
-            }
-
-            QuickParameterPreferencesSection()
-        }
-        .onChange(of: cam.cfg.aspect) { _, _ in HapticFeedback.play(.selection) }
-        .onChange(of: cam.cfg.resolution) { _, _ in HapticFeedback.play(.selection) }
-        .onChange(of: cam.cfg.fps) { _, _ in HapticFeedback.play(.selection) }
-        .onChange(of: cam.cfg.outputMode) { _, _ in HapticFeedback.play(.selection) }
-        .onChange(of: cam.cfg.livePhoto) { _, _ in HapticFeedback.play(.selection) }
-        .onChange(of: cam.timerSeconds) { _, _ in HapticFeedback.play(.selection) }
-        .onChange(of: cam.cfg.lowLight) { _, _ in HapticFeedback.play(.selection) }
-        .onChange(of: cam.cfg.stabilization) { _, _ in HapticFeedback.play(.selection) }
-        .onChange(of: cam.cfg.mirrorFront) { _, _ in HapticFeedback.play(.selection) }
-        .onChange(of: cam.cfg.showGrid) { _, _ in HapticFeedback.play(.selection) }
-        .onChange(of: hapticsEnabled) { _, enabled in
-            if enabled { HapticFeedback.play(.selection) }
         }
     }
 }
@@ -1886,9 +1421,12 @@ struct QuickParamsTab: View {
     }
 
     private func selectParameter(_ name: String) {
-        selectedParameterName = name
-        if let externalParameterName, externalParameterName.wrappedValue != name {
-            externalParameterName.wrappedValue = name
+        if let externalParameterName {
+            if externalParameterName.wrappedValue != name {
+                externalParameterName.wrappedValue = name
+            }
+        } else if selectedParameterName != name {
+            selectedParameterName = name
         }
     }
 
@@ -2531,7 +2069,6 @@ struct QuickParamsTab: View {
         return "1/\(Int((1 / max(seconds, 0.000001)).rounded()))"
     }
 }
-
 
 // MARK: - 快捷栏优先显示（持久化）
 

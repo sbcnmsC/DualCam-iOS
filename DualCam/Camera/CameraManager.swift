@@ -6,7 +6,6 @@ import Photos
 import SwiftUI
 import UIKit
 
-
 /// Native marker: dualcam.nativeCues.v1
 /// Camera prompts are Apple system sounds played through AudioServices: no PCM synthesis,
 /// no custom audio session routing. Shutter 1108, begin recording 1113, end recording 1114.
@@ -325,8 +324,6 @@ final class CameraManager: NSObject, ObservableObject {
 
     private var recTimer: Timer?
     private var countdownTimer: Timer?
-    private var dragSlot = 0
-    private var dragStartBias: Float = 0
 
     // MARK: - 启动
 
@@ -582,8 +579,6 @@ final class CameraManager: NSObject, ObservableObject {
             }
         }
     }
-
-
 
     private func addAudio() {
         guard let mic = AVCaptureDevice.default(for: .audio),
@@ -1441,7 +1436,6 @@ final class CameraManager: NSObject, ObservableObject {
         let point = focusMarker?.point ?? CGPoint(x: 0.5, y: 0.5)
         showExposureMarker(at: point, bias: bias, slot: slot)
     }
-
 
     private func subjectAreaChanged() {
         DispatchQueue.main.async {
