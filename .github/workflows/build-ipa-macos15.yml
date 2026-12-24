@@ -1,5 +1,5 @@
 # build pass 21: native Apple Liquid Glass retry
-# pass25 retry 5: macos-26 arm64 runner
+# pass25 fix: macos-26-intel runner; use preinstalled cmake + Quick Look icon render
 name: Build IPA Xcode26
 
 on:
@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 70
     env:
       APP_NAME: DualCam
@@ -41,7 +41,7 @@ jobs:
           xcodebuild -version
 
       - name: Install build tools
-        run: brew install cmake xcodegen librsvg
+        run: brew install xcodegen
 
       - name: Build pinned on-device 3DGS engine
         shell: bash
@@ -56,7 +56,12 @@ jobs:
           test -f Vendor/msplat-ios/swift/Sources/Msplat/Resources/default-ios.metallib
 
       - name: Render App Icon
-        run: ./scripts/generate-app-icon.sh
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/dualcam-icon
+          qlmanage -t -s 1024 -o /tmp/dualcam-icon scripts/DualCam-AppIcon.svg >/dev/null
+          cp /tmp/dualcam-icon/DualCam-AppIcon.svg.png DualCam/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+          file DualCam/Assets.xcassets/AppIcon.appiconset/AppIcon.png
 
       - name: Generate Xcode project
         run: |
