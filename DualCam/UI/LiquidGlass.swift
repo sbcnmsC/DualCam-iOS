@@ -59,13 +59,14 @@ private struct NestedGlassFill<S: Shape>: View {
 
     private var p: CGFloat { min(max(prominence, 0.35), 1.25) }
 
+    // HardwareLimit v37: Shape stroke fix (Shape.stroke instead of InsettableShape.strokeBorder)
     var body: some View {
         let level = Double(p - 0.35)
         ZStack {
             shape.fill(Color.white.opacity(0.03 + 0.05 * level))
         }
         .overlay {
-            shape.strokeBorder(
+            shape.stroke(
                 LinearGradient(
                     colors: [Color.white.opacity(0.20 + 0.06 * level), Color.white.opacity(0.06)],
                     startPoint: .topLeading,
