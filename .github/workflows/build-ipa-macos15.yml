@@ -1,5 +1,5 @@
 # build pass 21: native Apple Liquid Glass retry
-# pass25 retry: trigger fresh macOS runner
+# pass25 retry 2: macOS arm64 runner capacity
 name: Build IPA Xcode26
 
 on:
