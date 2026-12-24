@@ -1,0 +1,53 @@
+name: Fix iso rename and build p34-p35 on isolated branch
+
+on:
+  push:
+    branches:
+      - feat/liquidglass-vue-style-2026-12-23-p34
+    paths:
+      - '.github/workflows/fix-iso-and-build-p35.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: fix-iso-p35-isolated
+  cancel-in-progress: false
+
+jobs:
+  fix_and_dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/liquidglass-vue-style-2026-12-23-p34
+
+      - name: Apply AVCaptureDevice.iso rename
+        run: |
+          python3 - <<'PY'
+          p = "DualCam/Camera/CameraManager.swift"
+          s = open(p, encoding="utf-8").read()
+          if "d.ISO" in s:
+              assert s.count("d.ISO") == 1
+              s = s.replace("d.ISO", "d.iso", 1)
+              open(p, "w", encoding="utf-8").write(s)
+              print("Replaced d.ISO with d.iso")
+          else:
+              print("d.iso already present")
+          assert "d.ISO" not in s
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet; then
+            git add DualCam/Camera/CameraManager.swift
+            git commit -m "fix(camera): use Xcode 26 renamed AVCaptureDevice.iso"
+            git push origin HEAD:feat/liquidglass-vue-style-2026-12-23-p34
+          fi
+
+      - name: Dispatch IPA build on isolated branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build-ipa-macos15.yml --ref feat/liquidglass-vue-style-2026-12-23-p34
