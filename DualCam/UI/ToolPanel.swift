@@ -344,6 +344,110 @@ private struct GridTileGlass: View {
 
 /// Native Control Center landing page: circular toggles, 2×2 status tiles and native Menus.
 /// Flat fills inside the glass panel follow Apple HIG Materials (no glass-on-glass in content).
+private enum HubActionKind: String {
+    case flash
+    case livePhoto
+    case timer
+    case grid
+    case night
+    case lowLight
+    case stabilization
+    case mirror
+    case swapCamera
+    case aspectCycle
+    case layoutCycle
+    case outputCycle
+    case pageParams
+    case pageFilter
+    case pagePip
+    case pageSettings
+
+    static let toggleKinds: [HubActionKind] = [
+        .flash, .livePhoto, .timer, .grid, .night, .lowLight, .stabilization, .mirror
+    ]
+    static let actionKinds: [HubActionKind] = [
+        .swapCamera, .aspectCycle, .layoutCycle, .outputCycle,
+        .pageParams, .pageFilter, .pagePip, .pageSettings
+    ]
+
+    var title: String {
+        switch self {
+        case .flash: return "闪光灯"
+        case .livePhoto: return "实况照片"
+        case .timer: return "计时器"
+        case .grid: return "参考线"
+        case .night: return "夜间助手"
+        case .lowLight: return "弱光增亮"
+        case .stabilization: return "视频防抖"
+        case .mirror: return "前置镜像"
+        case .swapCamera: return "翻转摄像头"
+        case .aspectCycle: return "切换画幅"
+        case .layoutCycle: return "切换双摄布局"
+        case .outputCycle: return "切换保存方式"
+        case .pageParams: return "参数页"
+        case .pageFilter: return "滤镜页"
+        case .pagePip: return "双摄页"
+        case .pageSettings: return "设置页"
+        }
+    }
+
+    var menuIcon: String {
+        switch self {
+        case .flash: return "bolt.fill"
+        case .livePhoto: return "livephoto"
+        case .timer: return "timer"
+        case .grid: return "grid"
+        case .night: return "moon.stars.fill"
+        case .lowLight: return "moon.fill"
+        case .stabilization: return "hand.raised.fill"
+        case .mirror: return "arrow.left.and.right"
+        case .swapCamera: return "arrow.triangle.2.circlepath"
+        case .aspectCycle: return "aspectratio"
+        case .layoutCycle: return "rectangle.on.rectangle"
+        case .outputCycle: return "square.and.arrow.down"
+        case .pageParams: return "slider.horizontal.3"
+        case .pageFilter: return "circle.lefthalf.filled"
+        case .pagePip: return "pip"
+        case .pageSettings: return "gearshape"
+        }
+    }
+}
+
+private enum HubSlotGroup {
+    case circle
+    case card
+    case mini
+
+    var count: Int {
+        switch self {
+        case .circle: return 5
+        case .card: return 4
+        case .mini: return 3
+        }
+    }
+
+    var defaults: [HubActionKind] {
+        switch self {
+        case .circle: return [.flash, .livePhoto, .timer, .grid, .night]
+        case .card: return [.pageParams, .pageFilter, .pagePip, .pageSettings]
+        case .mini: return [.lowLight, .stabilization, .mirror]
+        }
+    }
+}
+
+private struct HubActionPresentation {
+    let icon: String
+    let title: String
+    let shortTitle: String
+    let subtitle: String
+    let isActive: Bool
+    let tint: Color
+    let disabled: Bool
+}
+
+/// Native Control Center landing page: circular toggles, 2×2 status tiles and native Menus.
+/// Long-press any button on the three rows above the bottom menus to customize function or order.
+/// Flat fills inside the glass panel follow Apple HIG Materials (no glass-on-glass in content).
 private struct ControlCenterHubGrid: View {
     @EnvironmentObject private var cam: CameraManager
     @Binding var tab: PanelTab
@@ -351,86 +455,43 @@ private struct ControlCenterHubGrid: View {
     var onNightAssistTap: (() -> Void)? = nil
     var onClose: (() -> Void)? = nil
 
+    // LongPressHub v32: user-customizable button slots persisted via AppStorage
+    @AppStorage("dualcam.cc.v32.circle") private var circleRaw: String = ""
+    @AppStorage("dualcam.cc.v32.card") private var cardRaw: String = ""
+    @AppStorage("dualcam.cc.v32.mini") private var miniRaw: String = ""
+
     private let cardColumns = [
         GridItem(.flexible(), spacing: 10),
         GridItem(.flexible(), spacing: 10)
     ]
 
     var body: some View {
+        let circleItems = slots(for: .circle)
+        let cardItems = slots(for: .card)
+        let miniItems = slots(for: .mini)
+
         VStack(spacing: 11) {
-            HStack(spacing: 0) {
-                circleToggle(
-                    icon: cam.flashEnabled ? "bolt.fill" : "bolt.slash.fill",
-                    label: "闪光灯",
-                    isOn: cam.flashEnabled
-                ) { cam.flashEnabled.toggle() }
-                Spacer(minLength: 4)
-                circleToggle(
-                    icon: "livephoto",
-                    label: "实况",
-                    isOn: cam.cfg.livePhoto && cam.captureMode == .photo,
-                    disabled: !cam.canToggleLivePhoto
-                ) { cam.setLivePhotoEnabled(!cam.cfg.livePhoto) }
-                Spacer(minLength: 4)
-                circleToggle(
-                    icon: "timer",
-                    label: cam.timerSeconds > 0 ? "\(cam.timerSeconds) 秒" : "计时器",
-                    isOn: cam.timerSeconds > 0
-                ) {
-                    if let onTimerTap {
-                        onClose?()
-                        onTimerTap()
-                    } else {
-                        cam.timerSeconds = cam.timerSeconds == 0 ? 3 : (cam.timerSeconds == 3 ? 10 : 0)
-                    }
-                }
-                Spacer(minLength: 4)
-                circleToggle(
-                    icon: "grid",
-                    label: "参考线",
-                    isOn: cam.cfg.showGrid
-                ) { cam.cfg.showGrid.toggle() }
-                Spacer(minLength: 4)
-                circleToggle(
-                    icon: "moon.stars.fill",
-                    label: "夜间",
-                    isOn: false
-                ) {
-                    if let onNightAssistTap {
-                        onClose?()
-                        onNightAssistTap()
-                    } else {
-                        cam.flashEnabled.toggle()
-                    }
+            HStack(spacing: 6) {
+                ForEach(circleItems.indices, id: \.self) { index in
+                    let kind = circleItems[index]
+                    let info = presentation(for: kind)
+                    circleButton(info: info) { perform(kind) }
+                        .contextMenu {
+                            slotMenu(group: .circle, index: index, current: kind)
+                        }
                 }
             }
             .padding(.horizontal, 2)
 
             LazyVGrid(columns: cardColumns, spacing: 10) {
-                hubCard(
-                    icon: PanelTab.params.icon,
-                    title: "参数",
-                    subtitle: String(format: "%+.1f EV", Double(cam.slotStates[0].exposureBias)),
-                    tint: .yellow
-                ) { tab = .params }
-                hubCard(
-                    icon: PanelTab.filter.icon,
-                    title: "滤镜",
-                    subtitle: cam.cfg.filter.rawValue,
-                    tint: cam.cfg.filter == .original ? .white : .pink
-                ) { tab = .filter }
-                hubCard(
-                    icon: PanelTab.pip.icon,
-                    title: "双摄",
-                    subtitle: cam.cfg.layout.rawValue,
-                    tint: cam.cfg.layout != .single ? .yellow : .white
-                ) { tab = .pip }
-                hubCard(
-                    icon: PanelTab.settings.icon,
-                    title: "设置",
-                    subtitle: "\(cam.cfg.resolution.rawValue) · \(cam.cfg.fps) fps",
-                    tint: .white
-                ) { tab = .settings }
+                ForEach(cardItems.indices, id: \.self) { index in
+                    let kind = cardItems[index]
+                    let info = presentation(for: kind)
+                    hubCard(info: info) { perform(kind) }
+                        .contextMenu {
+                            slotMenu(group: .card, index: index, current: kind)
+                        }
+                }
             }
 
             HStack(spacing: 10) {
@@ -472,79 +533,341 @@ private struct ControlCenterHubGrid: View {
             }
 
             HStack(spacing: 8) {
-                miniToggle(icon: "moon.fill", title: "弱光增亮", isOn: cam.cfg.lowLight) {
-                    cam.cfg.lowLight.toggle()
-                }
-                miniToggle(icon: "hand.raised.fill", title: "视频防抖", isOn: cam.cfg.stabilization, disabled: cam.isRecording) {
-                    cam.cfg.stabilization.toggle()
-                }
-                miniToggle(icon: "arrow.left.and.right", title: "前置镜像", isOn: cam.cfg.mirrorFront) {
-                    cam.cfg.mirrorFront.toggle()
+                ForEach(miniItems.indices, id: \.self) { index in
+                    let kind = miniItems[index]
+                    let info = presentation(for: kind)
+                    miniCapsule(info: info) { perform(kind) }
+                        .contextMenu {
+                            slotMenu(group: .mini, index: index, current: kind)
+                        }
                 }
             }
+
+            Text("长按按钮可自定义功能与位置")
+                .font(.system(size: 10, weight: .regular))
+                .foregroundStyle(Color.white.opacity(0.35))
+                .frame(maxWidth: .infinity, alignment: .center)
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
     }
 
-    private func circleToggle(
-        icon: String,
-        label: String,
-        isOn: Bool,
-        disabled: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
+    // MARK: - Slot persistence and customization
+
+    private func slots(for group: HubSlotGroup) -> [HubActionKind] {
+        let raw: String
+        switch group {
+        case .circle: raw = circleRaw
+        case .card: raw = cardRaw
+        case .mini: raw = miniRaw
+        }
+        let parsed = raw.split(separator: ",").compactMap { HubActionKind(rawValue: String($0)) }
+        if parsed.isEmpty { return group.defaults }
+        var result = parsed
+        var fillIndex = 0
+        while result.count < group.count {
+            result.append(group.defaults[fillIndex % group.defaults.count])
+            fillIndex += 1
+        }
+        return Array(result.prefix(group.count))
+    }
+
+    private func setSlots(_ items: [HubActionKind], for group: HubSlotGroup) {
+        let raw = items.map { $0.rawValue }.joined(separator: ",")
+        switch group {
+        case .circle: circleRaw = raw
+        case .card: cardRaw = raw
+        case .mini: miniRaw = raw
+        }
+    }
+
+    private func replaceSlot(group: HubSlotGroup, index: Int, with kind: HubActionKind) {
+        var items = slots(for: group)
+        guard items.indices.contains(index) else { return }
+        items[index] = kind
+        HapticFeedback.play(.selection)
+        withAnimation(.easeInOut(duration: 0.2)) {
+            setSlots(items, for: group)
+        }
+    }
+
+    private func moveSlot(group: HubSlotGroup, index: Int, offset: Int) {
+        var items = slots(for: group)
+        let target = index + offset
+        guard items.indices.contains(index), items.indices.contains(target) else { return }
+        items.swapAt(index, target)
+        HapticFeedback.play(.selection)
+        withAnimation(.easeInOut(duration: 0.2)) {
+            setSlots(items, for: group)
+        }
+    }
+
+    private func resetSlots(group: HubSlotGroup) {
+        HapticFeedback.play(.selection)
+        withAnimation(.easeInOut(duration: 0.2)) {
+            setSlots(group.defaults, for: group)
+        }
+    }
+
+    @ViewBuilder
+    private func slotMenu(group: HubSlotGroup, index: Int, current: HubActionKind) -> some View {
+        Section {
+            ForEach(HubActionKind.toggleKinds, id: \.self) { option in
+                Button {
+                    replaceSlot(group: group, index: index, with: option)
+                } label: {
+                    Label(option.title, systemImage: option == current ? "checkmark" : option.menuIcon)
+                }
+            }
+        } header: {
+            Text("替换为开关")
+        }
+
+        Section {
+            ForEach(HubActionKind.actionKinds, id: \.self) { option in
+                Button {
+                    replaceSlot(group: group, index: index, with: option)
+                } label: {
+                    Label(option.title, systemImage: option == current ? "checkmark" : option.menuIcon)
+                }
+            }
+        } header: {
+            Text("替换为页面或切换")
+        }
+
+        Section {
+            Button {
+                moveSlot(group: group, index: index, offset: -1)
+            } label: {
+                Label("前移一位", systemImage: "arrow.left")
+            }
+            .disabled(index == 0)
+
+            Button {
+                moveSlot(group: group, index: index, offset: 1)
+            } label: {
+                Label("后移一位", systemImage: "arrow.right")
+            }
+            .disabled(index >= group.count - 1)
+
+            Button {
+                resetSlots(group: group)
+            } label: {
+                Label("恢复默认布局", systemImage: "arrow.counterclockwise")
+            }
+        } header: {
+            Text("调整位置")
+        }
+    }
+
+    // MARK: - Action presentation and execution
+
+    private func presentation(for kind: HubActionKind) -> HubActionPresentation {
+        switch kind {
+        case .flash:
+            return HubActionPresentation(
+                icon: cam.flashEnabled ? "bolt.fill" : "bolt.slash.fill",
+                title: "闪光灯", shortTitle: "闪光灯",
+                subtitle: cam.flashEnabled ? "开启" : "关闭",
+                isActive: cam.flashEnabled, tint: .yellow, disabled: false
+            )
+        case .livePhoto:
+            return HubActionPresentation(
+                icon: "livephoto", title: "实况照片", shortTitle: "实况",
+                subtitle: cam.cfg.livePhoto ? "开启" : "关闭",
+                isActive: cam.cfg.livePhoto && cam.captureMode == .photo,
+                tint: .yellow, disabled: !cam.canToggleLivePhoto
+            )
+        case .timer:
+            return HubActionPresentation(
+                icon: "timer", title: "计时器",
+                shortTitle: cam.timerSeconds > 0 ? "\(cam.timerSeconds) 秒" : "计时器",
+                subtitle: cam.timerSeconds > 0 ? "\(cam.timerSeconds) 秒" : "关闭",
+                isActive: cam.timerSeconds > 0, tint: .yellow, disabled: false
+            )
+        case .grid:
+            return HubActionPresentation(
+                icon: "grid", title: "参考线", shortTitle: "参考线",
+                subtitle: cam.cfg.showGrid ? "开启" : "关闭",
+                isActive: cam.cfg.showGrid, tint: .yellow, disabled: false
+            )
+        case .night:
+            return HubActionPresentation(
+                icon: "moon.stars.fill", title: "夜间助手", shortTitle: "夜间",
+                subtitle: "夜间补光设置",
+                isActive: false, tint: .white, disabled: false
+            )
+        case .lowLight:
+            return HubActionPresentation(
+                icon: "moon.fill", title: "弱光增亮", shortTitle: "弱光",
+                subtitle: cam.cfg.lowLight ? "开启" : "关闭",
+                isActive: cam.cfg.lowLight, tint: .yellow, disabled: false
+            )
+        case .stabilization:
+            return HubActionPresentation(
+                icon: "hand.raised.fill", title: "视频防抖", shortTitle: "防抖",
+                subtitle: cam.cfg.stabilization ? "开启" : "关闭",
+                isActive: cam.cfg.stabilization, tint: .yellow, disabled: cam.isRecording
+            )
+        case .mirror:
+            return HubActionPresentation(
+                icon: "arrow.left.and.right", title: "前置镜像", shortTitle: "镜像",
+                subtitle: cam.cfg.mirrorFront ? "开启" : "关闭",
+                isActive: cam.cfg.mirrorFront, tint: .yellow, disabled: false
+            )
+        case .swapCamera:
+            return HubActionPresentation(
+                icon: "arrow.triangle.2.circlepath", title: "翻转摄像头", shortTitle: "翻转",
+                subtitle: "切换前后镜头",
+                isActive: false, tint: .white, disabled: cam.isRecording || cam.isCapturingPhoto
+            )
+        case .aspectCycle:
+            return HubActionPresentation(
+                icon: "aspectratio", title: "画幅比例", shortTitle: "画幅",
+                subtitle: cam.cfg.aspect.rawValue,
+                isActive: false, tint: .white, disabled: false
+            )
+        case .layoutCycle:
+            return HubActionPresentation(
+                icon: "rectangle.on.rectangle", title: "双摄布局", shortTitle: "布局",
+                subtitle: cam.cfg.layout.rawValue,
+                isActive: cam.cfg.layout != .single,
+                tint: cam.cfg.layout != .single ? .yellow : .white, disabled: false
+            )
+        case .outputCycle:
+            return HubActionPresentation(
+                icon: "square.and.arrow.down", title: "保存方式", shortTitle: "保存",
+                subtitle: cam.cfg.outputMode.rawValue,
+                isActive: false, tint: .white, disabled: cam.isRecording
+            )
+        case .pageParams:
+            return HubActionPresentation(
+                icon: PanelTab.params.icon, title: "参数", shortTitle: "参数",
+                subtitle: String(format: "%+.1f EV", Double(cam.slotStates[0].exposureBias)),
+                isActive: false, tint: .yellow, disabled: false
+            )
+        case .pageFilter:
+            return HubActionPresentation(
+                icon: PanelTab.filter.icon, title: "滤镜", shortTitle: "滤镜",
+                subtitle: cam.cfg.filter.rawValue,
+                isActive: false, tint: cam.cfg.filter == .original ? .white : .pink, disabled: false
+            )
+        case .pagePip:
+            return HubActionPresentation(
+                icon: PanelTab.pip.icon, title: "双摄", shortTitle: "双摄",
+                subtitle: cam.cfg.layout.rawValue,
+                isActive: false, tint: cam.cfg.layout != .single ? .yellow : .white, disabled: false
+            )
+        case .pageSettings:
+            return HubActionPresentation(
+                icon: PanelTab.settings.icon, title: "设置", shortTitle: "设置",
+                subtitle: "\(cam.cfg.resolution.rawValue) · \(cam.cfg.fps) fps",
+                isActive: false, tint: .white, disabled: false
+            )
+        }
+    }
+
+    private func perform(_ kind: HubActionKind) {
+        switch kind {
+        case .flash:
+            cam.flashEnabled.toggle()
+        case .livePhoto:
+            cam.setLivePhotoEnabled(!cam.cfg.livePhoto)
+        case .timer:
+            if let onTimerTap {
+                onClose?()
+                onTimerTap()
+            } else {
+                cam.cycleTimer()
+            }
+        case .grid:
+            cam.cfg.showGrid.toggle()
+        case .night:
+            if let onNightAssistTap {
+                onClose?()
+                onNightAssistTap()
+            } else {
+                cam.flashEnabled.toggle()
+            }
+        case .lowLight:
+            cam.cfg.lowLight.toggle()
+        case .stabilization:
+            cam.cfg.stabilization.toggle()
+        case .mirror:
+            cam.cfg.mirrorFront.toggle()
+        case .swapCamera:
+            cam.swapCameras()
+        case .aspectCycle:
+            let all = CanvasAspect.allCases
+            if let idx = all.firstIndex(of: cam.cfg.aspect), !all.isEmpty {
+                cam.cfg.aspect = all[(idx + 1) % all.count]
+            }
+        case .layoutCycle:
+            cam.toggleLayout()
+        case .outputCycle:
+            let all = OutputMode.allCases
+            if let idx = all.firstIndex(of: cam.cfg.outputMode), !all.isEmpty {
+                cam.cfg.outputMode = all[(idx + 1) % all.count]
+            }
+        case .pageParams:
+            tab = .params
+        case .pageFilter:
+            tab = .filter
+        case .pagePip:
+            tab = .pip
+        case .pageSettings:
+            tab = .settings
+        }
+    }
+
+    private func circleButton(info: HubActionPresentation, action: @escaping () -> Void) -> some View {
         Button {
-            guard !disabled else { return }
+            guard !info.disabled else { return }
             HapticFeedback.play(.selection)
             action()
         } label: {
             VStack(spacing: 5) {
                 ZStack {
                     Circle()
-                        .fill(isOn ? Color.white : Color.white.opacity(0.13))
-                    Image(systemName: icon)
+                        .fill(info.isActive ? Color.white : Color.white.opacity(0.13))
+                    Image(systemName: info.icon)
                         .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(isOn ? Color.black : Color.white)
+                        .foregroundStyle(info.isActive ? Color.black : Color.white)
                 }
                 .frame(width: 50, height: 50)
-                Text(label)
+                Text(info.shortTitle)
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(isOn ? 0.95 : 0.62))
+                    .foregroundStyle(Color.white.opacity(info.isActive ? 0.95 : 0.62))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
             .frame(maxWidth: .infinity)
             .frame(height: 70)
             .contentShape(Rectangle())
-            .opacity(disabled ? 0.38 : 1)
+            .opacity(info.disabled ? 0.38 : 1)
         }
         .buttonStyle(LiquidGlassPressStyle())
-        .disabled(disabled)
-        .accessibilityLabel(label)
+        .accessibilityLabel(info.title)
     }
 
-    private func hubCard(
-        icon: String,
-        title: String,
-        subtitle: String,
-        tint: Color,
-        action: @escaping () -> Void
-    ) -> some View {
+    private func hubCard(info: HubActionPresentation, action: @escaping () -> Void) -> some View {
         Button {
+            guard !info.disabled else { return }
             HapticFeedback.play(.selection)
             action()
         } label: {
             HStack(spacing: 10) {
-                Image(systemName: icon)
+                Image(systemName: info.icon)
                     .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(tint)
+                    .foregroundStyle(info.tint)
                     .frame(width: 26, height: 26)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(title)
+                    Text(info.title)
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(Color.white)
                         .lineLimit(1)
-                    Text(subtitle)
+                        .minimumScaleFactor(0.85)
+                    Text(info.subtitle)
                         .font(.system(size: 11, weight: .regular))
                         .foregroundStyle(Color.white.opacity(0.58))
                         .lineLimit(1)
@@ -557,6 +880,7 @@ private struct ControlCenterHubGrid: View {
             .frame(height: 68)
             .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .opacity(info.disabled ? 0.45 : 1)
         }
         .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.97))
     }
@@ -581,35 +905,28 @@ private struct ControlCenterHubGrid: View {
         .background(Capsule().fill(Color.white.opacity(0.10)))
     }
 
-    private func miniToggle(
-        icon: String,
-        title: String,
-        isOn: Bool,
-        disabled: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
+    private func miniCapsule(info: HubActionPresentation, action: @escaping () -> Void) -> some View {
         Button {
-            guard !disabled else { return }
+            guard !info.disabled else { return }
             HapticFeedback.play(.selection)
             action()
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: icon)
+                Image(systemName: info.icon)
                     .font(.system(size: 10.5, weight: .semibold))
-                Text(title)
+                Text(info.shortTitle)
                     .font(.system(size: 11, weight: .medium))
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
             }
-            .foregroundStyle(isOn ? Color.yellow : Color.white.opacity(0.78))
+            .foregroundStyle(info.isActive ? Color.yellow : Color.white.opacity(0.78))
             .frame(maxWidth: .infinity)
             .frame(height: 32)
-            .background(Capsule().fill(isOn ? Color.yellow.opacity(0.16) : Color.white.opacity(0.08)))
+            .background(Capsule().fill(info.isActive ? Color.yellow.opacity(0.16) : Color.white.opacity(0.08)))
             .contentShape(Capsule())
-            .opacity(disabled ? 0.4 : 1)
+            .opacity(info.disabled ? 0.4 : 1)
         }
         .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.96))
-        .disabled(disabled)
     }
 }
 

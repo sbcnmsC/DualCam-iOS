@@ -222,27 +222,17 @@ final class CameraManager: NSObject, ObservableObject {
     private let audioQueue = DispatchQueue(label: "dualcam.audio")
     private let outputA = AVCaptureVideoDataOutput()
     private let outputB = AVCaptureVideoDataOutput()
-    /// High-resolution still capture temporarily switches to a regular single-camera session,
-    /// allowing formats unavailable to AVCaptureMultiCamSession to be selected.
-    private var highResolutionSession: AVCaptureSession?
-    private var highResolutionPhotoOutput: AVCapturePhotoOutput?
-    private var highResolutionPhotoInput: AVCaptureDeviceInput?
-    private var highResolutionBatchSlots: [Int] = []
-    private var highResolutionBatchIndex = 0
-    private var highResolutionBatchData: [Int: Data] = [:]
-    private var highResolutionBatchIndexedData: [Int: Data] = [:]
-    private var highResolutionBatchCompletion: (([Int: Data]) -> Void)?
-    private var highResolutionBatchBurstCompletion: (([Data]) -> Void)?
-    private var highResolutionBurstMode = false
-    private var highResolutionBurstStopRequested = false
-    private var highResolutionPreparedSlot: Int? = nil
-    private var highResolutionBurstBytes = 0
+    // NativeStillCapture v32: main session photo output
+    /// Native photo outputs attached directly to the running MultiCam session (one per slot).
+    /// Still capture never stops the preview session or swaps in a separate camera session.
+    private let photoOutputA = AVCapturePhotoOutput()
+    private let photoOutputB = AVCapturePhotoOutput()
+    private var photoConnections: [AVCaptureConnection?] = [nil, nil]
+    private var nativeStillDimensions: [CMVideoDimensions?] = [nil, nil]
+    private var activeNativeBatch: NativeStillBatch? = nil
     /// Upper bound for the encoded stills a single burst may hold in memory (≈ 15 × 12 MP JPEGs).
     private static let maxBurstBytes = 320 * 1024 * 1024
-    /// sessionQueue-owned bookkeeping for the temporary single-camera still session.
     private var highResolutionBatchActive = false
-    private var highResolutionBatchToken: UInt64 = 0
-    private var highResolutionBatchFlashSlot: Int? = nil
     /// Desired night-assist state survives temporary high-resolution session handoffs.
     /// All access is serialized on sessionQueue.
     private var nightAssistTorchRequested = false
@@ -453,6 +443,7 @@ final class CameraManager: NSObject, ObservableObject {
 
     private func rebuild(attempt: Int = 0, resetStates: Bool = false) {
         guard let combo = currentCombo else { return }
+        cancelNativeBatchIfNeeded()
         // Discard delayed device writes from the previous camera graph.
         deviceConfigGeneration &+= 1
         pendingDeviceUpdateTokens.removeAll()
@@ -465,6 +456,8 @@ final class CameraManager: NSObject, ObservableObject {
         for output in session.outputs { session.removeOutput(output) }
         devices = [nil, nil]
         videoConnections = [nil, nil]
+        photoConnections = [nil, nil]
+        nativeStillDimensions = [nil, nil]
         audioActive = false
 
         let specs = [combo.a, combo.b]
@@ -519,6 +512,29 @@ final class CameraManager: NSObject, ObservableObject {
             if conn.isVideoStabilizationSupported {
                 conn.preferredVideoStabilizationMode = snapshot().stabilization ? .standard : .off
             }
+
+            // Native still capture embedded in the main session: attach a photo output to the same
+            // camera port. If hardware cost or a specific camera combination rejects the connection,
+            // skip it gracefully (slot falls back to preview frames) instead of failing the camera.
+            let pOut = i == 0 ? photoOutputA : photoOutputB
+            pOut.maxPhotoQualityPrioritization = .quality
+            if session.canAddOutput(pOut) {
+                session.addOutputWithNoConnections(pOut)
+                let pConn = AVCaptureConnection(inputPorts: [port], output: pOut)
+                if session.canAddConnection(pConn) {
+                    session.addConnection(pConn)
+                    if pConn.isVideoRotationAngleSupported(rotationAngle) {
+                        pConn.videoRotationAngle = rotationAngle
+                    }
+                    if pConn.isVideoMirroringSupported {
+                        pConn.automaticallyAdjustsVideoMirroring = false
+                        pConn.isVideoMirrored = false
+                    }
+                    photoConnections[i] = pConn
+                } else {
+                    session.removeOutput(pOut)
+                }
+            }
             devices[i] = dev
             infos[i] = makeInfo(device: dev, spec: spec)
         }
@@ -545,6 +561,21 @@ final class CameraManager: NSObject, ObservableObject {
         sharedFPS = usedFPS
         lock.unlock()
         applyCameraConnectionMode()
+
+        // Prepare native still settings on the main session outputs so the first shutter is instant.
+        for i in 0..<2 {
+            guard let dev = devices[i], let pOut = nativePhotoOutput(for: i) else { continue }
+            guard let dims = bestPhotoDimensions(in: dev.activeFormat) else { continue }
+            nativeStillDimensions[i] = dims
+            pOut.maxPhotoDimensions = dims
+            let prepared = makeNativePhotoSettings(
+                for: pOut,
+                dimensions: dims,
+                prioritization: .quality,
+                flashMode: .off
+            )
+            pOut.setPreparedPhotoSettingsArray([prepared], completionHandler: nil)
+        }
 
         // AVCaptureSession captures microphone input whenever the audio input is attached.
         // iOS mutes haptics/system sounds during audio input by default; opt in before starting
@@ -778,6 +809,8 @@ final class CameraManager: NSObject, ObservableObject {
         for slot in 0..<2 {
             videoConnections[slot]?.isEnabled =
                 currentConfig.layout != .single || slot == selectedSlot
+            photoConnections[slot]?.isEnabled =
+                currentConfig.layout != .single || slot == selectedSlot
         }
         if currentConfig.layout == .single {
             let unusedSlot = 1 - selectedSlot
@@ -878,7 +911,7 @@ final class CameraManager: NSObject, ObservableObject {
 
         sessionQueue.async {
             let angle = Self.rotationAngle(for: target)
-            for output in [self.outputA, self.outputB] {
+            for output in ([self.outputA, self.outputB, self.photoOutputA, self.photoOutputB] as [AVCaptureOutput]) {
                 for connection in output.connections where connection.isVideoRotationAngleSupported(angle) {
                     connection.videoRotationAngle = angle
                 }
@@ -1802,188 +1835,170 @@ final class CameraManager: NSObject, ObservableObject {
         CaptureCuePlayer.shared.play(.shutter)
         let useFlash = flashEnabled && !fillLightActive
         let captureConfig = cfg
-        // Native still capture is used whenever Live Photo is off. Live Photos stay on the
-        // existing still/movie pair path so their content identifiers and motion frames remain paired.
-        let useHighResolutionCapture = !captureConfig.livePhoto
         let primarySlot = captureConfig.swapped ? 1 : 0
-        // 后置高清静态照由 AVCapturePhotoOutput 直接触发硬件闪光灯，不提前点亮手电筒，
-        // 避免固定等待 450 ms；前置无闪光灯时仍保留屏幕补光和曝光等待。
-        let useScreenFlash = useFlash && !useHighResolutionCapture
-        // 快门黑场 + 「处理中」遮罩，盖住切换单摄会话时预览的短暂停顿
         shutterPulse &+= 1
-        if useHighResolutionCapture {
-            isCapturingPhoto = true
-            captureStatus = "切换高清拍摄…"
-        }
-        if useScreenFlash { flash(on: true) }
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + (useScreenFlash ? 0.45 : 0)) { [weak self] in
-            guard let self = self else { return }
-            if useHighResolutionCapture {
-                self.videoQueue.async {
-                    // Only keep references to the latest video frames here. Encoding them to JPEG
-                    // before the shutter fires used to delay every high-resolution capture by two
-                    // full-frame encodes; now a frame is encoded only if its native still is missing.
-                    let fallbackFrames = self.snapshotFallbackFrames()
-                    // In single-camera mode, capture only the selected sensor. Dual layouts
-                    // retain both native stills so the secondary image is not a soft preview crop.
-                    let slots = captureConfig.layout == .single
-                        ? [primarySlot]
-                        : [primarySlot, 1 - primarySlot]
-
-                    let rearFlashSlot: Int? = {
-                        guard useFlash else { return nil }
-                        if captureConfig.layout == .single {
-                            guard self.slotFront.indices.contains(primarySlot) else { return nil }
-                            if self.slotFront[primarySlot] {
-                                // A non-nil sentinel requests the front screen flash without firing
-                                // an unused rear LED while the front camera is the only active sensor.
-                                return -1
-                            }
-                            return self.slotInfos.indices.contains(primarySlot) && self.slotInfos[primarySlot].hasTorch
-                                ? primarySlot : nil
-                        }
-                        return self.slotFront.indices.first(where: { !self.slotFront[$0] && self.slotInfos[$0].hasTorch })
-                    }()
-                    self.captureHighResolutionPhotos(
-                        slots: slots,
-                        flashSlot: rearFlashSlot
-                    ) { highResolutionPhotos in
-                        let isDualLayout = captureConfig.layout != .single
-                        // Give the gallery button instant feedback from the native main still;
-                        // processed/composite encoding and disk archiving continue off-thread.
-                        if !captureConfig.outputMode.savesComposite, let mainPhoto = highResolutionPhotos[primarySlot] {
-                            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                                self?.setThumb(data: mainPhoto)
-                            }
-                        }
-                        // Do image composition and JPEG encoding off the main thread. A composite
-                        // uses the native still from the displayed main camera and the other camera's
-                        // native still (or latest video frame fallback), retaining detail.
-                        self.compositeRenderQueue.async {
-                            self.setCaptureStatus(isDualLayout ? "合成并保存…" : "保存单摄照片…")
-                            var datas: [Data] = []
-                            var compositeDatas: [Data] = []
-                            var compositePrimaryDatas: [Data?] = []
-                            var compositeSecondaryDatas: [Data?] = []
-                            let fallbackForSlot: (Int) -> Data? = { slot in
-                                guard fallbackFrames.indices.contains(slot),
-                                      let buffer = fallbackFrames[slot] else { return nil }
-                                return self.jpeg(self.orient(CIImage(cvPixelBuffer: buffer)))
-                            }
-
-                            if captureConfig.outputMode.savesOriginal {
-                                let originalSlots = isDualLayout ? [0, 1] : [primarySlot]
-                                for slot in originalSlots {
-                                    if let photo = highResolutionPhotos[slot] {
-                                        datas.append(photo)
-                                    } else if let frame = fallbackForSlot(slot) {
-                                        datas.append(frame)
-                                    }
-                                }
-                            }
-
-                            if captureConfig.outputMode.savesComposite {
-                                let mainData = highResolutionPhotos[primarySlot] ?? fallbackForSlot(primarySlot)
-                                let composite = autoreleasepool {
-                                    self.highResolutionCompositeJPEG(
-                                        mainPhotoData: mainData,
-                                        secondaryFrame: isDualLayout ? fallbackFrames[1 - primarySlot] : nil,
-                                        config: captureConfig,
-                                        mainSlot: primarySlot,
-                                        secondaryPhotoData: isDualLayout ? highResolutionPhotos[1 - primarySlot] : nil
-                                    )
-                                }
-                                if let composite {
-                                    datas.append(composite)
-                                    // Only true dual-camera layouts enter the app's dual-camera archive.
-                                    // Single-camera shots stay normal single photos in Photos.
-                                    if isDualLayout {
-                                        compositeDatas.append(composite)
-                                        compositePrimaryDatas.append(mainData)
-                                        compositeSecondaryDatas.append(
-                                            highResolutionPhotos[1 - primarySlot]
-                                                ?? self.highResolutionSecondaryJPEG(
-                                                    secondaryFrame: fallbackFrames[1 - primarySlot],
-                                                    config: captureConfig,
-                                                    slot: 1 - primarySlot
-                                                )
-                                        )
-                                    }
-                                }
-                            }
-
-                            if isDualLayout {
-                                self.saveCompositeArchive(
-                                    compositeDatas,
-                                    config: captureConfig,
-                                    primaryImages: compositePrimaryDatas,
-                                    secondaryImages: compositeSecondaryDatas
-                                )
-                            }
-                            // Show the exact saved composite / filtered result in the gallery button,
-                            // not an unfiltered sensor frame, whenever a composite was produced.
-                            let galleryPreviewData: Data? = captureConfig.outputMode.savesComposite
-                                ? (compositeDatas.last ?? datas.last)
-                                : datas.last
-                            if let galleryPreviewData {
-                                self.setThumb(data: galleryPreviewData)
-                            }
-                            DispatchQueue.main.async {
-                                if useScreenFlash { self.flash(on: false) }
-                                guard !datas.isEmpty else {
-                                    self.showToast("拍照失败：没有可保存的画面")
-                                    self.isCapturingPhoto = false
-                                    return
-                                }
-
-                                let highResolutionCount = highResolutionPhotos.count
-                                let message: String
-                                if !isDualLayout {
-                                    if captureConfig.outputMode.savesOriginal && captureConfig.outputMode.savesComposite {
-                                        message = highResolutionCount > 0
-                                            ? "高清单摄原片与画面已保存"
-                                            : "单摄原片与画面已保存（兼容分辨率）"
-                                    } else if captureConfig.outputMode.savesOriginal {
-                                        message = highResolutionCount > 0
-                                            ? "高清单摄原片已保存"
-                                            : "已保存兼容分辨率单摄原片"
-                                    } else {
-                                        message = highResolutionCount > 0
-                                            ? "高清单摄照片已保存"
-                                            : "已保存兼容分辨率单摄照片"
-                                    }
-                                } else if captureConfig.outputMode == .composite {
-                                    message = highResolutionPhotos[primarySlot] != nil
-                                        ? "高清双摄合成照片已保存"
-                                        : "高清静态输出不可用，已保存兼容分辨率双摄照片"
-                                } else if highResolutionCount == 2 {
-                                    message = captureConfig.outputMode.savesComposite
-                                        ? "两路高清原片与双摄合成照片已保存"
-                                        : "两路高清原片已保存"
-                                } else if highResolutionCount == 1 {
-                                    message = captureConfig.outputMode.savesComposite
-                                        ? "一路高清原片与双摄合成照片已保存"
-                                        : "已保存一路高清原片"
-                                } else {
-                                    message = captureConfig.outputMode.savesComposite
-                                        ? "已保存兼容分辨率双摄照片"
-                                        : "已保存兼容分辨率原片"
-                                }
-                                let dimNote = Self.pixelSizeText(datas.first).map { " · \($0)" } ?? ""
-                                self.saveImages(datas, successMessage: message + dimNote)
-                                self.isCapturingPhoto = false
-                            }
-                        }
-                    }
-                }
-            } else {
+        // Live Photo uses paired still + motion movie capture (content identifiers must match).
+        if captureConfig.livePhoto {
+            let useScreenFlash = useFlash
+            if useScreenFlash { flash(on: true) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + (useScreenFlash ? 0.45 : 0)) { [weak self] in
+                guard let self = self else { return }
                 self.videoQueue.async { self.captureStill() }
                 if useFlash {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.flash(on: false) }
                 }
             }
+            return
         }
+
+        // Native still capture directly on the running MultiCam session: instant shutter,
+        // no separate high-resolution session, no preview interruption.
+        isCapturingPhoto = true
+        captureStatus = nil
+        let fallbackFrames = snapshotFallbackFrames()
+        let slots = captureConfig.layout == .single ? [primarySlot] : [primarySlot, 1 - primarySlot]
+        let rearFlashSlot: Int? = {
+            guard useFlash else { return nil }
+            if captureConfig.layout == .single {
+                guard slotFront.indices.contains(primarySlot) else { return nil }
+                if slotFront[primarySlot] { return -1 }
+                return slotInfos.indices.contains(primarySlot) && slotInfos[primarySlot].hasTorch
+                    ? primarySlot : nil
+            }
+            return slotFront.indices.first(where: { !self.slotFront[$0] && self.slotInfos[$0].hasTorch })
+        }()
+
+        captureNativeSessionStills(
+            slots: slots,
+            flashSlot: rearFlashSlot,
+            completion: { highResolutionPhotos in
+                let isDualLayout = captureConfig.layout != .single
+                // Give the gallery button instant feedback from the native main still;
+                // processed/composite encoding and disk archiving continue off-thread.
+                if !captureConfig.outputMode.savesComposite, let mainPhoto = highResolutionPhotos[primarySlot] {
+                    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                        self?.setThumb(data: mainPhoto)
+                    }
+                }
+                // Do image composition and JPEG encoding off the main thread. A composite
+                // uses the native still from the displayed main camera and the other camera's
+                // native still (or latest video frame fallback), retaining detail.
+                self.compositeRenderQueue.async {
+                        var datas: [Data] = []
+                    var compositeDatas: [Data] = []
+                    var compositePrimaryDatas: [Data?] = []
+                    var compositeSecondaryDatas: [Data?] = []
+                    let fallbackForSlot: (Int) -> Data? = { slot in
+                        guard fallbackFrames.indices.contains(slot),
+                              let buffer = fallbackFrames[slot] else { return nil }
+                        return self.jpeg(self.orient(CIImage(cvPixelBuffer: buffer)))
+                    }
+
+                    if captureConfig.outputMode.savesOriginal {
+                        let originalSlots = isDualLayout ? [0, 1] : [primarySlot]
+                        for slot in originalSlots {
+                            if let photo = highResolutionPhotos[slot] {
+                                datas.append(photo)
+                            } else if let frame = fallbackForSlot(slot) {
+                                datas.append(frame)
+                            }
+                        }
+                    }
+
+                    if captureConfig.outputMode.savesComposite {
+                        let mainData = highResolutionPhotos[primarySlot] ?? fallbackForSlot(primarySlot)
+                        let composite = autoreleasepool {
+                            self.highResolutionCompositeJPEG(
+                                mainPhotoData: mainData,
+                                secondaryFrame: isDualLayout ? fallbackFrames[1 - primarySlot] : nil,
+                                config: captureConfig,
+                                mainSlot: primarySlot,
+                                secondaryPhotoData: isDualLayout ? highResolutionPhotos[1 - primarySlot] : nil
+                            )
+                        }
+                        if let composite {
+                            datas.append(composite)
+                            // Only true dual-camera layouts enter the app's dual-camera archive.
+                            // Single-camera shots stay normal single photos in Photos.
+                            if isDualLayout {
+                                compositeDatas.append(composite)
+                                compositePrimaryDatas.append(mainData)
+                                compositeSecondaryDatas.append(
+                                    highResolutionPhotos[1 - primarySlot]
+                                        ?? self.highResolutionSecondaryJPEG(
+                                            secondaryFrame: fallbackFrames[1 - primarySlot],
+                                            config: captureConfig,
+                                            slot: 1 - primarySlot
+                                        )
+                                )
+                            }
+                        }
+                    }
+
+                    if isDualLayout {
+                        self.saveCompositeArchive(
+                            compositeDatas,
+                            config: captureConfig,
+                            primaryImages: compositePrimaryDatas,
+                            secondaryImages: compositeSecondaryDatas
+                        )
+                    }
+                    // Show the exact saved composite / filtered result in the gallery button,
+                    // not an unfiltered sensor frame, whenever a composite was produced.
+                    let galleryPreviewData: Data? = captureConfig.outputMode.savesComposite
+                        ? (compositeDatas.last ?? datas.last)
+                        : datas.last
+                    if let galleryPreviewData {
+                        self.setThumb(data: galleryPreviewData)
+                    }
+                    DispatchQueue.main.async {
+                        guard !datas.isEmpty else {
+                            self.showToast("拍照失败：没有可保存的画面")
+                            self.isCapturingPhoto = false
+                            return
+                        }
+
+                        let highResolutionCount = highResolutionPhotos.count
+                        let message: String
+                        if !isDualLayout {
+                            if captureConfig.outputMode.savesOriginal && captureConfig.outputMode.savesComposite {
+                                message = highResolutionCount > 0
+                                    ? "高清单摄原片与画面已保存"
+                                    : "单摄原片与画面已保存（兼容分辨率）"
+                            } else if captureConfig.outputMode.savesOriginal {
+                                message = highResolutionCount > 0
+                                    ? "高清单摄原片已保存"
+                                    : "已保存兼容分辨率单摄原片"
+                            } else {
+                                message = highResolutionCount > 0
+                                    ? "高清单摄照片已保存"
+                                    : "已保存兼容分辨率单摄照片"
+                            }
+                        } else if captureConfig.outputMode == .composite {
+                            message = highResolutionPhotos[primarySlot] != nil
+                                ? "高清双摄合成照片已保存"
+                                : "高清静态输出不可用，已保存兼容分辨率双摄照片"
+                        } else if highResolutionCount == 2 {
+                            message = captureConfig.outputMode.savesComposite
+                                ? "两路高清原片与双摄合成照片已保存"
+                                : "两路高清原片已保存"
+                        } else if highResolutionCount == 1 {
+                            message = captureConfig.outputMode.savesComposite
+                                ? "一路高清原片与双摄合成照片已保存"
+                                : "已保存一路高清原片"
+                        } else {
+                            message = captureConfig.outputMode.savesComposite
+                                ? "已保存兼容分辨率双摄照片"
+                                : "已保存兼容分辨率原片"
+                        }
+                        let dimNote = Self.pixelSizeText(datas.first).map { " · \($0)" } ?? ""
+                        self.saveImages(datas, successMessage: message + dimNote)
+                        self.isCapturingPhoto = false
+                    }
+                }
+            }
+        )
     }
 
     /// Press-and-hold burst: up to 15 native stills from the main camera, ended by releasing the
@@ -1999,7 +2014,7 @@ final class CameraManager: NSObject, ObservableObject {
         isBurstCapturing = true
         burstCaptureCount = 0
         shutterPulse &+= 1
-        captureStatus = "准备连拍…"
+        captureStatus = nil
         HapticFeedback.play(.shutter)
         CaptureCuePlayer.shared.play(.shutter)
         let useFlash = flashEnabled && !fillLightActive
@@ -2015,7 +2030,7 @@ final class CameraManager: NSObject, ObservableObject {
             }
             return slotFront.indices.first(where: { !slotFront[$0] && slotInfos[$0].hasTorch })
         }()
-        captureHighResolutionPhotos(
+        captureNativeSessionStills(
             slots: Array(repeating: primarySlot, count: burstLimit),
             flashSlot: burstFlashSlot,
             burstCompletion: { [weak self] primaryPhotos in
@@ -2098,7 +2113,7 @@ final class CameraManager: NSObject, ObservableObject {
     func stopBurstCapture() {
         guard isBurstCapturing else { return }
         sessionQueue.async {
-            self.highResolutionBurstStopRequested = true
+            self.activeNativeBatch?.stopRequested = true
         }
     }
 
@@ -2200,229 +2215,13 @@ final class CameraManager: NSObject, ObservableObject {
         return frames
     }
 
-    /// Capture stills using a regular AVCaptureSession rather than the restricted MultiCam formats.
-    /// The live dual-camera preview is temporarily interrupted and rebuilt once the batch finishes.
-    private func captureHighResolutionPhotos(
-        slots: [Int],
-        flashSlot: Int?,
-        burstCompletion: (([Data]) -> Void)? = nil,
-        completion: @escaping ([Int: Data]) -> Void
-    ) {
-        sessionQueue.async { [weak self] in
-            guard let self = self, !slots.isEmpty, self.currentCombo != nil, self.session.isRunning,
-                  !self.highResolutionBatchActive else {
-                DispatchQueue.main.async {
-                    completion([:])
-                    burstCompletion?([])
-                }
-                return
-            }
-            self.highResolutionBatchActive = true
-            self.highResolutionBatchToken &+= 1
-            self.highResolutionBatchFlashSlot = flashSlot
+    // MARK: - 主会话原生静态拍照引擎（直接嵌入相机，不切换会话）
 
-            // Flash and continuous fill are mutually exclusive. Only release the preview
-            // torch when this capture will actually fire a flash; when fill is selected, keep
-            // the rear LED running throughout the still capture instead of creating a dark gap.
-            if flashSlot != nil {
-                self.suspendNightAssistTorchForStillCapture()
-            }
-
-            // Drain coalesced device writes and release the MultiCam inputs before opening the
-            // single-camera session. The previous video frames were already snapshotted for fallback.
-            self.deviceConfigGeneration &+= 1
-            self.pendingDeviceUpdateTokens.removeAll()
-            self.pendingDeviceUpdateBodies.removeAll()
-            self.lastDeviceUpdateAt.removeAll()
-            self.session.stopRunning()
-            self.session.beginConfiguration()
-            for output in self.session.outputs { self.session.removeOutput(output) }
-            for input in self.session.inputs { self.session.removeInput(input) }
-            self.session.commitConfiguration()
-
-            self.devices = [nil, nil]
-            // Reuse the still-session graph and photo output across shutter presses.
-            // The MultiCam session owns the physical camera while previewing, so the still
-            // session remains stopped until MultiCam has released its inputs.
-            if self.highResolutionSession == nil {
-                self.highResolutionSession = AVCaptureSession()
-            }
-            if self.highResolutionPhotoOutput == nil {
-                self.highResolutionPhotoOutput = AVCapturePhotoOutput()
-            }
-            // The previous device input may remain attached to this stopped session; the
-            // preparation step replaces it only after MultiCam has released the hardware.
-            self.highResolutionPreparedSlot = nil
-            self.highResolutionBurstBytes = 0
-            self.highResolutionBatchSlots = slots
-            self.highResolutionBatchIndex = 0
-            self.highResolutionBatchData = [:]
-            self.highResolutionBatchIndexedData = [:]
-            self.highResolutionBatchCompletion = completion
-            self.highResolutionBatchBurstCompletion = burstCompletion
-            self.highResolutionBurstMode = (burstCompletion != nil)
-            self.highResolutionBurstStopRequested = false
-            self.advanceHighResolutionCaptureBatch()
-        }
-    }
-
-    private func advanceHighResolutionCaptureBatch() {
-        // Releasing the shutter ends a burst, but only once the first attempt has finished:
-        // stopping before any still exists would leave nothing but a low-resolution video frame.
-        if highResolutionBurstMode && highResolutionBurstStopRequested && highResolutionBatchIndex > 0 {
-            highResolutionBatchIndex = highResolutionBatchSlots.count
-        }
-        guard highResolutionBatchIndex < highResolutionBatchSlots.count else {
-            finishHighResolutionCaptureBatch()
-            return
-        }
-
-        let slot = highResolutionBatchSlots[highResolutionBatchIndex]
-        // Consecutive shots from the same lens (burst) reuse the running session. Re-preparing it
-        // stops the session, re-locks the device and restarts it for every single frame, which is
-        // what made a "burst" crawl.
-        let canReuseSession = highResolutionPreparedSlot == slot
-            && highResolutionSession?.isRunning == true
-            && highResolutionPhotoInput != nil
-        if !canReuseSession {
-            highResolutionPreparedSlot = nil
-            guard prepareSingleCameraPhotoSession(slot: slot) else {
-                // Continue with the next camera if one lens can't provide a still-photo format.
-                highResolutionBatchIndex += 1
-                advanceHighResolutionCaptureBatch()
-                return
-            }
-            highResolutionPreparedSlot = slot
-        }
-        guard let output = highResolutionPhotoOutput,
-              let device = highResolutionPhotoInput?.device else {
-            highResolutionPreparedSlot = nil
-            highResolutionBatchIndex += 1
-            advanceHighResolutionCaptureBatch()
-            return
-        }
-
-        guard let dimensions = bestPhotoDimensions(in: device.activeFormat) else {
-            highResolutionBatchIndex += 1
-            advanceHighResolutionCaptureBatch()
-            return
-        }
-
-        let total = highResolutionBatchSlots.count
-        setCaptureStatus(total > 1 ? "拍摄原片 \(highResolutionBatchIndex + 1)/\(total)" : "拍摄高清照片…")
-
-        let settings: AVCapturePhotoSettings
-        if output.availablePhotoCodecTypes.contains(.jpeg) {
-            settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
-        } else {
-            settings = AVCapturePhotoSettings()
-        }
-        // Balanced still-photo processing keeps full-resolution shutter response fast while
-        // retaining Apple's device-supported noise reduction and detail preservation.
-        settings.maxPhotoDimensions = dimensions
-        // PhotoSpeed v25: balanced prioritization trims multi-frame shutter latency.
-        settings.photoQualityPrioritization = .balanced
-        // The preview torch isn't guaranteed to survive tearing down the MultiCam graph, so ask the
-        // photo pipeline itself to fire the flash for the main camera. Front cameras have no flash
-        // and keep using the screen flash.
-        if highResolutionBatchFlashSlot == slot,
-           device.hasFlash,
-           output.supportedFlashModes.contains(.on) {
-            settings.flashMode = .on
-        }
-        let useFrontScreenFlash = highResolutionBatchFlashSlot != nil
-            && device.position == .front
-            && !fillLightActive
-        if useFrontScreenFlash {
-            DispatchQueue.main.async { self.screenFlash = true }
-        }
-
-        let uniqueID = settings.uniqueID
-        let token = highResolutionBatchToken
-        let stepIndex = highResolutionBatchIndex
-        let delegate = HighResolutionPhotoCaptureDelegate { [weak self] finishedID, data, _ in
-            guard let self = self else { return }
-            self.sessionQueue.async {
-                self.pendingPhotoDelegates.removeValue(forKey: finishedID)
-                if useFrontScreenFlash {
-                    DispatchQueue.main.async { self.screenFlash = false }
-                }
-                // A late callback for a step the watchdog already skipped must not advance twice.
-                guard self.highResolutionBatchActive,
-                      self.highResolutionBatchToken == token,
-                      self.highResolutionBatchIndex == stepIndex else { return }
-                if let data = data {
-                    self.highResolutionBatchData[slot] = data
-                    self.highResolutionBatchIndexedData[stepIndex] = data
-                    if self.highResolutionBurstMode {
-                        // Every burst still stays in memory until the batch is processed; stop early
-                        // instead of letting 15 full-resolution frames get the app killed.
-                        self.highResolutionBurstBytes += data.count
-                        if self.highResolutionBurstBytes >= Self.maxBurstBytes {
-                            self.highResolutionBurstStopRequested = true
-                        }
-                        DispatchQueue.main.async {
-                            self.burstCaptureCount = stepIndex + 1
-                            self.captureStatus = "连拍 \(stepIndex + 1)/15"
-                        }
-                        if stepIndex > 0 { CaptureCuePlayer.shared.play(.shutter) }
-                    }
-                }
-                self.highResolutionBatchIndex += 1
-                self.advanceHighResolutionCaptureBatch()
-            }
-        }
-        pendingPhotoDelegates[uniqueID] = delegate
-        if useFrontScreenFlash {
-            sessionQueue.asyncAfter(deadline: .now() + 0.12) {
-                output.capturePhoto(with: settings, delegate: delegate)
-            }
-        } else {
-            output.capturePhoto(with: settings, delegate: delegate)
-        }
-
-        // Watchdog: without it a still that never completes leaves the UI on the "processing"
-        // overlay and the MultiCam preview permanently stopped.
-        sessionQueue.asyncAfter(deadline: .now() + Self.highResolutionCaptureTimeout) { [weak self] in
-            guard let self = self,
-                  self.highResolutionBatchActive,
-                  self.highResolutionBatchToken == token,
-                  self.highResolutionBatchIndex == stepIndex else { return }
-            NSLog("[DualCam] High-resolution still for slot %ld timed out; skipping", Int(slot))
-            if useFrontScreenFlash {
-                DispatchQueue.main.async { self.screenFlash = false }
-            }
-            self.pendingPhotoDelegates.removeValue(forKey: uniqueID)
-            self.highResolutionBatchIndex += 1
-            self.advanceHighResolutionCaptureBatch()
-        }
-    }
-
-    /// Select the format with the largest supported still-image dimensions, even if that format
-    /// cannot run in MultiCam. Ties prefer a larger video format and 30-fps compatibility.
-    private func bestSingleCameraPhotoFormat(for device: AVCaptureDevice) -> AVCaptureDevice.Format? {
-        let formats = device.formats.filter { !$0.supportedMaxPhotoDimensions.isEmpty }
-        return formats.max { lhs, rhs in
-            let lhsStill = bestPhotoDimensions(in: lhs)
-            let rhsStill = bestPhotoDimensions(in: rhs)
-            let lhsArea = lhsStill.map { Int64($0.width) * Int64($0.height) } ?? 0
-            let rhsArea = rhsStill.map { Int64($0.width) * Int64($0.height) } ?? 0
-            if lhsArea != rhsArea { return lhsArea < rhsArea }
-
-            let lhsVideo = CMVideoFormatDescriptionGetDimensions(lhs.formatDescription)
-            let rhsVideo = CMVideoFormatDescriptionGetDimensions(rhs.formatDescription)
-            let lhsVideoArea = Int64(lhsVideo.width) * Int64(lhsVideo.height)
-            let rhsVideoArea = Int64(rhsVideo.width) * Int64(rhsVideo.height)
-            if lhsVideoArea != rhsVideoArea { return lhsVideoArea < rhsVideoArea }
-
-            let lhsHas30 = lhs.videoSupportedFrameRateRanges.contains {
-                $0.minFrameRate <= 30 && 30 <= $0.maxFrameRate
-            }
-            let rhsHas30 = rhs.videoSupportedFrameRateRanges.contains {
-                $0.minFrameRate <= 30 && 30 <= $0.maxFrameRate
-            }
-            return !lhsHas30 && rhsHas30
-        }
+    private func nativePhotoOutput(for slot: Int) -> AVCapturePhotoOutput? {
+        guard slot == 0 || slot == 1 else { return nil }
+        let output = slot == 0 ? photoOutputA : photoOutputB
+        guard session.outputs.contains(where: { $0 === output }), photoConnections[slot] != nil else { return nil }
+        return output
     }
 
     private func bestPhotoDimensions(in format: AVCaptureDevice.Format) -> CMVideoDimensions? {
@@ -2431,121 +2230,198 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    private func prepareSingleCameraPhotoSession(slot: Int) -> Bool {
-        guard slot == 0 || slot == 1,
-              let combo = currentCombo,
-              let singleSession = highResolutionSession,
-              let output = highResolutionPhotoOutput else { return false }
-
-        let spec = slot == 0 ? combo.a : combo.b
-        guard let device = AVCaptureDevice.default(spec.deviceType, for: .video, position: spec.position),
-              let format = bestSingleCameraPhotoFormat(for: device),
-              let dimensions = bestPhotoDimensions(in: format) else { return false }
-
-        singleSession.stopRunning()
-        do {
-            try device.lockForConfiguration()
-            device.activeFormat = format
-
-            let ranges = format.videoSupportedFrameRateRanges
-            let range = ranges.first(where: { $0.minFrameRate <= 30 && 30 <= $0.maxFrameRate })
-                ?? ranges.max(by: { $0.maxFrameRate < $1.maxFrameRate })
-            if let range = range {
-                let low = Int(ceil(range.minFrameRate))
-                let high = max(low, Int(floor(range.maxFrameRate)))
-                let fps = min(max(30, low), high)
-                let duration = CMTime(value: 1, timescale: CMTimeScale(max(fps, 1)))
-                device.activeVideoMinFrameDuration = duration
-                device.activeVideoMaxFrameDuration = duration
-            }
-            device.unlockForConfiguration()
-        } catch {
-            return false
+    private func makeNativePhotoSettings(
+        for output: AVCapturePhotoOutput,
+        dimensions: CMVideoDimensions?,
+        prioritization: AVCapturePhotoQualityPrioritization,
+        flashMode: AVCaptureDevice.FlashMode?
+    ) -> AVCapturePhotoSettings {
+        let settings: AVCapturePhotoSettings
+        if output.availablePhotoCodecTypes.contains(.jpeg) {
+            settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
+        } else {
+            settings = AVCapturePhotoSettings()
         }
-
-        singleSession.beginConfiguration()
-        singleSession.sessionPreset = .inputPriority
-
-        if let oldInput = highResolutionPhotoInput {
-            singleSession.removeInput(oldInput)
+        if let dimensions {
+            settings.maxPhotoDimensions = dimensions
         }
-        guard let newInput = try? AVCaptureDeviceInput(device: device),
-              singleSession.canAddInput(newInput) else {
-            singleSession.commitConfiguration()
-            return false
+        settings.photoQualityPrioritization = prioritization
+        if let flashMode, output.supportedFlashModes.contains(flashMode) {
+            settings.flashMode = flashMode
+        } else if output.supportedFlashModes.contains(.off) {
+            settings.flashMode = .off
         }
-        singleSession.addInput(newInput)
-
-        if !singleSession.outputs.contains(where: { $0 === output }) {
-            guard singleSession.canAddOutput(output) else {
-                singleSession.removeInput(newInput)
-                singleSession.commitConfiguration()
-                return false
-            }
-            singleSession.addOutput(output)
-        }
-        output.maxPhotoDimensions = dimensions
-        // Prepare the high-quality still profile before the shutter is pressed. Burst requests
-        // still select .balanced per capture to protect responsiveness.
-        output.maxPhotoQualityPrioritization = .balanced
-        let preparedSettings = AVCapturePhotoSettings()
-        preparedSettings.maxPhotoDimensions = dimensions
-        preparedSettings.photoQualityPrioritization = .balanced
-        output.setPreparedPhotoSettingsArray([preparedSettings], completionHandler: nil)
-        singleSession.commitConfiguration()
-
-        highResolutionPhotoInput = newInput
-        if let connection = output.connection(with: .video) {
-            // Match the MultiCam connections instead of hard-coding portrait, so the still and the
-            // live frame used in the composite share the same orientation.
-            let rotationAngle = Self.rotationAngle(for: interfaceOrientationSnapshot())
-            if connection.isVideoRotationAngleSupported(rotationAngle) { connection.videoRotationAngle = rotationAngle }
-            if connection.isVideoMirroringSupported {
-                connection.automaticallyAdjustsVideoMirroring = false
-                connection.isVideoMirrored = false
-            }
-        }
-        singleSession.startRunning()
-        return singleSession.isRunning
+        return settings
     }
 
-    private func finishHighResolutionCaptureBatch() {
-        highResolutionSession?.stopRunning()
-        // Keep the session and photo output allocated, but detach the physical camera input
-        // before restoring MultiCam. A capture device must not remain attached to two graphs.
-        if let stillSession = highResolutionSession,
-           let stillInput = highResolutionPhotoInput {
-            stillSession.beginConfiguration()
-            stillSession.removeInput(stillInput)
-            stillSession.commitConfiguration()
-        }
-        highResolutionPhotoInput = nil
-        highResolutionPreparedSlot = nil
+    /// Capture stills natively on the running MultiCam session. Non-burst slots capture concurrently;
+    /// burst chains shots back-to-back on the main photo output. Never stops or rebuilds `session`.
+    private func captureNativeSessionStills(
+        slots: [Int],
+        flashSlot: Int?,
+        burstCompletion: (([Data]) -> Void)? = nil,
+        completion: @escaping ([Int: Data]) -> Void
+    ) {
+        sessionQueue.async { [weak self] in
+            guard let self = self else { return }
+            let isBurst = burstCompletion != nil
+            let hasOutput = slots.contains { self.nativePhotoOutput(for: $0) != nil }
+            guard !slots.isEmpty, self.session.isRunning, !self.highResolutionBatchActive,
+                  self.activeNativeBatch == nil, hasOutput else {
+                DispatchQueue.main.async {
+                    completion([:])
+                    burstCompletion?([])
+                }
+                return
+            }
 
-        let captured = highResolutionBatchData
-        let completion = highResolutionBatchCompletion
-        let burstCompletion = highResolutionBatchBurstCompletion
-        let orderedBurstPhotos = (0..<highResolutionBatchSlots.count).compactMap { highResolutionBatchIndexedData[$0] }
-        highResolutionBatchSlots = []
-        highResolutionBatchIndex = 0
-        highResolutionBatchData = [:]
-        highResolutionBatchIndexedData = [:]
-        highResolutionBatchCompletion = nil
-        highResolutionBatchBurstCompletion = nil
-        highResolutionBurstMode = false
-        highResolutionBurstStopRequested = false
-        highResolutionPreparedSlot = nil
-        highResolutionBurstBytes = 0
-        highResolutionBatchFlashSlot = nil
+            self.highResolutionBatchActive = true
+            if flashSlot != nil {
+                self.suspendNightAssistTorchForStillCapture()
+            }
+
+            let batch = NativeStillBatch(
+                slotsQueue: slots,
+                maxConcurrent: isBurst ? 1 : slots.count,
+                isBurst: isBurst,
+                flashSlot: flashSlot,
+                completion: completion,
+                burstCompletion: burstCompletion
+            )
+            self.activeNativeBatch = batch
+            for slot in Set(slots) where slot == 0 || slot == 1 {
+                self.photoConnections[slot]?.isEnabled = true
+            }
+            self.pumpNativeBatch(batch)
+        }
+    }
+
+    private func pumpNativeBatch(_ batch: NativeStillBatch) {
+        guard activeNativeBatch === batch, !batch.finished else { return }
+
+        while batch.inFlight < batch.maxConcurrent && batch.nextSlotIndex < batch.slotsQueue.count {
+            if batch.isBurst && batch.stopRequested && batch.nextSlotIndex > 0 { break }
+            let stepIndex = batch.nextSlotIndex
+            batch.nextSlotIndex += 1
+            batch.inFlight += 1
+            let slot = batch.slotsQueue[stepIndex]
+            if !startNativeStep(batch, slot: slot, stepIndex: stepIndex) {
+                batch.inFlight -= 1
+            }
+        }
+
+        let noMoreStarts = batch.nextSlotIndex >= batch.slotsQueue.count
+            || (batch.isBurst && batch.stopRequested && batch.nextSlotIndex > 0)
+        if noMoreStarts && batch.inFlight == 0 {
+            finishNativeBatch(batch)
+        }
+    }
+
+    @discardableResult
+    private func startNativeStep(_ batch: NativeStillBatch, slot: Int, stepIndex: Int) -> Bool {
+        guard let output = nativePhotoOutput(for: slot), let device = devices[slot] else { return false }
+        if let conn = output.connection(with: .video) {
+            let angle = Self.rotationAngle(for: interfaceOrientationSnapshot())
+            if conn.isVideoRotationAngleSupported(angle) {
+                conn.videoRotationAngle = angle
+            }
+        }
+
+        let useHardwareFlash = batch.flashSlot == slot && slot >= 0
+            && device.hasFlash && output.supportedFlashModes.contains(.on)
+        let flashMode: AVCaptureDevice.FlashMode? = useHardwareFlash ? .on : .off
+        let useFrontScreenFlash = batch.flashSlot != nil && device.position == .front && !fillLightActive
+        let dims = nativeStillDimensions[slot] ?? bestPhotoDimensions(in: device.activeFormat)
+        let settings = makeNativePhotoSettings(
+            for: output,
+            dimensions: dims,
+            prioritization: batch.isBurst ? .balanced : .quality,
+            flashMode: flashMode
+        )
+
+        if useFrontScreenFlash {
+            batch.frontScreenFlashSteps.insert(stepIndex)
+            DispatchQueue.main.async { self.screenFlash = true }
+        }
+
+        batch.pendingRequests[settings.uniqueID] = (slot: slot, stepIndex: stepIndex)
+        let delegate = HighResolutionPhotoCaptureDelegate { [weak self] finishedID, data, _ in
+            guard let self = self else { return }
+            self.sessionQueue.async { [weak self] in
+                self?.handleNativeStepFinished(finishedID: finishedID, data: data)
+            }
+        }
+        pendingPhotoDelegates[settings.uniqueID] = delegate
+        output.capturePhoto(with: settings, delegate: delegate)
+
+        let requestID = settings.uniqueID
+        sessionQueue.asyncAfter(deadline: .now() + Self.highResolutionCaptureTimeout) { [weak self] in
+            guard let self = self, let batch = self.activeNativeBatch, !batch.finished else { return }
+            guard let pending = batch.pendingRequests.removeValue(forKey: requestID) else { return }
+            NSLog("[DualCam] Native still for slot %ld timed out", Int(pending.slot))
+            self.pendingPhotoDelegates.removeValue(forKey: requestID)
+            self.completeNativeStep(batch, stepIndex: pending.stepIndex, data: nil)
+        }
+        return true
+    }
+
+    private func handleNativeStepFinished(finishedID: Int64, data: Data?) {
+        pendingPhotoDelegates.removeValue(forKey: finishedID)
+        guard let batch = activeNativeBatch, !batch.finished,
+              let pending = batch.pendingRequests.removeValue(forKey: finishedID) else { return }
+        completeNativeStep(batch, stepIndex: pending.stepIndex, data: data)
+    }
+
+    private func completeNativeStep(_ batch: NativeStillBatch, stepIndex: Int, data: Data?) {
+        if batch.frontScreenFlashSteps.contains(stepIndex) {
+            DispatchQueue.main.async { self.screenFlash = false }
+        }
+        if let data = data {
+            batch.indexedData[stepIndex] = data
+            let slot = batch.slotsQueue[stepIndex]
+            batch.slotResults[slot] = data
+            if batch.isBurst {
+                batch.burstBytes += data.count
+                if batch.burstBytes >= Self.maxBurstBytes { batch.stopRequested = true }
+                let count = batch.completedSteps + 1
+                let total = batch.slotsQueue.count
+                DispatchQueue.main.async {
+                    self.burstCaptureCount = count
+                    self.captureStatus = "连拍 \(count)/\(total)"
+                }
+                if stepIndex > 0 { CaptureCuePlayer.shared.play(.shutter) }
+            }
+        }
+        batch.inFlight = max(0, batch.inFlight - 1)
+        batch.completedSteps += 1
+        pumpNativeBatch(batch)
+    }
+
+    private func finishNativeBatch(_ batch: NativeStillBatch) {
+        guard !batch.finished else { return }
+        batch.finished = true
+        activeNativeBatch = nil
         highResolutionBatchActive = false
 
-        // Start full-resolution JPEG composition on compositeRenderQueue immediately.
-        // It can run in parallel with the sessionQueue rebuilding the MultiCam graph.
-        completion?(captured)
-        burstCompletion?(orderedBurstPhotos)
+        if !batch.frontScreenFlashSteps.isEmpty {
+            DispatchQueue.main.async { self.screenFlash = false }
+        }
+        applyCameraConnectionMode()
+        applyNightAssistTorchOnSessionQueue()
 
-        setCaptureStatus("恢复双摄预览…")
-        rebuild(resetStates: false)
+        let captured = batch.slotResults
+        let orderedBurst = batch.indexedData.sorted { $0.key < $1.key }.map { $0.value }
+        let completion = batch.completion
+        let burstCompletion = batch.burstCompletion
+        completion(captured)
+        burstCompletion?(orderedBurst)
+    }
+
+    private func cancelNativeBatchIfNeeded() {
+        guard let batch = activeNativeBatch else { return }
+        for key in batch.pendingRequests.keys { pendingPhotoDelegates.removeValue(forKey: key) }
+        batch.pendingRequests.removeAll()
+        finishNativeBatch(batch)
     }
 
     private func captureStill(includeOriginals: Bool = true, silentSave: Bool = false) {
@@ -2770,7 +2646,7 @@ final class CameraManager: NSObject, ObservableObject {
             self.captureStatus = "高清实况处理中…"
         }
 
-        captureHighResolutionPhotos(slots: orderedSlots, flashSlot: nil) { [weak self] photos in
+        captureNativeSessionStills(slots: orderedSlots, flashSlot: nil) { [weak self] photos in
             guard let self = self else { return }
             self.compositeRenderQueue.async {
                 var upgraded = items
@@ -3458,5 +3334,43 @@ private final class MovieSlots {
         lock.lock()
         defer { lock.unlock() }
         return urls[index]
+    }
+}
+
+/// State for a native still/burst batch running directly on the main MultiCam session.
+/// All stored properties are accessed exclusively on `sessionQueue`.
+private final class NativeStillBatch {
+    let slotsQueue: [Int]
+    let maxConcurrent: Int
+    let isBurst: Bool
+    let flashSlot: Int?
+    let completion: ([Int: Data]) -> Void
+    let burstCompletion: (([Data]) -> Void)?
+
+    var pendingRequests: [Int64: (slot: Int, stepIndex: Int)] = [:]
+    var frontScreenFlashSteps: Set<Int> = []
+    var slotResults: [Int: Data] = [:]
+    var indexedData: [Int: Data] = [:]
+    var nextSlotIndex = 0
+    var inFlight = 0
+    var completedSteps = 0
+    var burstBytes = 0
+    var stopRequested = false
+    var finished = false
+
+    init(
+        slotsQueue: [Int],
+        maxConcurrent: Int,
+        isBurst: Bool,
+        flashSlot: Int?,
+        completion: @escaping ([Int: Data]) -> Void,
+        burstCompletion: (([Data]) -> Void)?
+    ) {
+        self.slotsQueue = slotsQueue
+        self.maxConcurrent = maxConcurrent
+        self.isBurst = isBurst
+        self.flashSlot = flashSlot
+        self.completion = completion
+        self.burstCompletion = burstCompletion
     }
 }
