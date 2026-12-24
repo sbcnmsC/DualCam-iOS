@@ -1,10 +1,16 @@
 import SwiftUI
 
-// LiquidGlassDesignSystem v3 (performance recovery)
-// Classic frosted glass: one native system material + one dark veil + one hairline bevel.
-// The previous multi-layer shader/rim stack (glassEffect + blurred chromatic strokes +
-// multiple shadows per tile) was removed because rendering 15+ tiles during a live camera
-// preview caused dropped frames. All call sites keep the same LiquidGlass API.
+// Native Liquid Glass v4
+// Built from Apple's SwiftUI documentation:
+//   - glassEffect(_:in:): applies the system Liquid Glass material behind a view
+//   - Glass.interactive(): native touch / pointer response
+//   - GlassEffectContainer: batches multiple glass shapes for rendering and morphing
+//
+// Design rules followed here:
+//   - Liquid Glass is reserved for floating controls (the expanded panel and bottom bar).
+//   - Content inside an already-glass panel uses flat translucent fills, never glass-on-glass.
+//   - No custom blur stacks, rainbow rims or layered shadows; the system draws the material.
+//   - iOS 18–25 uses one native system Material plus a hairline bevel as the fallback.
 
 enum LiquidGlassVariant {
     case regular
@@ -12,22 +18,67 @@ enum LiquidGlassVariant {
 }
 
 enum LiquidGlassOptics {
-    static let borderAlpha: CGFloat = 0.32
-    static let borderRadius: CGFloat = 0.95
-    static let dispersion: CGFloat = 0.32
-    static let rimShine: CGFloat = 0.74
-    static let inner: CGFloat = 0.55
-    static let mirror: CGFloat = 1.15
     static let darkTint = Color(red: 32.0 / 255.0, green: 35.0 / 255.0, blue: 43.0 / 255.0)
-    static let rose = Color(red: 1.0, green: 0.38, blue: 0.58)
-    static let cyan = Color(red: 0.32, green: 0.84, blue: 1.0)
-    static let violet = Color(red: 0.68, green: 0.52, blue: 1.0)
-    static let amber = Color(red: 1.0, green: 0.84, blue: 0.42)
 }
 
-/// Single-pass frosted surface. Never blur itself and never stack extra shadows: the
-/// native material already samples the live preview once and stays GPU-cheap per tile.
-struct LiquidGlassSurface<S: Shape>: View {
+private struct LiquidGlassNestedKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// True while rendering controls that sit inside an already-glass panel. Those controls
+    /// use flat translucent fills instead of stacking another Liquid Glass effect.
+    var liquidGlassIsNested: Bool {
+        get { self[LiquidGlassNestedKey.self] }
+        set { self[LiquidGlassNestedKey.self] = newValue }
+    }
+}
+
+@available(iOS 26.0, *)
+private func appleGlassStyle(
+    tint: Color?,
+    interactive: Bool,
+    variant: LiquidGlassVariant
+) -> Glass {
+    var glass: Glass = variant == .clear ? .clear : .regular
+    if let tint {
+        glass = glass.tint(tint)
+    }
+    if interactive {
+        glass = glass.interactive()
+    }
+    return glass
+}
+
+/// Flat translucent fill for controls inside an existing glass surface. Zero backdrop blur.
+private struct NestedGlassFill<S: Shape>: View {
+    let shape: S
+    var tint: Color? = nil
+    var prominence: CGFloat = 1
+
+    private var p: CGFloat { min(max(prominence, 0.35), 1.25) }
+
+    var body: some View {
+        let level = Double(p - 0.35)
+        ZStack {
+            shape.fill(Color.white.opacity(0.05 + 0.10 * level))
+            shape.fill(LiquidGlassOptics.darkTint.opacity(0.12))
+            if let tint {
+                shape.fill(tint.opacity(0.14))
+            }
+        }
+        .overlay {
+            shape.stroke(
+                Color.white.opacity(0.12 + 0.10 * level),
+                lineWidth: 0.7
+            )
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// Single-pass system Material fallback for systems before iOS 26.
+private struct FrostedFallbackSurface<S: Shape>: View {
     let shape: S
     var tint: Color? = nil
     var prominence: CGFloat = 1
@@ -42,14 +93,14 @@ struct LiquidGlassSurface<S: Shape>: View {
             } else {
                 shape.fill(.ultraThinMaterial)
             }
-            shape.fill(LiquidGlassOptics.darkTint.opacity(0.16 + 0.16 * Double(min(p, 1.0))))
+            shape.fill(LiquidGlassOptics.darkTint.opacity(0.18 + 0.16 * Double(min(p, 1.0))))
             if let tint {
-                shape.fill(tint.opacity(0.16))
+                shape.fill(tint.opacity(0.14))
             }
         }
         .overlay {
             shape.stroke(
-                Color.white.opacity(0.16 + 0.14 * Double(p - 0.35)),
+                Color.white.opacity(0.16 + 0.12 * Double(p - 0.35)),
                 lineWidth: 0.8
             )
         }
@@ -57,18 +108,26 @@ struct LiquidGlassSurface<S: Shape>: View {
     }
 }
 
-/// Applies the lightweight frosted surface to content, preserving the same API as the
-/// earlier liquid-glass modifier.
-struct LiquidGlassModifier<S: Shape>: ViewModifier {
+/// Shape-only glass used as a background. On iOS 26 this is the real system Liquid Glass;
+/// inside another glass panel it automatically becomes a flat translucent fill.
+struct LiquidGlassSurface<S: Shape>: View {
+    @Environment(\.liquidGlassIsNested) private var isNested
     let shape: S
     var tint: Color? = nil
     var prominence: CGFloat = 1
-    var interactive: Bool = false
     var variant: LiquidGlassVariant = .regular
 
-    func body(content: Content) -> some View {
-        content.background {
-            LiquidGlassSurface(
+    var body: some View {
+        if isNested {
+            NestedGlassFill(shape: shape, tint: tint, prominence: prominence)
+        } else if #available(iOS 26.0, *) {
+            Color.clear
+                .glassEffect(
+                    appleGlassStyle(tint: tint, interactive: false, variant: variant),
+                    in: shape
+                )
+        } else {
+            FrostedFallbackSurface(
                 shape: shape,
                 tint: tint,
                 prominence: prominence,
@@ -78,35 +137,63 @@ struct LiquidGlassModifier<S: Shape>: ViewModifier {
     }
 }
 
-/// Bottom dock veil with a soft highlight edge across the top.
+/// Applies the system Liquid Glass material to content on iOS 26. The modifier is applied
+/// after the content's own appearance modifiers, matching Apple's documented usage.
+struct LiquidGlassModifier<S: Shape>: ViewModifier {
+    @Environment(\.liquidGlassIsNested) private var isNested
+    let shape: S
+    var tint: Color? = nil
+    var prominence: CGFloat = 1
+    var interactive: Bool = false
+    var variant: LiquidGlassVariant = .regular
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isNested {
+            content.background {
+                NestedGlassFill(shape: shape, tint: tint, prominence: prominence)
+            }
+        } else if #available(iOS 26.0, *) {
+            content
+                .glassEffect(
+                    appleGlassStyle(tint: tint, interactive: interactive, variant: variant),
+                    in: shape
+                )
+        } else {
+            content.background {
+                FrostedFallbackSurface(
+                    shape: shape,
+                    tint: tint,
+                    prominence: prominence,
+                    variant: variant
+                )
+            }
+        }
+    }
+}
+
+/// Bottom dock veil: pure dark gradient so the floating glass controls stay legible.
 struct LiquidGlassDockBackground: View {
     var body: some View {
-        ZStack(alignment: .top) {
-            LinearGradient(
-                colors: [Color.black.opacity(0.0), Color.black.opacity(0.62)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            LinearGradient(
-                colors: [
-                    Color.clear,
-                    Color.white.opacity(0.34),
-                    Color.clear
-                ],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-            .frame(height: 0.8)
-        }
+        LinearGradient(
+            colors: [Color.black.opacity(0.0), Color.black.opacity(0.62)],
+            startPoint: .top,
+            endPoint: .bottom
+        )
         .allowsHitTesting(false)
     }
 }
 
 extension View {
-    /// Kept for source compatibility. Plain frosted tiles share the system material without
-    /// wrapping every control in a GlassEffectContainer.
-    func liquidGlassGroup(spacing: CGFloat = 12) -> some View {
-        self
+    /// Groups nearby glass controls in one GlassEffectContainer, as Apple recommends for
+    /// best rendering performance and shape morphing.
+    @ViewBuilder
+    func liquidGlassGroup(spacing: CGFloat = 10) -> some View {
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) { self }
+        } else {
+            self
+        }
     }
 
     func liquidGlassSurface<S: Shape>(
@@ -174,7 +261,7 @@ extension View {
     }
 }
 
-/// Lightweight press response; only scales the label and lets the system spring animate it.
+/// Lightweight press response for non-glass controls inside the panel.
 struct LiquidGlassPressStyle: ButtonStyle {
     var pressedScale: CGFloat = 0.94
 

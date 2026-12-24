@@ -460,7 +460,7 @@ struct CameraScreen: View {
                                 .font(.system(size: 15, weight: .bold))
                                 .foregroundStyle(.white)
                                 .frame(width: 44, height: 44)
-                                .liquidGlassCircle(prominence: 1)
+                                .liquidGlassCircle(prominence: 1, interactive: true)
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
@@ -1768,6 +1768,7 @@ struct TimerSettingsOverlay: View {
             }
             .padding(20)
             .frame(maxWidth: 310)
+            .environment(\.liquidGlassIsNested, true)
             .liquidGlassCard(cornerRadius: 22, prominence: 1.25)
             .padding(.horizontal, 28)
         }
@@ -2251,7 +2252,7 @@ struct BottomBar: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(Color.white)
                 .frame(width: sideButtonSize, height: sideButtonSize)
-                .liquidGlassCircle(prominence: 1)
+                .liquidGlassCircle(prominence: 1, interactive: true)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -2283,7 +2284,7 @@ struct BottomBar: View {
                 .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(showPanel ? Color.yellow : Color.white)
                 .frame(width: sideButtonSize, height: sideButtonSize)
-                .liquidGlassCircle(prominence: 1)
+                .liquidGlassCircle(prominence: 1, interactive: true)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -2307,7 +2308,7 @@ struct BottomBar: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(cam.captureMode == .photo ? Color.white : Color.red)
                 .frame(width: sideButtonSize, height: sideButtonSize)
-                .liquidGlassCircle(prominence: 1)
+                .liquidGlassCircle(prominence: 1, interactive: true)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -2356,6 +2357,7 @@ struct BottomBar: View {
             }
             .frame(height: 84)
         }
+        .liquidGlassGroup(spacing: 8)
         .padding(.top, isLandscape ? 2 : 8)
         .padding(.bottom, isLandscape ? 4 : 8)
         // Reserve real layout space below the controls so they move up as a group;
@@ -2405,7 +2407,7 @@ struct ThumbnailButton: View {
                 .frame(width: 48, height: 48)
                 .clipShape(Circle())
                 .overlay(Circle().strokeBorder(Color.white.opacity(0.3), lineWidth: 1))
-                .liquidGlassCircle(prominence: 0.85)
+                .liquidGlassCircle(prominence: 0.85, interactive: true)
 
                 Image(systemName: "square.stack")
                     .rotationEffect(.degrees(iconRotationDegrees))
@@ -2502,18 +2504,7 @@ struct ZoomChips: View { // ZoomScrub v18: liquid lens
                     Capsule()
                         .fill(Color.white.opacity(0.06))
                     Capsule()
-                        .stroke(
-                            LinearGradient(
-                                colors: [
-                                    LiquidGlassOptics.rose.opacity(0.42),
-                                    Color.white.opacity(0.58),
-                                    LiquidGlassOptics.cyan.opacity(0.42)
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 0.9
-                        )
+                        .stroke(Color.white.opacity(0.58), lineWidth: 0.9)
                 }
                 .frame(width: blobWidth, height: blobHeight)
                 .scaleEffect(y: dragX == nil ? 1 : 0.97)
@@ -2630,10 +2621,8 @@ struct ZoomChips: View { // ZoomScrub v18: liquid lens
 private struct ShutterPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.90 : 1)
-            .brightness(configuration.isPressed ? 0.06 : 0)
-            .shadow(color: Color.white.opacity(configuration.isPressed ? 0.20 : 0), radius: configuration.isPressed ? 10 : 0)
-            .animation(.spring(response: 0.34, dampingFraction: 0.62), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed ? 0.92 : 1)
+            .animation(.spring(response: 0.34, dampingFraction: 0.68), value: configuration.isPressed)
     }
 }
 
@@ -2666,21 +2655,8 @@ struct ShutterButton: View {
                     .frame(width: 76, height: 76)
                     .liquidGlassCircle(prominence: 1.2, interactive: true)
                 Circle()
-                    .stroke(
-                        LinearGradient(
-                            colors: [
-                                LiquidGlassOptics.rose.opacity(0.48),
-                                Color.white.opacity(0.42),
-                                LiquidGlassOptics.cyan.opacity(0.48)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 1.5
-                    )
+                    .stroke(Color.white.opacity(0.38), lineWidth: 1)
                     .frame(width: 75, height: 75)
-                    .blur(radius: 0.45)
-                    .offset(x: 0.5, y: -0.4)
                     .allowsHitTesting(false)
                 Circle()
                     .stroke(

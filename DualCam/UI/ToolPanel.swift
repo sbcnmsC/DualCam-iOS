@@ -243,6 +243,7 @@ struct ToolPanel: View {
         .environment(\.toolPanelIconRotationDegrees, 0)
         .labelStyle(RotatingSymbolLabelStyle(degrees: 0))
         .foregroundStyle(Color.white)
+        .environment(\.liquidGlassIsNested, true)
         .liquidGlassCard(cornerRadius: 28, prominence: 1.2)
         .padding(.horizontal, isLandscape ? 4 : 8)
         .padding(.bottom, 4)
@@ -748,13 +749,13 @@ struct LabeledSlider: View { // DialWheel v3
                         )
                     )
 
-                    // Frosted lens under the pointer: swells with press and carries chromatic edges.
+                    // Pointer lens: a clean translucent highlight that swells with touch.
                     Capsule()
                         .fill(
                             LinearGradient(
                                 colors: [
-                                    Color.white.opacity(dragging ? 0.24 : 0.14),
-                                    Color.white.opacity(dragging ? 0.08 : 0.04)
+                                    Color.white.opacity(dragging ? 0.26 : 0.15),
+                                    Color.white.opacity(dragging ? 0.09 : 0.045)
                                 ],
                                 startPoint: .top,
                                 endPoint: .bottom
@@ -762,24 +763,13 @@ struct LabeledSlider: View { // DialWheel v3
                         )
                         .frame(width: dragging ? 34 : 26, height: 60)
                         .overlay {
-                            Capsule()
-                                .stroke(
-                                    LinearGradient(
-                                        colors: [
-                                            LiquidGlassOptics.rose.opacity(dragging ? 0.55 : 0.28),
-                                            Color.white.opacity(0.45),
-                                            LiquidGlassOptics.cyan.opacity(dragging ? 0.55 : 0.28)
-                                        ],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    ),
-                                    lineWidth: 1
-                                )
+                            Capsule().stroke(
+                                Color.white.opacity(dragging ? 0.58 : 0.32),
+                                lineWidth: 0.8
+                            )
                         }
-                        .blur(radius: 0.25)
-                        .shadow(color: Color.white.opacity(dragging ? 0.24 : 0.08), radius: dragging ? 10 : 4)
                         .scaleEffect(y: dragging ? 1.04 : 1, anchor: .center)
-                        .animation(.spring(response: 0.28, dampingFraction: 0.62), value: dragging)
+                        .animation(.spring(response: 0.28, dampingFraction: 0.68), value: dragging)
                         .allowsHitTesting(false)
 
                     VStack(spacing: 2) {
