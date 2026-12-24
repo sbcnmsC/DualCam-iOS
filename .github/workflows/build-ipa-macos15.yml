@@ -28,19 +28,35 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Select Xcode 26
+        timeout-minutes: 3
         run: |
-          set -euo pipefail
-          XCODE_APP=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1 || true)
-          if [ -z "$XCODE_APP" ]; then
-            echo "::error::No Xcode 26 found on runner"
-            ls /Applications | grep -i xcode || true
-            exit 1
-          fi
-          echo "Selecting $XCODE_APP"
-          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
-          xcodebuild -version
+          python3 - <<'PY'
+          import glob, os, subprocess
+
+          apps = sorted(glob.glob("/Applications/Xcode_26*.app"))
+          apps.sort(key=lambda p: (os.path.basename(p) != "Xcode_26.app", p))
+          for app in apps:
+              dev = os.path.join(app, "Contents", "Developer")
+              if not os.path.isdir(dev):
+                  continue
+              print("Trying", app, flush=True)
+              subprocess.run(["sudo", "xcode-select", "-s", dev], check=True)
+              try:
+                  r = subprocess.run(["xcodebuild", "-version"], timeout=25, capture_output=True, text=True)
+              except subprocess.TimeoutExpired:
+                  print("Probe timed out for", app, flush=True)
+                  continue
+              if r.returncode == 0 and "Xcode" in r.stdout:
+                  print(r.stdout.strip())
+                  print("Selected", app)
+                  raise SystemExit(0)
+              print("Probe failed for", app, r.stderr.strip(), flush=True)
+          print("::error::No responsive Xcode 26 found on runner")
+          raise SystemExit(1)
+          PY
 
       - name: Install build tools
+        timeout-minutes: 8
         run: |
           set -euo pipefail
           downloaded=0
@@ -62,6 +78,7 @@ jobs:
           xcodegen --version
 
       - name: Build pinned on-device 3DGS engine
+        timeout-minutes: 20
         shell: bash
         run: |
           set -euo pipefail
