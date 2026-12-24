@@ -47,6 +47,7 @@ def main():
     apply_cached("p28_*.b64", os.path.join(ROOT, "DualCam", "UI", "ToolPanel.swift"), "ParamsAdjust v28: one white hairline", "28_white_line_slider")
     apply_cached("p29_*.b64", SCREEN, "ProjectPolish v29: unified panel stack", "29_project_audit_polish")
     apply_cached("p30_*.b64", SCREEN, "ProjectPolish v30: dead code cleanup and panel/slider cleanup", "30_dead_code_cleanup_and_polish")
+    apply_cached("p31_*.b64", os.path.join(ROOT, "DualCam", "UI", "ToolPanel.swift"), "NativeControlCenter v31: Apple native hub and sheet navigation", "31_apple_native_control_center")
 
 
 if __name__ == "__main__":
