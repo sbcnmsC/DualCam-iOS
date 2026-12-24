@@ -2230,10 +2230,11 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
+    // NativeStillCapture v32: xcode26 quality type fix
     private func makeNativePhotoSettings(
         for output: AVCapturePhotoOutput,
         dimensions: CMVideoDimensions?,
-        prioritization: AVCapturePhotoQualityPrioritization,
+        prioritization: AVCapturePhotoOutput.QualityPrioritization,
         flashMode: AVCaptureDevice.FlashMode?
     ) -> AVCapturePhotoSettings {
         let settings: AVCapturePhotoSettings
