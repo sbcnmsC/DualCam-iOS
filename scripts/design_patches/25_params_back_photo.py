@@ -51,6 +51,7 @@ def main():
     apply_cached("p32_*.b64", CAMERA, "NativeStillCapture v32: main session photo output", "32_native_still_in_session")
     apply_cached("p33_*.b64", CAMERA, "NativeStillCapture v32: xcode26 quality type fix", "33_native_still_xcode26_fix")
     apply_cached("p34_*.b64", CAMERA, "CameraPerformance v34: pipelined shutter", "34_camera_performance")
+    apply_cached("p35_*.b64", CAMERA, "d.iso", "35_avcapture_iso_rename")
 
 
 if __name__ == "__main__":
