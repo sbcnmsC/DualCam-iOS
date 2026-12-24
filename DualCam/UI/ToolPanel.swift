@@ -668,6 +668,8 @@ struct LabeledSlider: View { // DialWheel v3
     @State private var dragging = false
     @State private var dragStartValue: Double? = nil
     @State private var lastHapticBucket: Int? = nil
+    // SwipeSwitch v24: resisted edge pull gives tactile feedback at min/max while value stays clamped.
+    @State private var edgePull: CGFloat = 0
 
     private var fraction: CGFloat {
         let span = range.upperBound - range.lowerBound
@@ -701,7 +703,9 @@ struct LabeledSlider: View { // DialWheel v3
                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
                     .foregroundStyle(dragging ? Color.yellow : Color.white.opacity(0.92))
                     .contentTransition(.numericText())
-                    .animation(.spring(response: 0.26, dampingFraction: 0.78), value: valueText)
+                    // Skip per-frame numeric morphing while dragging; it is only eye-candy and
+                    // steals frames from the tick strip that must stay glued to the finger.
+                    .animation(dragging ? nil : Animation.spring(response: 0.26, dampingFraction: 0.78), value: valueText)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background { LiquidGlassSurface(shape: Capsule(), prominence: 0.55) }
@@ -755,6 +759,11 @@ struct LabeledSlider: View { // DialWheel v3
                             startPoint: .leading,
                             endPoint: .trailing
                         )
+                    )
+                    .offset(x: dragging ? edgePull : 0)
+                    .animation(
+                        dragging ? nil : Animation.spring(response: 0.30, dampingFraction: 0.72),
+                        value: edgePull
                     )
 
                     // Pointer lens: a clean translucent highlight that swells with touch.
@@ -814,6 +823,18 @@ struct LabeledSlider: View { // DialWheel v3
                             let clamped = min(max(raw, range.lowerBound), range.upperBound)
                             value = clamped
 
+                            // Resisted strip pull: proportional rubber band capped at 9pt.
+                            let overflow = CGFloat((raw - clamped) / max(span, 0.0001)) * travel
+                            if abs(overflow) > 0.5 {
+                                let distance = abs(overflow)
+                                let resisted = 9 * distance / (distance + 24)
+                                // Ticks travel opposite to the finger, so pull them in that
+                                // same direction while resisting, then spring back on release.
+                                edgePull = overflow < 0 ? resisted : -resisted
+                            } else {
+                                edgePull = 0
+                            }
+
                             let bucket = Int(((clamped - range.lowerBound) / max(span, 0.0001)) * 10)
                             if bucket != lastHapticBucket {
                                 lastHapticBucket = bucket
@@ -826,6 +847,7 @@ struct LabeledSlider: View { // DialWheel v3
                             dragging = false
                             dragStartValue = nil
                             lastHapticBucket = nil
+                            edgePull = 0
                             if !disabled { HapticFeedback.play(.selection) }
                         }
                 )

@@ -1095,6 +1095,8 @@ struct PreviewStage: View {
 
     @State private var pinching = false
     @State private var zoomStart: CGFloat? = nil
+    // SwipeSwitch v24: incremental pinch tracking avoids a dead zone after hitting a zoom limit.
+    @State private var lastPinchMagnification: CGFloat = 1
     @State private var blinkOpacity: Double = 0
 
     var body: some View {
@@ -1191,12 +1193,22 @@ struct PreviewStage: View {
             .onChanged { v in
                 pinching = true
                 let slot = cam.mainSlot
-                if zoomStart == nil { zoomStart = cam.slotStates[slot].zoom }
-                cam.setZoom(slot: slot, factor: (zoomStart ?? 1) * v.magnification)
+                if zoomStart == nil {
+                    zoomStart = cam.slotStates[slot].zoom
+                    lastPinchMagnification = 1
+                }
+                // Apply the per-event magnification delta to the current zoom instead of the
+                // gesture-start zoom. At min/max the next reverse pinch responds immediately.
+                let previous = max(lastPinchMagnification, 0.01)
+                let nextMagnification = max(v.magnification, 0.01)
+                let ratio = nextMagnification / previous
+                lastPinchMagnification = nextMagnification
+                cam.setZoom(slot: slot, factor: cam.slotStates[slot].zoom * ratio)
             }
             .onEnded { _ in
                 HapticFeedback.play(.zoom)
                 zoomStart = nil
+                lastPinchMagnification = 1
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { pinching = false }
             }
     }
@@ -2618,11 +2630,34 @@ struct ZoomChips: View { // ZoomScrub v22: direct-follow liquid lens
         return min(max(raw, 0), count - 1)
     }
 
-    private func clampedX(_ x: CGFloat, count: Int) -> CGFloat {
+    // SwipeSwitch v24: allow a small resisted pull past the end stops so the lens still
+    // answers the finger, then let the release spring settle it back onto the edge stop.
+    private func rubberBandX(_ x: CGFloat, count: Int) -> CGFloat {
         guard count > 0 else { return barPadding + slotSize / 2 }
         let lower = barPadding + slotSize / 2
         let upper = barPadding + slotSize * (CGFloat(count) - 0.5)
-        return min(max(x, lower), upper)
+        let limit: CGFloat = 9
+        let resistance: (CGFloat) -> CGFloat = { distance in
+            limit * distance / (distance + limit * 1.7)
+        }
+        if x < lower { return lower - resistance(lower - x) }
+        if x > upper { return upper + resistance(x - upper) }
+        return x
+    }
+
+    /// Same-lens stops only change videoZoomFactor, so they can preview live under the finger.
+    /// Cross-lens stops still wait for release because changing lenses rebuilds the session.
+    @discardableResult
+    private func previewSameLensStopIfNeeded(_ idx: Int, stops: [ZoomStop]) -> Bool {
+        guard !cam.isRecording,
+              stops.indices.contains(idx),
+              cam.combos.indices.contains(cam.comboIndex) else { return false }
+        let target = stops[idx]
+        let activeSpec = cam.combos[cam.comboIndex].a
+        guard target.spec == activeSpec,
+              abs(cam.slotStates[0].zoom - target.zoom) > 0.015 else { return false }
+        cam.selectStop(target)
+        return true
     }
 
     private func handleChanged(_ value: DragGesture.Value, stops: [ZoomStop]) {
@@ -2633,8 +2668,7 @@ struct ZoomChips: View { // ZoomScrub v22: direct-follow liquid lens
         }
         // Visual tracking is unconditional and unanimated: the blob is always under the finger,
         // even for the first few points of movement before the stop-switch threshold is crossed.
-        let nextX = clampedX(value.location.x, count: stops.count)
-        dragX = nextX
+        dragX = rubberBandX(value.location.x, count: stops.count)
 
         let travel = abs(value.translation.width)
         guard travel > dragThreshold else {
@@ -2643,8 +2677,12 @@ struct ZoomChips: View { // ZoomScrub v22: direct-follow liquid lens
         }
         didCrossDragThreshold = true
         let idx = index(at: value.location, count: stops.count)
-        if idx != pressedIndex {
-            pressedIndex = idx
+        let crossedStop = idx != pressedIndex
+        if crossedStop { pressedIndex = idx }
+        let previewedLive = previewSameLensStopIfNeeded(idx, stops: stops)
+        // selectStop already plays the richer zoom click for a live same-lens preview;
+        // only add the light selection tick for a new stop or a deferred cross-lens move.
+        if crossedStop && !previewedLive {
             HapticFeedback.play(.selection)
         }
         dragStretch = min(travel * 0.12, 9)
@@ -2660,8 +2698,7 @@ struct ZoomChips: View { // ZoomScrub v22: direct-follow liquid lens
         guard !stops.isEmpty else { return }
         let pointX = didCrossDragThreshold ? value.location.x : value.startLocation.x
         let idx = index(at: CGPoint(x: pointX, y: value.location.y), count: stops.count)
-        // Commit once on lift. Switching lenses rebuilds the capture session, so doing it
-        // mid-drag was what made the old liquid control lag behind the finger.
+        // Same-lens jumps were already previewed live; cross-lens jumps commit once on lift.
         cam.selectStop(stops[idx])
     }
 
