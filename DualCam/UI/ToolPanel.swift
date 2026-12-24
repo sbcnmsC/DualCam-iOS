@@ -698,20 +698,34 @@ struct LabeledSlider: View { // DialWheel v3
     let range: ClosedRange<Double>
     let valueText: String
     var disabled = false
+    // ParamsAdjust v26: optional detent step keeps the ruler crisp (0.1 EV) while
+    // optional reset moves into the header so the panel stays compact.
+    var step: Double? = nil
+    var onReset: (() -> Void)? = nil
     @State private var dragging = false
-    @State private var dragStartValue: Double? = nil
-    @State private var lastHapticBucket: Int? = nil
-    // SwipeSwitch v24: resisted edge pull gives tactile feedback at min/max while value stays clamped.
-    @State private var edgePull: CGFloat = 0
-    // ParamsAdjust v25: tick rendering follows local drag state every frame, while the
-    // CameraManager binding is flushed at display rate instead of every ProMotion event.
     @State private var dragValue: Double? = nil
     @State private var lastCommitTime: UInt64 = 0
+    @State private var lastHapticBucket: Int? = nil
+
+    private var span: Double {
+        max(range.upperBound - range.lowerBound, 0.0001)
+    }
+
+    private var tickDivisions: Int {
+        if let step, step > 0 {
+            return min(max(Int((span / step).rounded()), 12), 90)
+        }
+        return 24
+    }
 
     private var fraction: CGFloat {
-        let span = range.upperBound - range.lowerBound
-        guard span > 0 else { return 0 }
-        return CGFloat(min(max(((dragValue ?? value) - range.lowerBound) / span, 0), 1))
+        CGFloat(min(max(((dragValue ?? value) - range.lowerBound) / span, 0), 1))
+    }
+
+    private func snapped(_ raw: Double) -> Double {
+        guard let step, step > 0 else { return raw }
+        let steps = ((raw - range.lowerBound) / step).rounded()
+        return min(max(range.lowerBound + steps * step, range.lowerBound), range.upperBound)
     }
 
     var body: some View {
@@ -735,183 +749,156 @@ struct LabeledSlider: View { // DialWheel v3
                     .foregroundStyle(Color.white)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                Spacer(minLength: 8)
+                Spacer(minLength: 6)
                 Text(valueText)
                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
                     .foregroundStyle(dragging ? Color.yellow : Color.white.opacity(0.92))
                     .contentTransition(.numericText())
-                    // Skip per-frame numeric morphing while dragging; it is only eye-candy and
-                    // steals frames from the tick strip that must stay glued to the finger.
+                    // Skip per-frame numeric morphing while dragging; the knob and ruler
+                    // must stay glued to the finger.
                     .animation(dragging ? nil : Animation.spring(response: 0.26, dampingFraction: 0.78), value: valueText)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background { LiquidGlassSurface(shape: Capsule(), prominence: 0.55) }
                     .lineLimit(1)
+                if let onReset {
+                    Button {
+                        HapticFeedback.play(.selection)
+                        onReset()
+                    } label: {
+                        Text("归零")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(disabled ? Color.white.opacity(0.3) : Color.yellow)
+                            .padding(.horizontal, 8)
+                            .frame(height: 24)
+                            .background { LiquidGlassSurface(shape: Capsule(), prominence: 0.5) }
+                    }
+                    .buttonStyle(LiquidGlassPressStyle())
+                    .disabled(disabled)
+                    .accessibilityLabel("归零")
+                }
             }
 
+            // ParamsAdjust v26: direct absolute slider. The knob sits exactly under the
+            // finger (tap or drag anywhere), and the static ruler ticks light up in yellow.
             GeometryReader { geo in
+                let knobSize: CGFloat = 28
+                let inset = knobSize / 2 + 4
                 let width = max(geo.size.width, 1)
-                ZStack {
-                    LiquidGlassSurface(
-                        shape: RoundedRectangle(cornerRadius: 16, style: .continuous),
-                        prominence: 0.55
-                    )
+                let usable = max(width - inset * 2, 1)
+                let knobX = inset + fraction * usable
+
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(Color.white.opacity(dragging ? 0.075 : 0.05))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .stroke(Color.white.opacity(dragging ? 0.20 : 0.10), lineWidth: 0.8)
+                        }
 
                     Canvas { context, size in
-                        let centerX = size.width / 2
-                        let centerY = size.height * 0.46
-                        let centerTick = Double(fraction) * 100.0
-                        let spacing: CGFloat = 8
-                        let radius = Int(centerX / spacing) + 2
-                        let first = Int(centerTick) - radius
-                        let last = Int(centerTick) + radius
-                        if first <= last {
-                            for tick in first...last {
-                                let offset = CGFloat(Double(tick) - centerTick) * spacing
-                                let x = centerX + offset
-                                guard x > 0, x < size.width else { continue }
-                                let major = tick % 5 == 0
-                                let tickHeight: CGFloat = major ? 25 : 13
-                                let rect = CGRect(
-                                    x: x - 0.75,
-                                    y: centerY - tickHeight / 2,
-                                    width: 1.5,
-                                    height: tickHeight
-                                )
-                                context.fill(
-                                    Path(roundedRect: rect, cornerRadius: 0.75),
-                                    with: .color(Color.white.opacity(major ? 0.55 : 0.25))
-                                )
-                            }
+                        let knobInset: CGFloat = 18
+                        let trackWidth = max(size.width - knobInset * 2, 1)
+                        let activeX = knobInset + CGFloat(fraction) * trackWidth
+                        let centerY = size.height / 2
+                        let count = tickDivisions
+                        for index in 0...count {
+                            let x = knobInset + CGFloat(index) / CGFloat(count) * trackWidth
+                            let major = index % 5 == 0
+                            let height: CGFloat = major ? 18 : 9
+                            let active = x <= activeX + 0.5
+                            let color: Color = active
+                                ? Color.yellow.opacity(major ? 0.85 : 0.42)
+                                : Color.white.opacity(major ? 0.36 : 0.16)
+                            let rect = CGRect(
+                                x: x - (major ? 0.9 : 0.6),
+                                y: centerY - height / 2,
+                                width: major ? 1.8 : 1.2,
+                                height: height
+                            )
+                            context.fill(Path(roundedRect: rect, cornerRadius: 0.9), with: .color(color))
                         }
                     }
-                    .mask(
-                        LinearGradient(
-                            stops: [
-                                .init(color: Color.black.opacity(0.15), location: 0),
-                                .init(color: Color.black, location: 0.18),
-                                .init(color: Color.black, location: 0.82),
-                                .init(color: Color.black.opacity(0.15), location: 1)
-                            ],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                    )
-                    .offset(x: dragging ? edgePull : 0)
-                    .animation(
-                        dragging ? nil : Animation.spring(response: 0.30, dampingFraction: 0.72),
-                        value: edgePull
-                    )
+                    .allowsHitTesting(false)
 
-                    // Pointer lens: a clean translucent highlight that swells with touch.
-                    Capsule()
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    Color.white.opacity(dragging ? 0.26 : 0.15),
-                                    Color.white.opacity(dragging ? 0.09 : 0.045)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
+                    ZStack {
+                        Circle()
+                            .fill(
+                                RadialGradient(
+                                    colors: [Color.white.opacity(0.46), Color.white.opacity(0.10)],
+                                    center: .topLeading,
+                                    startRadius: 2,
+                                    endRadius: knobSize
+                                )
                             )
-                        )
-                        .frame(width: dragging ? 34 : 26, height: 60)
-                        .overlay {
-                            Capsule().stroke(
-                                Color.white.opacity(dragging ? 0.58 : 0.32),
-                                lineWidth: 0.8
-                            )
-                        }
-                        .scaleEffect(y: dragging ? 1.04 : 1, anchor: .center)
-                        .animation(.spring(response: 0.28, dampingFraction: 0.68), value: dragging)
-                        .allowsHitTesting(false)
-
-                    VStack(spacing: 2) {
-                        Image(systemName: "arrowtriangle.down.fill")
-                            .font(.system(size: 7, weight: .bold))
-                            .foregroundStyle(Color.yellow)
+                        Circle()
+                            .stroke(Color.white.opacity(dragging ? 0.88 : 0.55), lineWidth: 1)
                         Capsule()
                             .fill(
                                 LinearGradient(
-                                    colors: [Color.white.opacity(0.95), Color.yellow, Color.yellow.opacity(0.82)],
+                                    colors: [Color.white.opacity(0.95), Color.yellow],
                                     startPoint: .top,
                                     endPoint: .bottom
                                 )
                             )
-                            .frame(width: dragging ? 2.6 : 2, height: dragging ? 32 : 24)
-                            .shadow(color: Color.yellow.opacity(0.55), radius: dragging ? 7 : 3)
+                            .frame(width: 2.6, height: 12)
                     }
-                    .animation(.spring(response: 0.22, dampingFraction: 0.8), value: dragging)
+                    .frame(width: knobSize, height: knobSize)
+                    .shadow(color: Color.yellow.opacity(dragging ? 0.45 : 0.18), radius: dragging ? 10 : 5)
+                    .scaleEffect(dragging ? 1.10 : 1)
+                    .position(x: knobX, y: geo.size.height / 2)
+                    .animation(.spring(response: 0.22, dampingFraction: 0.78), value: dragging)
+                    .allowsHitTesting(false)
                 }
-                .contentShape(Rectangle())
-                .gesture(
+                .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .highPriorityGesture(
                     DragGesture(minimumDistance: 0, coordinateSpace: .local)
                         .onChanged { gesture in
                             guard !disabled else { return }
-                            if dragStartValue == nil {
-                                dragStartValue = value
-                                dragValue = value
-                                lastCommitTime = 0
+                            if !dragging {
                                 dragging = true
-                                HapticFeedback.play(.selection)
+                                lastCommitTime = 0
+                                lastHapticBucket = nil
                             }
-                            let span = range.upperBound - range.lowerBound
-                            let travel = max(width * 0.85, 80)
-                            let start = dragStartValue ?? value
-                            let raw = start + Double(gesture.translation.width / travel) * span
-                            let clamped = min(max(raw, range.lowerBound), range.upperBound)
-                            // Update the local strip immediately; publish to the camera at most
-                            // once per frame so @Published re-renders cannot throttle the finger.
-                            dragValue = clamped
+                            let clampedX = min(max(gesture.location.x, inset), width - inset)
+                            let rawFraction = Double((clampedX - inset) / usable)
+                            let raw = range.lowerBound + rawFraction * span
+                            let next = snapped(raw)
+                            dragValue = next
+
+                            // Local knob/ruler follow every touch event; the camera binding is
+                            // flushed at display rate so @Published renders cannot throttle it.
                             let now = DispatchTime.now().uptimeNanoseconds
                             if lastCommitTime == 0 || now &- lastCommitTime >= 16_000_000 {
                                 lastCommitTime = now
-                                value = clamped
+                                value = next
                             }
 
-                            // Resisted strip pull: proportional rubber band capped at 9pt.
-                            let overflow = CGFloat((raw - clamped) / max(span, 0.0001)) * travel
-                            if abs(overflow) > 0.5 {
-                                let distance = abs(overflow)
-                                let resisted = 9 * distance / (distance + 24)
-                                // Ticks travel opposite to the finger, so pull them in that
-                                // same direction while resisting, then spring back on release.
-                                edgePull = overflow < 0 ? resisted : -resisted
-                            } else {
-                                edgePull = 0
+                            let bucket = Int((((next - range.lowerBound) / span) * Double(tickDivisions)).rounded())
+                            if let last = lastHapticBucket, last != bucket {
+                                HapticFeedback.play(.selection)
                             }
-
-                            let bucket = Int(((clamped - range.lowerBound) / max(span, 0.0001)) * 20)
-                            if bucket != lastHapticBucket {
-                                lastHapticBucket = bucket
-                                if abs(gesture.translation.width) > 4 {
-                                    HapticFeedback.play(.selection)
-                                }
-                            }
+                            lastHapticBucket = bucket
                         }
                         .onEnded { _ in
                             if let finalValue = dragValue { value = finalValue }
                             dragging = false
                             dragValue = nil
-                            dragStartValue = nil
-                            lastHapticBucket = nil
                             lastCommitTime = 0
-                            edgePull = 0
-                            if !disabled { HapticFeedback.play(.selection) }
+                            lastHapticBucket = nil
                         }
                 )
             }
-            .frame(height: 72)
+            .frame(height: 60)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(title)
             .accessibilityValue(valueText)
             .accessibilityAdjustableAction { direction in
                 guard !disabled else { return }
-                let span = range.upperBound - range.lowerBound
-                let step = span * 0.05
+                let delta = step ?? (span * 0.05)
                 switch direction {
-                case .increment: value = min(value + step, range.upperBound)
-                case .decrement: value = max(value - step, range.lowerBound)
+                case .increment: value = min(value + delta, range.upperBound)
+                case .decrement: value = max(value - delta, range.lowerBound)
                 @unknown default: break
                 }
             }
@@ -919,7 +906,7 @@ struct LabeledSlider: View { // DialWheel v3
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .liquidGlassCard(cornerRadius: 18, prominence: 0.85, interactive: true)
-        .opacity(disabled ? 0.4 : 1)
+        .opacity(disabled ? 0.45 : 1)
         .allowsHitTesting(!disabled)
     }
 }
@@ -2155,18 +2142,12 @@ struct QuickParamsTab: View {
                 value: numberBinding(i, \.exposureBias) { cam.applyExposure($0) },
                 range: Double(info.minBias)...Double(max(info.maxBias, info.minBias + 0.1)),
                 valueText: String(format: "%+.1f EV", Double(st.exposureBias)),
-                disabled: st.manualExposure || st.locked
-            )
-            HStack {
-                Spacer()
-                Button("归零") {
-                    HapticFeedback.play(.selection)
+                disabled: st.manualExposure || st.locked,
+                step: 0.1,
+                onReset: {
                     cam.resetExposureBias(i)
                 }
-                .font(.system(size: 11, weight: .semibold))
-                .tint(.yellow)
-                .disabled(st.manualExposure || st.locked)
-            }
+            )
         case .iso:
             if !st.manualExposure {
                 Button {

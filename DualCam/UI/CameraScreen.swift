@@ -60,18 +60,14 @@ struct CameraScreen: View {
     private func navigatePanel(to next: PanelTab) {
         guard next != panelTab else { return }
         if next == .home {
+            // 主页是控制中心根页面，回主页时清空历史。
             panelHistory.removeAll()
             panelTab = .home
             return
         }
-        // Landing directly on a top-level tab (for example from the landscape sidebar)
-        // should make 主页 its single parent, not leave unrelated pages in the back stack.
-        if PanelTab.primaryTabs.contains(next) {
-            panelHistory.removeAll()
-            if panelTab != .home { panelHistory.append(.home) }
-            panelTab = next
-            return
-        }
+        // PanelHistory v26: pure stack. Every page switch remembers the exact page it
+        // came from (including 参数/设置/子页之间的切换), so Back always returns one
+        // step to the previous page instead of jumping straight to the hub.
         if panelHistory.last != panelTab {
             panelHistory.append(panelTab)
         }
@@ -82,8 +78,15 @@ struct CameraScreen: View {
         withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
             if let previous = panelHistory.popLast() {
                 panelTab = previous
-            } else if panelTab != .home {
+            } else if showPanel && panelTab != .home {
+                // Opened directly from the top-bar quick parameter: the previous screen
+                // is the camera viewfinder, so Back dismisses the whole panel.
+                panelHistory.removeAll()
                 panelTab = .home
+                showPanel = false
+            } else if showPanel {
+                panelHistory.removeAll()
+                showPanel = false
             }
         }
     }
