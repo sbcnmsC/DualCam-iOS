@@ -1,9 +1,9 @@
-# build pass 21: native Apple Liquid Glass retry
+# build pass 21: native Apple Liquid Glass verification
 name: Build IPA Xcode26
 
 on:
   push:
-    branches: [feat/liquidglass-vue-style-2026-12-23]
+    branches: [feat/liquidglass-vue-style-2026-12-23, ci/apple-native-glass-pass21]
     paths:
       - '.github/workflows/build-ipa-macos15.yml'
       - 'DualCam/**'
