@@ -49,7 +49,7 @@ def main():
     apply_cached("p25_*.b64", CAMERA, "PhotoSpeed v25: the archive is exclusively", "25_params_back_photo")
     apply_cached("p26_*.b64", SCREEN, "PanelHistory v26: pure stack", "26_panel_back_slider")
     apply_cached("p27_*.b64", SCREEN, "PanelHistory v27: Back never jumps straight out of the panel", "27_panel_back_fallback")
-    apply_cached("p28_*.b64", os.path.join(ROOT, "DualCam", "UI", "ToolPanel.py"), "ParamsAdjust v28: one white hairline", "28_white_line_slider")
+    apply_cached("p28_*.b64", os.path.join(ROOT, "DualCam", "UI", "ToolPanel.swift"), "ParamsAdjust v28: one white hairline", "28_white_line_slider")
     apply_cached("p29_*.b64", SCREEN, "ProjectPolish v29: unified panel stack", "29_project_audit_polish")
     apply_cached("p30_*.b64", SCREEN, "ProjectPolish v30: dead code cleanup and panel/slider cleanup", "30_dead_code_cleanup_and_polish")
     apply_cached("p31_*.b64", os.path.join(ROOT, "DualCam", "UI", "ToolPanel.swift"), "NativeControlCenter v31: Apple native hub and sheet navigation", "31_apple_native_control_center")
