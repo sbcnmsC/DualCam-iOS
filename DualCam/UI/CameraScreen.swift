@@ -336,6 +336,22 @@ struct CameraScreen: View {
                         .animation(.smooth(duration: 0.38), value: activePreviewTop)
                         .animation(.smooth(duration: 0.22), value: screenFillEnabled)
                         .animation(.easeInOut(duration: 0.18), value: screenFillRingWidth)
+
+                    // MultiExposure v63b: full-opacity stack preview layer (onion-skin lives inside PreviewStage).
+                    if cam.isMultiExposureActive && cam.isMultiExposurePreviewingResult &&
+                        wirelessSession.mode != .receiving {
+                        MultiExposureResultPreviewOverlay()
+                            .frame(width: activePreviewSize.width, height: activePreviewSize.height)
+                            .clipped()
+                            .frame(width: canvasSize.width, height: canvasSize.height, alignment: .top)
+                            .offset(
+                                x: canvasOffset.width,
+                                y: canvasOffset.height + activePreviewTop
+                            )
+                            .animation(.smooth(duration: 0.38), value: activePreviewSize)
+                            .animation(.smooth(duration: 0.38), value: activePreviewTop)
+                            .zIndex(3.6)
+                    }
                 }
 
                 // Close the illumination panel from the unused preview area. Keep this
@@ -525,6 +541,29 @@ struct CameraScreen: View {
                     .allowsHitTesting(!(showPanel || showNightAssistControls))
                     .animation(.easeOut(duration: 0.2), value: showPanel)
                     .zIndex(6)
+                }
+
+                // MultiExposure v63: Liquid Glass control capsule aligned on the same row to the right of 4K·fps.
+                if cam.isMultiExposureActive && cam.captureMode == .photo &&
+                    wirelessSession.mode != .receiving && wirelessSession.mode != .sending {
+                    ZStack(alignment: .topTrailing) {
+                        MultiExposureControlBar(
+                            iconRotationDegrees: iconRotationDegrees,
+                            onOpenSettings: {
+                                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                                    selectPanelParameter("多重曝光")
+                                }
+                            }
+                        )
+                        .padding(.top, topControlsBottom + 10)
+                        .padding(.trailing, insets.trailing + 16)
+                    }
+                    .frame(width: canvasSize.width, height: canvasSize.height, alignment: .topTrailing)
+                    .offset(x: canvasOffset.width, y: canvasOffset.height)
+                    .opacity(showPanel || showNightAssistControls ? 0 : 1)
+                    .allowsHitTesting(!(showPanel || showNightAssistControls))
+                    .animation(.easeOut(duration: 0.2), value: showPanel)
+                    .zIndex(6.5)
                 }
 
                 // When the device is physically landscape, render a real landscape-sized
@@ -1228,6 +1267,12 @@ struct PreviewStage: View {
     var body: some View {
         ZStack {
             PreviewRepresentable()
+
+            // StyleUnify v63b: onion-skin sits directly on the live feed, below grid, focus reticle and PiP window.
+            if cam.isMultiExposureActive && !cam.isMultiExposurePreviewingResult {
+                MultiExposureGhostOverlay()
+                    .allowsHitTesting(false)
+            }
 
             if cam.cfg.showGrid {
                 GridOverlay()

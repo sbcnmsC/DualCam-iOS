@@ -173,7 +173,7 @@ final class CameraManager: NSObject, ObservableObject {
 
     var canStartBurstCapture: Bool {
         ready && captureMode == .photo && !isCapturingPhoto && !isBurstCapturing &&
-        !isRecording && !cfg.livePhoto && timerSeconds == 0
+        !isRecording && !cfg.livePhoto && timerSeconds == 0 && !isMultiExposureActive
     }
 
     /// Whether the Live Photo preference can be changed without interrupting a capture.
@@ -193,6 +193,25 @@ final class CameraManager: NSObject, ObservableObject {
         updatedConfig.livePhoto = enabled
         cfg = updatedConfig
     }
+
+    // MultiExposure v63: runtime session state & thread-safe stack bookkeeping (all published on main).
+    @Published private(set) var isMultiExposureActive = false
+    @Published private(set) var multiExposureShotCount = 0
+    @Published private(set) var isMultiExposureProcessing = false
+    @Published private(set) var multiExposureOverlayImage: UIImage? = nil
+    @Published private(set) var multiExposureThumbImage: UIImage? = nil
+    @Published var isMultiExposurePreviewingResult = false
+    private let meLock = NSLock()
+    private var meFrameJPEGs: [Data] = []
+    private var meGeneration: UInt64 = 0
+    private var meInFlightTasks = 0
+    private var meCaptureInFlight = 0
+    private static let maxMECaptureTasksInFlight = 2
+    private var meBlendMode: MultiExposureBlendMode = .average
+    private var meBlendStrength: Double = 0.65
+    private var mePreviewDebounceWork: DispatchWorkItem? = nil
+    private var meLastPreviewDispatch = Date.distantPast
+    private static let multiExposureMaxStackFrames = 6
 
     /// Suspend local capture while ARKit owns the device camera, then restore the
     /// existing MultiCam graph. If AVFoundation fails to restart the retained graph,
@@ -2515,6 +2534,11 @@ final class CameraManager: NSObject, ObservableObject {
 
     func takePhoto() {
         guard !isCapturingPhoto else { return }
+        // MultiExposure v63: intercept photo shutter for multi-frame exposure stacking.
+        if isMultiExposureActive {
+            takeMultiExposureFrame()
+            return
+        }
         CaptureCuePlayer.shared.play(.shutter)
         let useFlash = flashEnabled && !fillLightActive
         let captureConfig = cfg
@@ -2945,6 +2969,8 @@ final class CameraManager: NSObject, ObservableObject {
     /// Main-thread callback from captureMode.didSet: photo mode and video mode need different format pools.
     private func handleCaptureModeChange() {
         guard !isRecording else { return }
+        // MultiExposure v63: switching between photo/video exits any unfinished exposure stack.
+        if isMultiExposureActive { setMultiExposureEnabled(false) }
         if !combos.isEmpty { ready = false }
         lock.lock()
         specRebuildGeneration &+= 1
@@ -4250,6 +4276,8 @@ final class CameraManager: NSObject, ObservableObject {
 
     func startRecording() {
         guard !isRecording else { return }
+        // MultiExposure v63: never enter recording with an active exposure stack.
+        if isMultiExposureActive { setMultiExposureEnabled(false) }
         let useFlash = flashEnabled
 
         // Play the start cue before creating writers. Leave a short lead-in so the cue
@@ -4720,5 +4748,417 @@ extension CameraManager {
             nextFPS = supported.last(where: { $0 < nextFPS }) ?? supported.first ?? 30
         }
         applyVideoSpec(resolution: resolution, fps: nextFPS)
+    }
+}
+
+
+// MARK: - MultiExposure v63b: Pipeline
+
+extension CameraManager {
+    // MARK: Public / internal controls (main thread)
+
+    /// Enable or disable multi-exposure capture. Disabling or completing a stack never keeps stale frames.
+    func setMultiExposureEnabled(_ enabled: Bool) {
+        if enabled {
+            guard captureMode == .photo, !isRecording else {
+                showToast("多重曝光仅在拍照模式下可用")
+                return
+            }
+            guard !isMultiExposureActive else { return }
+            _ = bumpMEGeneration(clearFrames: true)
+            meLock.lock()
+            meBlendMode = cfg.multiExposureBlend
+            meBlendStrength = cfg.multiExposureStrength
+            meLock.unlock()
+            mePreviewDebounceWork?.cancel()
+            mePreviewDebounceWork = nil
+
+            isMultiExposureActive = true
+            multiExposureShotCount = 0
+            multiExposureOverlayImage = nil
+            multiExposureThumbImage = nil
+            isMultiExposurePreviewingResult = false
+            isMultiExposureProcessing = false
+            HapticFeedback.play(.selection)
+            let target = cfg.multiExposureTargetCount
+            let message = target >= 2
+                ? "多重曝光已开启 · 拍满 \(target) 张自动合成"
+                : "多重曝光已开启 · 拍满 2 张后点 ✓ 合成"
+            showToast(message)
+        } else {
+            guard isMultiExposureActive else { return }
+            _ = bumpMEGeneration(clearFrames: true)
+            mePreviewDebounceWork?.cancel()
+            mePreviewDebounceWork = nil
+            isMultiExposureActive = false
+            multiExposureShotCount = 0
+            multiExposureOverlayImage = nil
+            multiExposureThumbImage = nil
+            isMultiExposurePreviewingResult = false
+            isMultiExposureProcessing = false
+        }
+    }
+
+    /// Toggle full-frame inspection of the current blended stack on the viewfinder.
+    func toggleMultiExposureResultPreview() {
+        guard isMultiExposureActive else { return }
+        guard multiExposureOverlayImage != nil, multiExposureShotCount > 0 else { return }
+        isMultiExposurePreviewingResult.toggle()
+    }
+
+    /// Shutter handler while multi-exposure is active (called from takePhoto()).
+    /// Reuses native still capture + highResolutionCompositeJPEG so each layer has the exact viewfinder look,
+    /// native sensor resolution, filters and Display P3 color.
+    func takeMultiExposureFrame() {
+        guard isMultiExposureActive, captureMode == .photo, !isRecording else { return }
+        guard !isCapturingPhoto else { return }
+        let target = cfg.multiExposureTargetCount
+        if multiExposureShotCount >= Self.multiExposureMaxStackFrames ||
+            (target >= 2 && multiExposureShotCount >= target) {
+            showToast("正在完成当前叠加组，请稍候")
+            return
+        }
+        // StyleUnify v63b: bound in-flight 48MP pipelines so rapid taps never pile up pixel buffers,
+        // and never fake a shutter sound/black-flash when a frame is rejected.
+        guard tryBeginMECaptureTask() else {
+            showToast("正在合成上一张，请稍候")
+            return
+        }
+
+        CaptureCuePlayer.shared.play(.shutter)
+        isMultiExposurePreviewingResult = false
+        isCapturingPhoto = true
+        shutterPulse &+= 1
+
+        let gen = currentMEGeneration()
+        setMEProcessing(true, generation: gen)
+
+        let captureConfig = cfg
+        let primarySlot = captureConfig.swapped ? 1 : 0
+        let useFlash = flashEnabled && !fillLightActive
+        let slots = captureConfig.layout == .single ? [primarySlot] : [primarySlot, 1 - primarySlot]
+        let rearFlashSlot: Int? = {
+            guard useFlash else { return nil }
+            if captureConfig.layout == .single {
+                guard slotFront.indices.contains(primarySlot) else { return nil }
+                if slotFront[primarySlot] { return -1 }
+                return slotInfos.indices.contains(primarySlot) && slotInfos[primarySlot].hasTorch ? primarySlot : nil
+            }
+            return slotFront.indices.first(where: { !self.slotFront[$0] && self.slotInfos[$0].hasTorch })
+        }()
+        let fallbackFrames = snapshotFallbackFrames()
+
+        captureNativeSessionStills(
+            slots: slots,
+            flashSlot: rearFlashSlot,
+            completion: { [weak self] highResolutionPhotos in
+                guard let self = self else { return }
+                DispatchQueue.main.async { [weak self] in
+                    self?.isCapturingPhoto = false
+                }
+                self.compositeRenderQueue.async { [weak self] in
+                    guard let self = self else { return }
+                    defer {
+                        self.endMECaptureTask()
+                        self.endMEWorkItem(generation: gen)
+                    }
+                    guard self.multiExposureFramesSnapshot(generation: gen) != nil else { return }
+
+                    let fallbackMain: Data? = {
+                        guard fallbackFrames.indices.contains(primarySlot),
+                              let buf = fallbackFrames[primarySlot] else { return nil }
+                        return self.jpeg(self.orient(CIImage(cvPixelBuffer: buf)))
+                    }()
+                    let mainData = highResolutionPhotos[primarySlot] ?? fallbackMain
+                    let secondaryBuffer: CVPixelBuffer? = captureConfig.layout == .single
+                        ? nil
+                        : (fallbackFrames.indices.contains(1 - primarySlot) ? fallbackFrames[1 - primarySlot] : nil)
+                    let frameJPEG = autoreleasepool { () -> Data? in
+                        self.highResolutionCompositeJPEG(
+                            mainPhotoData: mainData,
+                            secondaryFrame: secondaryBuffer,
+                            config: captureConfig,
+                            mainSlot: primarySlot,
+                            secondaryPhotoData: captureConfig.layout != .single ? highResolutionPhotos[1 - primarySlot] : nil
+                        )
+                    }
+                    guard let frameJPEG else {
+                        DispatchQueue.main.async { [weak self] in
+                            guard let self = self, self.currentMEGeneration() == gen else { return }
+                            self.showToast("未获取到叠加画面，请再试一次")
+                        }
+                        return
+                    }
+                    guard let newCount = self.appendMEFrame(frameJPEG, generation: gen) else { return }
+
+                    // Always blend the latest settings on the serialized render queue.
+                    let params = self.currentMEBlendParams()
+                    guard let result = self.renderMEStackOnRenderQueue(generation: gen, mode: params.mode, strength: params.strength) else { return }
+                    self.publishMEPreview(result: result, count: newCount, generation: gen)
+                    let shouldAutoFinish = (target >= 2 && newCount >= target) || newCount >= Self.multiExposureMaxStackFrames
+                    if shouldAutoFinish {
+                        self.performMEStackSaveOnRenderQueue(generation: gen, preferredData: result.jpegData)
+                    }
+                }
+            }
+        )
+    }
+
+    func undoMultiExposure() {
+        guard isMultiExposureActive else { return }
+        // StyleUnify v63b: never pop while captures/renders are still in flight, because bumping
+        // meGeneration would invalidate an in-flight frame that has not been appended yet.
+        guard !isMultiExposureProcessing else {
+            showToast("正在合成中，请稍候")
+            return
+        }
+        guard let result = popLastMEFrameAndAdvance() else { return }
+        let newGen = result.generation
+        let remaining = result.remaining
+        mePreviewDebounceWork?.cancel()
+        mePreviewDebounceWork = nil
+        HapticFeedback.play(.button)
+        isMultiExposurePreviewingResult = false
+        if remaining <= 0 {
+            multiExposureShotCount = 0
+            multiExposureOverlayImage = nil
+            multiExposureThumbImage = nil
+            isMultiExposureProcessing = false
+            return
+        }
+        multiExposureShotCount = remaining
+        beginMEWorkItem(generation: newGen)
+        compositeRenderQueue.async { [weak self] in
+            guard let self = self else { return }
+            defer { self.endMEWorkItem(generation: newGen) }
+            let params = self.currentMEBlendParams()
+            guard let rendered = self.renderMEStackOnRenderQueue(generation: newGen, mode: params.mode, strength: params.strength) else { return }
+            self.publishMEPreview(result: rendered, count: remaining, generation: newGen)
+        }
+    }
+
+    func resetMultiExposureGroup() {
+        guard isMultiExposureActive else { return }
+        _ = bumpMEGeneration(clearFrames: true)
+        mePreviewDebounceWork?.cancel()
+        mePreviewDebounceWork = nil
+        HapticFeedback.play(.button)
+        multiExposureShotCount = 0
+        multiExposureOverlayImage = nil
+        multiExposureThumbImage = nil
+        isMultiExposurePreviewingResult = false
+        isMultiExposureProcessing = false
+    }
+
+    /// Finish now with the frames already captured (requires at least 2 frames).
+    func finishMultiExposure() {
+        guard isMultiExposureActive else { return }
+        guard !isMultiExposureProcessing else {
+            showToast("正在合成中，请稍候")
+            return
+        }
+        guard multiExposureShotCount >= 2 else {
+            showToast("至少拍 2 张后才能合成多重曝光")
+            return
+        }
+        let gen = currentMEGeneration()
+        beginMEWorkItem(generation: gen)
+        compositeRenderQueue.async { [weak self] in
+            guard let self = self else { return }
+            defer { self.endMEWorkItem(generation: gen) }
+            self.performMEStackSaveOnRenderQueue(generation: gen, preferredData: nil)
+        }
+    }
+
+    /// Re-render current stack after blend mode or strength changes (throttled to 5Hz with trailing flush).
+    func refreshMultiExposurePreview() {
+        guard isMultiExposureActive else { return }
+        meLock.lock()
+        meBlendMode = cfg.multiExposureBlend
+        meBlendStrength = cfg.multiExposureStrength
+        meLock.unlock()
+
+        guard multiExposureShotCount > 0 else { return }
+        let now = Date()
+        let sinceLast = now.timeIntervalSince(meLastPreviewDispatch)
+        if sinceLast >= 0.2 {
+            mePreviewDebounceWork?.cancel()
+            mePreviewDebounceWork = nil
+            meLastPreviewDispatch = now
+            dispatchMEPurePreviewRender()
+        } else {
+            mePreviewDebounceWork?.cancel()
+            let delay = max(0.02, 0.2 - sinceLast)
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self, self.isMultiExposureActive else { return }
+                self.meLastPreviewDispatch = Date()
+                self.dispatchMEPurePreviewRender()
+            }
+            mePreviewDebounceWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        }
+    }
+
+    private func dispatchMEPurePreviewRender() {
+        guard isMultiExposureActive else { return }
+        let gen = currentMEGeneration()
+        guard let frames = multiExposureFramesSnapshot(generation: gen), !frames.isEmpty else { return }
+        beginMEWorkItem(generation: gen)
+        compositeRenderQueue.async { [weak self] in
+            guard let self = self else { return }
+            defer { self.endMEWorkItem(generation: gen) }
+            let params = self.currentMEBlendParams()
+            guard let rendered = self.renderMEStackOnRenderQueue(generation: gen, mode: params.mode, strength: params.strength) else { return }
+            let latestCount = self.multiExposureFramesSnapshot(generation: gen)?.count ?? frames.count
+            self.publishMEPreview(result: rendered, count: latestCount, generation: gen)
+        }
+    }
+
+    // MARK: - Internal helpers
+
+    private func currentMEGeneration() -> UInt64 {
+        meLock.lock()
+        defer { meLock.unlock() }
+        return meGeneration
+    }
+
+    private func currentMEBlendParams() -> (mode: MultiExposureBlendMode, strength: Double) {
+        meLock.lock()
+        defer { meLock.unlock() }
+        return (meBlendMode, meBlendStrength)
+    }
+
+    @discardableResult
+    private func bumpMEGeneration(clearFrames: Bool) -> UInt64 {
+        meLock.lock()
+        defer { meLock.unlock() }
+        meGeneration &+= 1
+        if clearFrames { meFrameJPEGs.removeAll() }
+        return meGeneration
+    }
+
+    private func multiExposureInFlightCount() -> Int {
+        meLock.lock()
+        defer { meLock.unlock() }
+        return meInFlightTasks
+    }
+
+    private func tryBeginMECaptureTask() -> Bool {
+        meLock.lock()
+        defer { meLock.unlock() }
+        guard meCaptureInFlight < Self.maxMECaptureTasksInFlight else { return false }
+        meCaptureInFlight += 1
+        return true
+    }
+
+    private func endMECaptureTask() {
+        meLock.lock()
+        meCaptureInFlight = max(0, meCaptureInFlight - 1)
+        meLock.unlock()
+    }
+
+    private func setMEProcessing(_ value: Bool, generation: UInt64) {
+        meLock.lock()
+        if value { meInFlightTasks += 1 }
+        let stillCurrent = (meGeneration == generation)
+        meLock.unlock()
+        if stillCurrent { isMultiExposureProcessing = value }
+    }
+
+    private func beginMEWorkItem(generation: UInt64) {
+        meLock.lock()
+        meInFlightTasks += 1
+        meLock.unlock()
+        isMultiExposureProcessing = true
+    }
+
+    private func endMEWorkItem(generation: UInt64) {
+        meLock.lock()
+        meInFlightTasks = max(0, meInFlightTasks - 1)
+        let remaining = meInFlightTasks
+        let stillCurrent = (meGeneration == generation)
+        meLock.unlock()
+        guard stillCurrent else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            guard self.currentMEGeneration() == generation else { return }
+            self.isMultiExposureProcessing = remaining > 0
+        }
+    }
+
+    private func appendMEFrame(_ data: Data, generation: UInt64) -> Int? {
+        meLock.lock()
+        defer { meLock.unlock() }
+        guard meGeneration == generation else { return nil }
+        meFrameJPEGs.append(data)
+        return meFrameJPEGs.count
+    }
+
+    private func multiExposureFramesSnapshot(generation: UInt64) -> [Data]? {
+        meLock.lock()
+        defer { meLock.unlock() }
+        guard meGeneration == generation else { return nil }
+        return meFrameJPEGs
+    }
+
+    private func popLastMEFrameAndAdvance() -> (generation: UInt64, remaining: Int)? {
+        meLock.lock()
+        defer { meLock.unlock() }
+        guard !meFrameJPEGs.isEmpty else { return nil }
+        meFrameJPEGs.removeLast()
+        meGeneration &+= 1
+        return (meGeneration, meFrameJPEGs.count)
+    }
+
+    private func renderMEStackOnRenderQueue(
+        generation: UInt64,
+        mode: MultiExposureBlendMode,
+        strength: Double
+    ) -> MultiExposureCompositor.RenderResult? {
+        guard let frames = multiExposureFramesSnapshot(generation: generation), !frames.isEmpty else { return nil }
+        return autoreleasepool {
+            MultiExposureCompositor.render(
+                frames: frames,
+                mode: mode,
+                strength: strength,
+                colorSpace: stillColorSpace,
+                ciContext: stillCIContext
+            )
+        }
+    }
+
+    private func publishMEPreview(result: MultiExposureCompositor.RenderResult, count: Int, generation: UInt64) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.isMultiExposureActive, self.currentMEGeneration() == generation else { return }
+            self.multiExposureShotCount = count
+            self.multiExposureOverlayImage = result.overlayImage
+            self.multiExposureThumbImage = result.thumbImage
+        }
+    }
+
+    private func performMEStackSaveOnRenderQueue(generation: UInt64, preferredData: Data?) {
+        guard currentMEGeneration() == generation else { return }
+        var jpegData: Data? = preferredData
+        if jpegData == nil {
+            let params = currentMEBlendParams()
+            jpegData = renderMEStackOnRenderQueue(generation: generation, mode: params.mode, strength: params.strength)?.jpegData
+        }
+        guard let data = jpegData, currentMEGeneration() == generation else { return }
+
+        // Atomically clear the completed group so any queued stale frame cannot join this archive.
+        _ = bumpMEGeneration(clearFrames: true)
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.isMultiExposureProcessing = false
+            guard self.isMultiExposureActive else { return }
+            self.multiExposureShotCount = 0
+            self.multiExposureOverlayImage = nil
+            self.multiExposureThumbImage = nil
+            self.isMultiExposurePreviewingResult = false
+            self.archiveSinglePhotos([data])
+            let dimNote = Self.pixelSizeText(data).map { " · \($0)" } ?? ""
+            self.saveImages([data], successMessage: "多重曝光已合成保存" + dimNote)
+            HapticFeedback.play(.success)
+        }
     }
 }

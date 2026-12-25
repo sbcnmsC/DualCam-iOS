@@ -235,6 +235,12 @@ struct Config: Equatable, Codable {
     var fps = 30
     // PreviewFPS v62: photo viewfinder target refresh rate (30 or 60 fps), independent of video recording fps.
     var previewFPS = 60
+    // MultiExposure v63: persisted blend preferences (session stack itself is runtime-only).
+    var multiExposureTargetCount = 3
+    var multiExposureBlend: MultiExposureBlendMode = .average
+    var multiExposureStrength = 0.65
+    var multiExposureGhostEnabled = true
+    var multiExposureGhostOpacity = 0.35
     var outputMode: OutputMode = .composite
     var livePhoto = false
     var liveMotion: LiveMotionSource = .composite
@@ -248,6 +254,7 @@ extension Config {
         case layout, swapped, aspect, freeAspect, pipCenter, pipWidth, pipRatio, pipShape
         case pipCorner, pipBorder, pipOpacity, pipSnap, splitRatio, mirrorFront, filter, filterIntensity
         case resolution, photoResolution, fps, previewFPS, outputMode, livePhoto, liveMotion, lowLight, stabilization, showGrid
+        case multiExposureTargetCount, multiExposureBlend, multiExposureStrength, multiExposureGhostEnabled, multiExposureGhostOpacity
     }
 
     init(from decoder: Decoder) throws {
@@ -273,6 +280,11 @@ extension Config {
         photoResolution = (try? c.decode(PhotoResolutionOption.self, forKey: .photoResolution)) ?? photoResolution
         fps = (try? c.decode(Int.self, forKey: .fps)) ?? fps
         previewFPS = (try? c.decode(Int.self, forKey: .previewFPS)) ?? previewFPS
+        multiExposureTargetCount = (try? c.decode(Int.self, forKey: .multiExposureTargetCount)) ?? multiExposureTargetCount
+        multiExposureBlend = (try? c.decode(MultiExposureBlendMode.self, forKey: .multiExposureBlend)) ?? multiExposureBlend
+        multiExposureStrength = (try? c.decode(Double.self, forKey: .multiExposureStrength)) ?? multiExposureStrength
+        multiExposureGhostEnabled = (try? c.decode(Bool.self, forKey: .multiExposureGhostEnabled)) ?? multiExposureGhostEnabled
+        multiExposureGhostOpacity = (try? c.decode(Double.self, forKey: .multiExposureGhostOpacity)) ?? multiExposureGhostOpacity
         outputMode = (try? c.decode(OutputMode.self, forKey: .outputMode)) ?? outputMode
         livePhoto = (try? c.decode(Bool.self, forKey: .livePhoto)) ?? livePhoto
         liveMotion = (try? c.decode(LiveMotionSource.self, forKey: .liveMotion)) ?? liveMotion
@@ -303,6 +315,11 @@ extension Config {
         try c.encode(photoResolution, forKey: .photoResolution)
         try c.encode(fps, forKey: .fps)
         try c.encode(previewFPS, forKey: .previewFPS)
+        try c.encode(multiExposureTargetCount, forKey: .multiExposureTargetCount)
+        try c.encode(multiExposureBlend, forKey: .multiExposureBlend)
+        try c.encode(multiExposureStrength, forKey: .multiExposureStrength)
+        try c.encode(multiExposureGhostEnabled, forKey: .multiExposureGhostEnabled)
+        try c.encode(multiExposureGhostOpacity, forKey: .multiExposureGhostOpacity)
         try c.encode(outputMode, forKey: .outputMode)
         try c.encode(livePhoto, forKey: .livePhoto)
         try c.encode(liveMotion, forKey: .liveMotion)

@@ -537,6 +537,7 @@ private struct GridTileGlass: View {
 private enum HubActionKind: String {
     case flash
     case livePhoto
+    case multiExposure
     case timer
     case grid
     case night
@@ -563,7 +564,7 @@ private enum HubActionKind: String {
     ]
 
     static let toggleKinds: [HubActionKind] = [
-        .flash, .livePhoto, .timer, .grid, .night, .lowLight, .stabilization, .mirror
+        .flash, .livePhoto, .multiExposure, .timer, .grid, .night, .lowLight, .stabilization, .mirror
     ]
     static let actionKinds: [HubActionKind] = [
         .swapCamera, .layoutCycle, .aspectMenu, .outputMenu,
@@ -576,6 +577,7 @@ private enum HubActionKind: String {
         switch self {
         case .flash: return "闪光灯"
         case .livePhoto: return "实况照片"
+        case .multiExposure: return "多重曝光"
         case .timer: return "计时器"
         case .grid: return "参考线"
         case .night: return "夜间助手"
@@ -597,6 +599,7 @@ private enum HubActionKind: String {
         switch self {
         case .flash: return "bolt.fill"
         case .livePhoto: return "livephoto"
+        case .multiExposure: return "square.on.square"
         case .timer: return "timer"
         case .grid: return "grid"
         case .night: return "moon.stars.fill"
@@ -766,6 +769,14 @@ private struct ControlCenterHubGrid: View {
                 isActive: cam.cfg.livePhoto && cam.captureMode == .photo,
                 disabled: !cam.canToggleLivePhoto
             )
+        case .multiExposure:
+            return HubActionPresentation(
+                icon: "square.on.square",
+                title: "多重曝光",
+                subtitle: cam.isMultiExposureActive ? "开启" : "关闭",
+                isActive: cam.isMultiExposureActive && cam.captureMode == .photo,
+                disabled: cam.captureMode != .photo || cam.isRecording
+            )
         case .timer:
             return HubActionPresentation(
                 icon: cam.timerSeconds > 0 ? "timer.circle.fill" : "timer",
@@ -872,6 +883,8 @@ private struct ControlCenterHubGrid: View {
             cam.flashEnabled.toggle()
         case .livePhoto:
             cam.setLivePhotoEnabled(!cam.cfg.livePhoto)
+        case .multiExposure:
+            cam.setMultiExposureEnabled(!cam.isMultiExposureActive)
         case .timer:
             if let onTimerTap {
                 onClose?()
@@ -1003,66 +1016,93 @@ private struct ControlCenterHubGrid: View {
 
 struct CaptureGridPage: View {
     @EnvironmentObject private var cam: CameraManager
+    @AppStorage("dualcam.sound.shutter") private var shutterSoundEnabled = true
     var isLandscape: Bool = false
     var onTimerTap: (() -> Void)? = nil
     var onNightAssistTap: (() -> Void)? = nil
     var onClose: (() -> Void)? = nil
 
+    // StyleUnify v63b: match ControlCenterHubGrid pure-icon Apple Liquid Glass circles (zero text).
+    private var columnCount: Int { isLandscape ? 6 : 4 }
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 12), count: columnCount)
+    }
+    private var circleSize: CGFloat { isLandscape ? 50 : 56 }
+    private var circleIconSize: CGFloat { isLandscape ? 20 : 22 }
+
+    private var outputIcon: String { "square.and.arrow.down" }
+
     var body: some View {
-        LazyVGrid(
-            columns: [
-                GridItem(.flexible(), spacing: 8),
-                GridItem(.flexible(), spacing: 8),
-                GridItem(.flexible(), spacing: 8)
-            ],
-            spacing: 8
-        ) {
-            tile(icon: cam.flashEnabled ? "bolt.fill" : "bolt.slash.fill",
-                 title: "闪光灯", detail: cam.flashEnabled ? "开" : "关",
-                 active: cam.flashEnabled) {
+        LazyVGrid(columns: columns, spacing: isLandscape ? 14 : 16) {
+            circleTile(
+                icon: cam.flashEnabled ? "bolt.fill" : "bolt.slash.fill",
+                title: "闪光灯", valueLabel: cam.flashEnabled ? "开" : "关",
+                active: cam.flashEnabled
+            ) {
                 cam.flashEnabled.toggle()
             }
-            tile(icon: cam.cfg.livePhoto ? "livephoto" : "livephoto.slash",
-                 title: "实况", detail: cam.cfg.livePhoto ? "开" : "关",
-                 active: cam.cfg.livePhoto && cam.captureMode == .photo,
-                 disabled: !cam.canToggleLivePhoto) {
+
+            circleTile(
+                icon: cam.cfg.livePhoto ? "livephoto" : "livephoto.slash",
+                title: "实况", valueLabel: cam.cfg.livePhoto ? "开" : "关",
+                active: cam.cfg.livePhoto && cam.captureMode == .photo,
+                disabled: !cam.canToggleLivePhoto
+            ) {
                 cam.setLivePhotoEnabled(!cam.cfg.livePhoto)
             }
-            tile(icon: "timer", title: "计时器",
-                 detail: cam.timerSeconds == 0 ? "关" : "\(cam.timerSeconds)s",
-                 active: cam.timerSeconds > 0) {
+
+            circleTile(
+                icon: cam.timerSeconds > 0 ? "timer.circle.fill" : "timer",
+                title: "计时器", valueLabel: cam.timerSeconds == 0 ? "关" : "\(cam.timerSeconds)秒",
+                active: cam.timerSeconds > 0
+            ) {
                 if let onTimerTap {
                     onClose?()
                     onTimerTap()
                 } else {
-                    cam.timerSeconds = cam.timerSeconds == 0 ? 3 : (cam.timerSeconds == 3 ? 10 : 0)
+                    cam.cycleTimer()
                 }
             }
-            tile(icon: "aspectratio", title: "画幅",
-                 detail: cam.cfg.aspect.specTitle,
-                 active: cam.cfg.aspect != .free) {
+
+            circleTile(
+                icon: "aspectratio",
+                title: "画幅", valueLabel: cam.cfg.aspect.specTitle,
+                active: cam.cfg.aspect != .free
+            ) {
                 let all = CanvasAspect.allCases
                 let index = all.firstIndex(of: cam.cfg.aspect) ?? 0
-                let next = all[(index + 1) % all.count]
-                cam.cfg.aspect = next
+                cam.cfg.aspect = all[(index + 1) % all.count]
             }
-            tile(icon: "grid", title: "参考线",
-                 detail: cam.cfg.showGrid ? "开" : "关",
-                 active: cam.cfg.showGrid) {
+
+            circleTile(
+                icon: "grid",
+                title: "参考线", valueLabel: cam.cfg.showGrid ? "开" : "关",
+                active: cam.cfg.showGrid
+            ) {
                 cam.cfg.showGrid.toggle()
             }
-            tile(icon: "arrow.left.and.right", title: "前置镜像",
-                 detail: cam.cfg.mirrorFront ? "开" : "关",
-                 active: cam.cfg.mirrorFront) {
+
+            circleTile(
+                icon: "arrow.left.and.right",
+                title: "前置镜像", valueLabel: cam.cfg.mirrorFront ? "开" : "关",
+                active: cam.cfg.mirrorFront
+            ) {
                 cam.cfg.mirrorFront.toggle()
             }
-            tile(icon: "moon.fill", title: "弱光",
-                 detail: cam.cfg.lowLight ? "开" : "关",
-                 active: cam.cfg.lowLight) {
+
+            circleTile(
+                icon: "moon.fill",
+                title: "弱光", valueLabel: cam.cfg.lowLight ? "开" : "关",
+                active: cam.cfg.lowLight
+            ) {
                 cam.cfg.lowLight.toggle()
             }
-            tile(icon: "moon.stars.fill", title: "夜间", detail: "助手",
-                 active: false) {
+
+            circleTile(
+                icon: "moon.stars.fill",
+                title: "夜间", valueLabel: "助手",
+                active: false
+            ) {
                 if let onNightAssistTap {
                     onClose?()
                     onNightAssistTap()
@@ -1070,21 +1110,60 @@ struct CaptureGridPage: View {
                     cam.flashEnabled.toggle()
                 }
             }
-            tile(icon: "hand.raised.fill", title: "防抖",
-                 detail: cam.cfg.stabilization ? "开" : "关",
-                 active: cam.cfg.stabilization,
-                 disabled: cam.isRecording) {
+
+            circleTile(
+                icon: "hand.raised.fill",
+                title: "防抖", valueLabel: cam.cfg.stabilization ? "开" : "关",
+                active: cam.cfg.stabilization,
+                disabled: cam.isRecording
+            ) {
                 cam.cfg.stabilization.toggle()
             }
+
+            // MultiExposure v63b: pure icon, yellow glass when active, closes panel to viewfinder on enable.
+            circleTile(
+                icon: "square.on.square",
+                title: "多重曝光", valueLabel: cam.isMultiExposureActive ? "开" : "关",
+                active: cam.isMultiExposureActive && cam.captureMode == .photo,
+                disabled: cam.captureMode != .photo || cam.isRecording
+            ) {
+                let enabling = !cam.isMultiExposureActive
+                cam.setMultiExposureEnabled(enabling)
+                if enabling {
+                    onClose?()
+                }
+            }
+
+            circleTile(
+                icon: outputIcon,
+                title: "保存方式", valueLabel: cam.cfg.outputMode == .original ? "原图" : (cam.cfg.outputMode == .composite ? "合成" : "两者"),
+                active: cam.cfg.outputMode == .original,
+                disabled: cam.isRecording
+            ) {
+                let all = OutputMode.allCases
+                let index = all.firstIndex(of: cam.cfg.outputMode) ?? 0
+                cam.cfg.outputMode = all[(index + 1) % all.count]
+            }
+
+            circleTile(
+                icon: shutterSoundEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill",
+                title: "快门音", valueLabel: shutterSoundEnabled ? "开" : "关",
+                active: shutterSoundEnabled
+            ) {
+                shutterSoundEnabled.toggle()
+            }
         }
-        .padding(.top, 2)
-        .padding(.bottom, 8)
+        .padding(.horizontal, isLandscape ? 12 : 16)
+        .padding(.vertical, isLandscape ? 4 : 8)
+        .padding(.bottom, isLandscape ? 0 : 8)
+        .liquidGlassGroup(spacing: 0)
+        .environment(\.liquidGlassIsNested, false)
     }
 
-    private func tile(
+    private func circleTile(
         icon: String,
         title: String,
-        detail: String,
+        valueLabel: String,
         active: Bool,
         disabled: Bool = false,
         action: @escaping () -> Void
@@ -1094,29 +1173,28 @@ struct CaptureGridPage: View {
             HapticFeedback.play(.selection)
             action()
         } label: {
-            VStack(spacing: 3) {
-                Image(systemName: icon)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(active ? Color.yellow : Color.white.opacity(0.9))
-                Text(title)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(disabled ? 0.35 : 0.9))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                Text(detail)
-                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                    .foregroundStyle(active ? Color.yellow.opacity(0.95) : Color.white.opacity(0.5))
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: 58)
-            .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-            .background {
-                GridTileGlass(active: active, activeColor: .yellow, cornerRadius: 13)
-            }
+            Image(systemName: icon)
+                .font(.system(size: circleIconSize, weight: .semibold))
+                .foregroundStyle(active ? Color.black : Color.white)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: circleSize, height: circleSize)
+                .background {
+                    AppleCircleGlassBackground(
+                        tint: active ? Color.yellow : nil,
+                        interactive: true
+                    )
+                }
+                .contentShape(Circle())
+                .frame(maxWidth: .infinity, alignment: .center)
+                .frame(height: circleSize + 8)
         }
-        .buttonStyle(LiquidGlassPressStyle())
+        .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.90))
+        .frame(maxWidth: .infinity)
+        .frame(height: circleSize + 8)
         .disabled(disabled)
+        .opacity(disabled ? 0.36 : 1)
+        .accessibilityLabel(title)
+        .accessibilityValue(valueLabel)
     }
 }
 
@@ -1250,7 +1328,7 @@ private struct SpecPillCapsule: View {
 }
 
 /// 统一的苹果风规格选择胶囊组：等宽胶囊、选中项原相机黄字高亮、统一标题列宽与分隔线。
-private struct SpecPillRow<Value: Hashable>: View {
+struct SpecPillRow<Value: Hashable>: View {
     let title: String?
     let options: [(value: Value, label: String)]
     @Binding var selection: Value
@@ -2207,6 +2285,7 @@ enum QuickParameter: String, CaseIterable, Identifiable {
     case outputMode = "保存模式"
     case livePhoto = "实况照片"
     case liveMotion = "实况动态来源"
+    case multiExposure = "多重曝光"
     case timer = "定时器"
     case lowLight = "弱光增亮"
     case stabilization = "防抖"
@@ -2252,6 +2331,7 @@ enum QuickParameter: String, CaseIterable, Identifiable {
         case .outputMode: return "output-mode"
         case .livePhoto: return "live-photo"
         case .liveMotion: return "live-motion"
+        case .multiExposure: return "multi-exposure"
         case .timer: return "timer"
         case .lowLight: return "low-light"
         case .stabilization: return "stabilization"
@@ -2298,6 +2378,7 @@ enum QuickParameter: String, CaseIterable, Identifiable {
         case .outputMode: return "square.stack.3d.up"
         case .livePhoto: return "livephoto"
         case .liveMotion: return "waveform"
+        case .multiExposure: return "square.on.square"
         case .timer: return "hourglass"
         case .lowLight: return "moon.stars"
         case .stabilization: return "viewfinder.circle"
@@ -2361,6 +2442,7 @@ struct QuickParamsTab: View {
             pendingFilter = cam.cfg.filter
             pendingFilterIntensity = Double(cam.cfg.filterIntensity)
             migrateQuickParamsDefaultsIfNeeded()
+            mergeMultiExposureQuickParamIfNeeded()
         }
         .onChange(of: activeParameterName) { _, newValue in
             if selectedParameterName != newValue { selectedParameterName = newValue }
@@ -2401,6 +2483,21 @@ struct QuickParamsTab: View {
             let rest = QuickParameter.allCases.map(\.rawValue).filter { !conciseNames.contains($0) }
             parameterOrder = (conciseNames + rest).joined(separator: ",")
         }
+    }
+
+    private func mergeMultiExposureQuickParamIfNeeded() {
+        let flag = "dualcam.quickParamMultiExposureMergedV63"
+        guard !UserDefaults.standard.bool(forKey: flag) else { return }
+        UserDefaults.standard.set(true, forKey: flag)
+        let key = QuickParameter.multiExposure.rawValue
+        var visible = visibleParameters.split(separator: ",").map(String.init)
+        if !visible.contains(key) {
+            visible.insert(key, at: min(1, visible.count))
+            visibleParameters = visible.joined(separator: ",")
+        }
+        var order = parameterOrder.split(separator: ",").map(String.init).filter { $0 != key }
+        order.insert(key, at: min(1, order.count))
+        parameterOrder = order.joined(separator: ",")
     }
 
     private func landscapeContent(slot: Int, parameter: QuickParameter) -> some View {
@@ -2980,6 +3077,8 @@ struct QuickParamsTab: View {
                 showsDivider: false,
                 inCard: false
             )
+        case .multiExposure:
+            MultiExposureSettingsView()
         case .livePhoto:
             Toggle("实况照片", isOn: Binding(
                 get: { cam.cfg.livePhoto },
