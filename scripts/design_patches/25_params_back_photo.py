@@ -102,5 +102,7 @@ def main():
 
     apply_cached("p61_*.b64", os.path.join(ROOT, "DualCam", "Spatial", "SpatialLiveCapture.swift"), "SpatialSelfCheck v61:", "61_selfcheck_fixes")
 
+    apply_cached("p62_*.b64", CAMERA, "PreviewFPS v62:", "62_preview_fps_setting")
+
 if __name__ == "__main__":
     main()
