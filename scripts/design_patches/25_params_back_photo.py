@@ -94,5 +94,7 @@ def main():
 
     apply_cached("p59_*.b64", SCREEN, "LinearZoomBar v59:", "59_linear_zoom_focal_bar_v2")
 
+    apply_cached("p59b_*.b64", SCREEN, "LinearZoomFix v59b:", "59b_linear_zoom_compile_fixes")
+
 if __name__ == "__main__":
     main()
