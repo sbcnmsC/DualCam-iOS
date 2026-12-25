@@ -37,8 +37,6 @@ struct ToolPanel: View {
     var onTimerTap: (() -> Void)? = nil
     var onNightAssistTap: (() -> Void)? = nil
 
-    @State private var pullDownOffset: CGFloat = 0
-
     private var pageTitle: String {
         switch tab {
         case .home: return "控制中心"
@@ -80,28 +78,6 @@ struct ToolPanel: View {
             onNightAssistTap: onNightAssistTap,
             onClose: onClose
         )
-    }
-
-    private var pullToDismissGesture: some Gesture {
-        DragGesture(minimumDistance: 10)
-            .onChanged { value in
-                let dy = value.translation.height
-                let dx = value.translation.width
-                guard dy > 0, dy > abs(dx) * 1.3 else { return }
-                pullDownOffset = min(dy, 320)
-            }
-            .onEnded { value in
-                let shouldDismiss = pullDownOffset > 88 || value.predictedEndTranslation.height > 230
-                if shouldDismiss {
-                    HapticFeedback.play(.button)
-                    onClose?()
-                    pullDownOffset = 0
-                } else {
-                    withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-                        pullDownOffset = 0
-                    }
-                }
-            }
     }
 
     private var portraitHeader: some View {
@@ -156,20 +132,21 @@ struct ToolPanel: View {
         .frame(height: 34)
     }
 
+    // Top 28pt is a dedicated button-free grabber strip owned by PanelPullContainer's pull gesture.
+    // portraitHeader (< and x buttons) starts strictly below it at y = 28pt so taps never conflict.
+    static let grabberStripHeight: CGFloat = 28
+
     private var portraitContent: some View {
         VStack(spacing: 0) {
-            VStack(spacing: 0) {
-                Capsule()
-                    .fill(Color.white.opacity(0.30))
-                    .frame(width: 36, height: 5)
-                    .padding(.top, 9)
-                    .padding(.bottom, 3)
+            Capsule()
+                .fill(Color.white.opacity(0.80))
+                .frame(width: 38, height: 5)
+                .shadow(color: Color.black.opacity(0.22), radius: 2, x: 0, y: 0.5)
+                .frame(maxWidth: .infinity)
+                .frame(height: Self.grabberStripHeight)
+                .allowsHitTesting(false)
 
-                portraitHeader
-            }
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
-            .gesture(pullToDismissGesture)
+            portraitHeader
 
             if tab == .home {
                 ScrollView(.vertical, showsIndicators: false) {
@@ -306,9 +283,103 @@ struct ToolPanel: View {
         .foregroundStyle(Color.white)
         .environment(\.liquidGlassIsNested, true)
         .liquidGlassCard(cornerRadius: 32, prominence: 1.2)
-        .offset(y: pullDownOffset)
         .padding(.horizontal, isLandscape ? 4 : 8)
         .padding(.bottom, 4)
+    }
+}
+
+// HardwareLimit v38: smooth pull container
+/// Isolates pull-to-dismiss offset from ToolPanel's view tree: dragging updates only this
+/// wrapper's GPU offset transform and never re-evaluates ToolPanel, its hub grid, sliders
+/// or context menus. Gesture lives solely on the top 28pt button-free grabber strip.
+struct PanelPullContainer<Content: View>: View {
+    var onDismiss: () -> Void
+    let content: Content
+
+    @State private var pullOffset: CGFloat = 0
+    @State private var endedCleanly = false
+    @GestureState private var gestureActive = false
+
+    init(onDismiss: @escaping () -> Void, @ViewBuilder content: () -> Content) {
+        self.onDismiss = onDismiss
+        self.content = content()
+    }
+
+    private var pullGesture: some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .local)
+            .updating($gestureActive) { _, active, _ in
+                active = true
+            }
+            .onChanged { value in
+                let next = Self.rubberBanded(value.translation.height)
+                guard abs(next - pullOffset) > 0.01 else { return }
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    pullOffset = next
+                }
+            }
+            .onEnded { value in
+                endedCleanly = true
+                let dy = value.translation.height
+                let projected = value.predictedEndTranslation.height
+                // Dismiss on a deliberate downward pull or a brisk downward flick; otherwise spring back.
+                if dy > 96 || projected > 210 {
+                    HapticFeedback.play(.button)
+                    // Keep sliding down from the current finger position (never snap back to 0 first).
+                    withAnimation(.easeIn(duration: 0.22)) {
+                        pullOffset = max(pullOffset + 90, 300)
+                    }
+                    onDismiss()
+                } else {
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.92)) {
+                        pullOffset = 0
+                    }
+                }
+            }
+    }
+
+    /// C1-continuous with unit slope at dy == 0: 1:1 tracking below 160pt, smooth exponential
+    /// resistance above 160pt (no hard wall), and gentle rubber-band above 0 (never sticks negative).
+    private static func rubberBanded(_ dy: CGFloat) -> CGFloat {
+        if dy >= 0 {
+            let knee: CGFloat = 160
+            if dy <= knee { return dy }
+            let span: CGFloat = 120
+            let over = dy - knee
+            return knee + span * (over / (over + span))
+        } else {
+            let limit: CGFloat = 18
+            let up = -dy
+            return -limit * (up / (up + limit))
+        }
+    }
+
+    var body: some View {
+        content
+            .overlay(alignment: .top) {
+                Color.clear
+                    .frame(maxWidth: .infinity)
+                    .frame(height: ToolPanel.grabberStripHeight)
+                    .contentShape(Rectangle())
+                    .highPriorityGesture(pullGesture)
+                    .accessibilityHidden(true)
+            }
+            .offset(y: pullOffset)
+            .onChange(of: gestureActive) { _, active in
+                guard !active else { return }
+                if !endedCleanly {
+                    // Gesture ended/cancelled without onEnded running: always return to zero.
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.92)) {
+                        pullOffset = 0
+                    }
+                }
+                endedCleanly = false
+            }
+            .onDisappear {
+                pullOffset = 0
+                endedCleanly = false
+            }
     }
 }
 
@@ -816,12 +887,13 @@ private struct ControlCenterHubGrid: View {
         } label: {
             ZStack {
                 Circle()
-                    .fill(info.isActive ? Color.white.opacity(0.95) : Color.white.opacity(0.07))
+                    .fill(info.isActive ? Color.white.opacity(0.96) : Color.white.opacity(0.15))
                 Circle()
-                    .strokeBorder(Color.white.opacity(info.isActive ? 0.0 : 0.16), lineWidth: 0.6)
+                    .strokeBorder(Color.white.opacity(info.isActive ? 0.0 : 0.32), lineWidth: 0.7)
                 Image(systemName: info.icon)
                     .font(.system(size: 20, weight: .semibold))
                     .foregroundStyle(info.isActive ? Color.black : Color.white)
+                    .shadow(color: Color.black.opacity(info.isActive ? 0 : 0.30), radius: 2, x: 0, y: 0.5)
             }
             .frame(width: 50, height: 50)
             .frame(maxWidth: .infinity)
@@ -842,7 +914,7 @@ private struct ControlCenterHubGrid: View {
             HStack(spacing: 10) {
                 Image(systemName: info.icon)
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(info.isActive ? Color.white : Color.white.opacity(0.88))
+                    .foregroundStyle(info.isActive ? Color.white : Color.white.opacity(0.94))
                     .frame(width: 22, height: 22)
                 Text(info.title)
                     .font(.system(size: 13, weight: .semibold))
@@ -855,16 +927,17 @@ private struct ControlCenterHubGrid: View {
                     .frame(width: 5, height: 5)
                     .opacity(info.isActive ? 1 : 0)
             }
+            .shadow(color: Color.black.opacity(0.24), radius: 1.8, x: 0, y: 0.5)
             .padding(.horizontal, 13)
             .frame(maxWidth: .infinity, alignment: .leading)
             .frame(height: 50)
             .background(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Color.white.opacity(info.isActive ? 0.14 : 0.05))
+                    .fill(Color.white.opacity(info.isActive ? 0.20 : 0.13))
             )
             .overlay {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color.white.opacity(info.isActive ? 0.28 : 0.10), lineWidth: 0.6)
+                    .strokeBorder(Color.white.opacity(info.isActive ? 0.38 : 0.26), lineWidth: 0.7)
             }
             .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .opacity(info.disabled ? 0.45 : 1)
@@ -883,14 +956,15 @@ private struct ControlCenterHubGrid: View {
             Spacer(minLength: 2)
             Image(systemName: "chevron.up.chevron.down")
                 .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.45))
+                .foregroundStyle(Color.white.opacity(0.78))
         }
-        .foregroundStyle(Color.white.opacity(0.92))
+        .foregroundStyle(Color.white.opacity(0.96))
+        .shadow(color: Color.black.opacity(0.24), radius: 1.8, x: 0, y: 0.5)
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity)
         .frame(height: 36)
-        .background(Capsule().fill(Color.white.opacity(0.05)))
-        .overlay { Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6) }
+        .background(Capsule().fill(Color.white.opacity(0.13)))
+        .overlay { Capsule().strokeBorder(Color.white.opacity(0.26), lineWidth: 0.7) }
     }
 
     private func miniCapsule(info: HubActionPresentation, action: @escaping () -> Void) -> some View {
@@ -907,13 +981,14 @@ private struct ControlCenterHubGrid: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
             }
-            .foregroundStyle(info.isActive ? Color.black : Color.white.opacity(0.88))
+            .foregroundStyle(info.isActive ? Color.black : Color.white.opacity(0.96))
+            .shadow(color: Color.black.opacity(info.isActive ? 0 : 0.24), radius: 1.5, x: 0, y: 0.5)
             .frame(maxWidth: .infinity)
             .frame(height: 32)
-            .background(Capsule().fill(info.isActive ? Color.white.opacity(0.92) : Color.white.opacity(0.05)))
+            .background(Capsule().fill(info.isActive ? Color.white.opacity(0.95) : Color.white.opacity(0.13)))
             .overlay {
                 if !info.isActive {
-                    Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.6)
+                    Capsule().strokeBorder(Color.white.opacity(0.26), lineWidth: 0.7)
                 }
             }
             .contentShape(Capsule())
