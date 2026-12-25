@@ -12,6 +12,11 @@ unifies the panel navigation stack, removes the slider dot, and fixes preview/zo
 Pass 30 payload lives in p30_*.b64 and is idempotent via ProjectPolish v30; it deletes
 dead legacy views/code, fixes panel back/close reachability and clipping, makes FilterTab live,
 and gives all hairline sliders instant numeric feedback.
+Pass 54 payload lives in p54_*.b64 and is idempotent via GalleryDelete v54 in
+CreativeGalleryView.swift; it docks the control center 12pt above the zoom capsule
+in the main VStack, reads panel drags in a fixed canvas coordinate space (no jitter),
+and replaces system delete popovers with a bottom Liquid Glass confirm plus additive
+long-press slide-select and dock-to-delete.
 """
 import base64
 import glob
@@ -70,6 +75,7 @@ def main():
     apply_cached("p51_*.b64", os.path.join(ROOT, "DualCam", "UI", "ToolPanel.swift"), "NativeSpecTypeCheck v51: precomputed pill colors split bodies for fast typecheck", "51_spec_typecheck_fix")
     apply_cached("p52_*.b64", os.path.join(ROOT, "DualCam", "Spatial", "SpatialLiveCapture.swift"), "ObjectLockStudio v52: single-object lock, 360 orbit ring, solid-color backdrop", "52_object_lock_360_solid_bg")
     apply_cached("p53_*.b64", os.path.join(ROOT, "DualCam", "Spatial", "SpatialLiveCapture.swift"), "SolidBgTypeCheck v53: explicit CIFilter outputImage unwrap", "53_solid_bg_ciimage_typecheck_fix")
+    apply_cached("p54_*.b64", os.path.join(ROOT, "DualCam", "UI", "CreativeGalleryView.swift"), "GalleryDelete v54: bottom liquid-glass delete confirm", "54_panel_dock_and_gallery_delete")
 
 
 if __name__ == "__main__":
