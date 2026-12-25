@@ -69,6 +69,7 @@ def main():
     apply_cached("p50_*.b64", SCREEN, "PiPLiveDrag v50: real composited PiP follows finger, no ghost at previous position", "50_pip_live_drag_native_specs")
     apply_cached("p51_*.b64", os.path.join(ROOT, "DualCam", "UI", "ToolPanel.swift"), "NativeSpecTypeCheck v51: precomputed pill colors split bodies for fast typecheck", "51_spec_typecheck_fix")
     apply_cached("p52_*.b64", os.path.join(ROOT, "DualCam", "Spatial", "SpatialLiveCapture.swift"), "ObjectLockStudio v52: single-object lock, 360 orbit ring, solid-color backdrop", "52_object_lock_360_solid_bg")
+    apply_cached("p53_*.b64", os.path.join(ROOT, "DualCam", "Spatial", "SpatialLiveCapture.swift"), "SolidBgTypeCheck v53: explicit CIFilter outputImage unwrap", "53_solid_bg_ciimage_typecheck_fix")
 
 
 if __name__ == "__main__":
