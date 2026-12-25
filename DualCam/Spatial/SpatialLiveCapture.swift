@@ -23,6 +23,7 @@ enum SpatialScanMode: String, Identifiable {
 /// rather than a trained/optimised 3DGS reconstruction.
 // SpatialGalleryLink v39: remy guided 3d capture
 // SpatialPointAxis v45: LiDAR point cloud strip + bottom scan-stripe axis replaces orbit ring
+// CleanDetailScan v49: minimal photo detail, thin scan line and liquid glass loading lens
 final class SpatialLiveCaptureManager: NSObject, ObservableObject {
     @Published private(set) var isSupported = false
     @Published private(set) var isCapturing = false
@@ -1146,12 +1147,14 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
     }
 
     private func finishDataset() {
-        // GlobalPerf v48: drain all in-flight writerQueue files before exporting PLY / transforms / manifest.
-        frameWriterQueue.sync {}
+        // CleanDetailScan v49: publish loading state immediately BEFORE draining writers, so the UI
+        // shows the liquid-glass loading lens without an idle "准备中" flash during disk drain.
         DispatchQueue.main.async {
             self.isFinalizingDataset = true
             self.status = "正在整理扫描数据…"
         }
+        // GlobalPerf v48: drain all in-flight writerQueue files before exporting PLY / transforms / manifest.
+        frameWriterQueue.sync {}
         guard let folder = sessionDirectory else {
             DispatchQueue.main.async {
                 self.isFinalizingDataset = false
@@ -1649,87 +1652,69 @@ struct SpatialLiveCaptureView: View {
         }
     }
 
+    private var isLoadingCapture: Bool {
+        capture.isPreparingCapture || capture.isFinalizingDataset
+    }
+
     private var bottomControls: some View {
-        VStack(spacing: 11) {
-            if capture.isFinalizingDataset {
-                HStack(spacing: 10) {
-                    ProgressView()
-                        .tint(.white)
-                        .controlSize(.small)
-                    Text("整理中")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.white)
-                }
-                .padding(.horizontal, 20)
-                .frame(height: 42)
-                .liquidGlassCapsule(prominence: 1)
-                .padding(.bottom, 40)
-            } else {
-                SpatialPointCloudStrip(points: capture.cloudPoints)
-                    .frame(width: 248, height: 92)
-                    .allowsHitTesting(false)
-
-                Text(statusHint)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.92))
-                    .padding(.horizontal, 13)
-                    .frame(height: 28)
-                    .liquidGlassCapsule(prominence: 0.9)
-                    .animation(.easeOut(duration: 0.2), value: statusHint)
-
-                SpatialScanStripeAxisView(
-                    sectors: capture.orbitSectors,
-                    currentSector: capture.orbitSectorIndex,
-                    bandCoverage: capture.orbitBands,
-                    coverage: capture.orbitCoverage,
-                    isCapturing: capture.isCapturing
-                )
-                .frame(width: 286, height: 48)
+        VStack(spacing: 12) {
+            SpatialPointCloudStrip(points: capture.cloudPoints)
+                .frame(width: 248, height: 80)
                 .allowsHitTesting(false)
 
-                HStack(spacing: 0) {
-                    ZStack {
-                        if capture.isCapturing || capture.frameCount > 0 {
-                            Text("\(capture.frameCount)")
-                                .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                                .monospacedDigit()
-                                .foregroundStyle(.white)
-                                .frame(minWidth: 36, minHeight: 34)
-                                .padding(.horizontal, 8)
-                                .liquidGlassCapsule(prominence: 0.85)
-                                .accessibilityLabel("已采集视角数 \(capture.frameCount)")
-                        }
+            Text(statusHint)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.white.opacity(0.92))
+                .padding(.horizontal, 13)
+                .frame(height: 28)
+                .liquidGlassCapsule(prominence: 0.9)
+                .animation(.easeOut(duration: 0.2), value: statusHint)
+
+            HStack(spacing: 0) {
+                ZStack {
+                    if capture.isCapturing || capture.frameCount > 0 {
+                        Text("\(capture.frameCount)")
+                            .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                            .frame(minWidth: 36, minHeight: 34)
+                            .padding(.horizontal, 8)
+                            .liquidGlassCapsule(prominence: 0.85)
+                            .accessibilityLabel("已采集视角数 \(capture.frameCount)")
                     }
-                    .frame(width: 76, alignment: .center)
-
-                    Spacer(minLength: 0)
-
-                    shutterButton
-
-                    Spacer(minLength: 0)
-
-                    ZStack {
-                        if capture.isCapturing {
-                            Button {
-                                HapticFeedback.play(.selection)
-                                guard canFinishEarly else { return }
-                                capture.stopCapture()
-                            } label: {
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 17, weight: .semibold))
-                                    .foregroundStyle(.white.opacity(canFinishEarly ? 1 : 0.3))
-                                    .frame(width: 48, height: 48)
-                                    .contentShape(Circle())
-                                    .liquidGlassCircle(prominence: 1, interactive: canFinishEarly)
-                            }
-                            .buttonStyle(LiquidGlassPressStyle())
-                            .accessibilityLabel("提前完成采集")
-                        }
-                    }
-                    .frame(width: 76, alignment: .center)
                 }
-                .padding(.horizontal, 20)
+                .frame(width: 76, alignment: .center)
+
+                Spacer(minLength: 0)
+
+                shutterButton
+
+                Spacer(minLength: 0)
+
+                ZStack {
+                    if capture.isCapturing {
+                        Button {
+                            HapticFeedback.play(.selection)
+                            guard canFinishEarly else { return }
+                            capture.stopCapture()
+                        } label: {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundStyle(.white.opacity(canFinishEarly ? 1 : 0.3))
+                                .frame(width: 48, height: 48)
+                                .contentShape(Circle())
+                                .liquidGlassCircle(prominence: 1, interactive: canFinishEarly)
+                        }
+                        .buttonStyle(LiquidGlassPressStyle())
+                        .accessibilityLabel("提前完成采集")
+                    }
+                }
+                .frame(width: 76, alignment: .center)
             }
+            .padding(.horizontal, 20)
+
+            SpatialThinProgressLine(coverage: capture.orbitCoverage)
+                .padding(.bottom, 2)
         }
     }
 
@@ -1742,29 +1727,35 @@ struct SpatialLiveCaptureView: View {
             HapticFeedback.play(.button)
             if capture.isCapturing {
                 capture.stopCapture()
-            } else if capture.isSessionReady && !capture.isFinalizingDataset {
+            } else if capture.isSessionReady && !isLoadingCapture {
                 capture.startCapture()
             }
         } label: {
             ZStack {
-                Circle()
-                    .strokeBorder(Color.white.opacity(capture.isSessionReady || capture.isCapturing ? 0.95 : 0.35), lineWidth: 3.5)
-                    .frame(width: 78, height: 78)
-                if capture.isCapturing {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.white)
-                        .frame(width: 30, height: 30)
+                if isLoadingCapture {
+                    LiquidGlassSpinner(diameter: 68)
+                        .transition(.scale(scale: 0.86).combined(with: .opacity))
                 } else {
                     Circle()
-                        .fill(Color.white.opacity(capture.isSessionReady ? 1 : 0.38))
-                        .frame(width: 64, height: 64)
+                        .strokeBorder(Color.white.opacity(capture.isSessionReady || capture.isCapturing ? 0.95 : 0.35), lineWidth: 3.5)
+                        .frame(width: 78, height: 78)
+                    if capture.isCapturing {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.white)
+                            .frame(width: 30, height: 30)
+                    } else {
+                        Circle()
+                            .fill(Color.white.opacity(capture.isSessionReady ? 1 : 0.38))
+                            .frame(width: 64, height: 64)
+                    }
                 }
             }
             .frame(width: 84, height: 84)
             .contentShape(Circle())
+            .animation(.easeOut(duration: 0.2), value: isLoadingCapture)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(capture.isCapturing ? "完成采集" : "开始 3D 采集")
+        .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.95))
+        .accessibilityLabel(isLoadingCapture ? "正在处理 3D 采集" : (capture.isCapturing ? "完成采集" : "开始 3D 采集"))
     }
 
     private func closeCaptureAndExit() {
@@ -1788,21 +1779,7 @@ private struct SpatialPointCloudStrip: View {
             let w = size.width
             let h = size.height
             if pts.isEmpty {
-                // Ultra-subtle LiDAR calibration lattice while mesh seeds accumulate.
-                let cols = 23
-                let rows = 5
-                for r in 0..<rows {
-                    for c in 0..<cols {
-                        let fx = (Double(c) / Double(cols - 1)) * 2 - 1
-                        let fy = (Double(r) / Double(rows - 1)) * 2 - 1
-                        let falloff = max(0, 1 - sqrt(fx * fx * 0.8 + fy * fy * 1.4))
-                        let alpha = 0.04 + falloff * 0.14
-                        let px = w * 0.5 + CGFloat(fx) * w * 0.42
-                        let py = h * 0.5 + CGFloat(fy) * h * 0.34
-                        let rect = CGRect(x: px - 0.75, y: py - 0.75, width: 1.5, height: 1.5)
-                        context.fill(Path(ellipseIn: rect), with: .color(.white.opacity(alpha)))
-                    }
-                }
+                // CleanDetailScan v49: unobstructed camera feed before real LiDAR points arrive.
             } else {
                 // GlobalPerf v48: batch ~460 dots into 8 luminance paths (8 draw calls instead of 460).
                 var buckets = [Path](repeating: Path(), count: 8)
@@ -1842,65 +1819,27 @@ private struct SpatialPointCloudStrip: View {
     }
 }
 
-/// Bottom scan-stripe axis: 48 fine stripes (24 azimuth sectors × 2) + 3 elevation band progress hairlines
-/// inside a pure-clear liquid glass capsule. Replaces the old large orbit circle.
-private struct SpatialScanStripeAxisView: View {
-    let sectors: [Bool]
-    let currentSector: Int
-    let bandCoverage: [Double]
+/// CleanDetailScan v49: a single hairline white progress line below the shutter (180 pt, 1.5 pt).
+/// No stripes, no capsule box, no percentage text blocking the viewfinder.
+private struct SpatialThinProgressLine: View {
     let coverage: Double
-    let isCapturing: Bool
 
     var body: some View {
-        let sec = sectors
-        let cur = currentSector
-        let bands = bandCoverage
-        let cov = coverage
-        let cap = isCapturing
-        return HStack(spacing: 12) {
-            Canvas { context, size in
-                let count = 48
-                let pitch = size.width / CGFloat(count)
-                let barWidth: CGFloat = 2.0
-                let barCenterY: CGFloat = 14.5
-
-                for i in 0..<count {
-                    let sector = i / 2
-                    let covered = sector < sec.count && sec[sector]
-                    let isCurrent = cap && sector == cur
-                    let barHeight: CGFloat = covered ? 23 : (isCurrent ? 25 : 11)
-                    let opacity: Double = covered ? 0.94 : (isCurrent ? 0.55 : 0.17)
-                    let x = CGFloat(i) * pitch + (pitch - barWidth) * 0.5
-                    let y = barCenterY - barHeight * 0.5
-                    let rect = CGRect(x: x, y: y, width: barWidth, height: barHeight)
-                    let path = Path(roundedRect: rect, cornerRadius: 1)
-                    context.fill(path, with: .color(.white.opacity(opacity)))
-                }
-
-                // Three hairline elevation-band tracks (low / mid / high) aligned under the stripes.
-                for band in 0..<3 {
-                    let raw = band < bands.count ? bands[band] : 0
-                    let value = CGFloat(min(max(raw, 0), 1))
-                    let lineY = size.height - CGFloat(6 - band * 3)
-                    let track = CGRect(x: 0, y: lineY, width: size.width, height: 1.2)
-                    context.fill(Path(roundedRect: track, cornerRadius: 0.6), with: .color(.white.opacity(0.10)))
-                    if value > 0.005 {
-                        let fill = CGRect(x: 0, y: lineY, width: size.width * value, height: 1.2)
-                        let op = [0.88, 0.66, 0.46][band]
-                        context.fill(Path(roundedRect: fill, cornerRadius: 0.6), with: .color(.white.opacity(op)))
-                    }
-                }
+        let clamped = CGFloat(min(max(coverage, 0), 1))
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.white.opacity(0.35))
+                Capsule()
+                    .fill(Color.white)
+                    .frame(width: max(clamped > 0.004 ? CGFloat(2) : 0, geo.size.width * clamped))
             }
-            .frame(width: 192, height: 38)
-
-            Text("\(Int((min(max(cov, 0), 1) * 100).rounded()))%")
-                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(.white.opacity(0.95))
-                .frame(width: 38, alignment: .trailing)
         }
-        .padding(.horizontal, 16)
-        .frame(height: 48)
-        .liquidGlassCapsule(prominence: 1)
+        .frame(width: 180, height: 1.5)
+        .shadow(color: .black.opacity(0.25), radius: 1, y: 0.5)
+        .animation(.easeOut(duration: 0.2), value: clamped)
+        .allowsHitTesting(false)
+        .accessibilityLabel("扫描进度")
+        .accessibilityValue("\(Int((clamped * 100).rounded()))%")
     }
 }

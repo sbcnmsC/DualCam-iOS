@@ -157,9 +157,8 @@ struct GaussianSplatViewerScreen: View {
                 .onChange(of: aspect) { _, newValue in viewAspect = newValue }
 
                 if splatCount == 0 {
-                    ProgressView()
-                        .controlSize(.large)
-                        .tint(.white)
+                    LiquidGlassSpinner(diameter: 76)
+                        .transition(.opacity)
                         .allowsHitTesting(false)
                 }
 
@@ -262,9 +261,7 @@ struct GaussianSplatViewerScreen: View {
                     } label: {
                         ZStack {
                             if isSaving {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .tint(.white)
+                                LiquidGlassSpinner(diameter: 26, bare: true)
                             } else {
                                 Image(systemName: isSaved ? "checkmark" : "square.and.arrow.down")
                                     .font(.system(size: 16, weight: .semibold))

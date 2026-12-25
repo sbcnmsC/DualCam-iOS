@@ -263,3 +263,33 @@ struct LiquidGlassPressStyle: ButtonStyle {
             .animation(.spring(response: 0.28, dampingFraction: 0.72), value: configuration.isPressed)
     }
 }
+
+/// Liquid-glass loading lens: a pure-clear native `glassEffect` circle with one hairline rotating arc.
+/// CleanDetailScan v49: minimal Apple loading feedback, zero extra icons. Set `bare: true` inside an
+/// existing glass button to avoid glass-on-glass stacking.
+struct LiquidGlassSpinner: View {
+    var diameter: CGFloat = 68
+    var bare: Bool = false
+
+    @State private var isRotating = false
+
+    private var lineWidth: CGFloat { max(1.8, diameter * 0.036) }
+    private var arcPadding: CGFloat { diameter * (bare ? 0.14 : 0.24) }
+
+    var body: some View {
+        Circle()
+            .trim(from: 0.06, to: 0.34)
+            .stroke(Color.white, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+            .padding(arcPadding)
+            .rotationEffect(.degrees(isRotating ? 360 : 0))
+            .frame(width: diameter, height: diameter)
+            .background {
+                if !bare {
+                    LiquidGlassSurface(shape: Circle(), prominence: 1)
+                }
+            }
+            .animation(.linear(duration: 0.85).repeatForever(autoreverses: false), value: isRotating)
+            .onAppear { isRotating = true }
+            .allowsHitTesting(false)
+    }
+}

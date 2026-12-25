@@ -1319,23 +1319,6 @@ private struct GalleryPhotoDetailView: View {
                             .tint(.white)
                     }
 
-                    if photoURLs.count > 1 && !cropSelectMode {
-                        HStack {
-                            if currentIndex > 0 {
-                                edgeButton(systemName: "chevron.left") { movePhoto(by: -1) }
-                            } else {
-                                Color.clear.frame(width: 34, height: 56)
-                            }
-                            Spacer(minLength: 0)
-                            if currentIndex < photoURLs.count - 1 {
-                                edgeButton(systemName: "chevron.right") { movePhoto(by: 1) }
-                            } else {
-                                Color.clear.frame(width: 34, height: 56)
-                            }
-                        }
-                        .padding(.horizontal, 8)
-                    }
-
                     if cropSelectMode {
                         cropSelectionLayer(in: geo.size)
                     }
@@ -1349,7 +1332,9 @@ private struct GalleryPhotoDetailView: View {
                             let dx = value.translation.width
                             let dy = value.translation.height
                             if abs(dx) > abs(dy) * 1.2 {
-                                swipeOffset = dx * 0.85
+                                // CleanDetailScan v49: swipe-only photo switching with Apple-style edge resistance.
+                                let atEdge = (dx > 0 && currentIndex <= 0) || (dx < 0 && currentIndex >= photoURLs.count - 1)
+                                swipeOffset = dx * (atEdge ? 0.25 : 0.85)
                             }
                         }
                         .onEnded { value in
@@ -1430,7 +1415,7 @@ private struct GalleryPhotoDetailView: View {
 
                 VStack(spacing: 10) {
                     infoCapsule
-                    if !cropSelectMode {
+                    if hasBottomToolbarItems {
                         bottomToolbar
                     }
                 }
@@ -1481,6 +1466,13 @@ private struct GalleryPhotoDetailView: View {
         .animation(.easeOut(duration: 0.2), value: cropToast)
     }
 
+    private var hasBottomToolbarItems: Bool {
+        currentLiveMovieURL != nil
+            || cachedPrimaryURL != nil || primaryImage != nil
+            || cachedSecondaryURL != nil || currentPiPRegion != nil || secondaryImage != nil
+            || showingPrimaryOriginal || showingSubwindow
+    }
+
     private var bottomToolbar: some View {
         HStack(spacing: 4) {
             if currentLiveMovieURL != nil {
@@ -1525,12 +1517,6 @@ private struct GalleryPhotoDetailView: View {
                     }
                 }
             }
-            toolbarButton(icon: "arrow.counterclockwise", active: false, label: "复位视图") {
-                zoom = 1
-                pinchStartZoom = 1
-                showingPrimaryOriginal = false
-                showingSubwindow = false
-            }
             if showingPrimaryOriginal || showingSubwindow {
                 Button {
                     showingPrimaryOriginal = false
@@ -1549,7 +1535,7 @@ private struct GalleryPhotoDetailView: View {
             }
         }
         .padding(5)
-        .liquidGlassCapsule(prominence: 1)
+        .liquidGlassCapsule(prominence: 1, interactive: true)
     }
 
     private func toolbarButton(icon: String, active: Bool, label: String, action: @escaping () -> Void) -> some View {
@@ -1592,20 +1578,8 @@ private struct GalleryPhotoDetailView: View {
             .clipped()
     }
 
-    private func edgeButton(systemName: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 32, height: 56)
-                .contentShape(Rectangle())
-                .liquidGlassCapsule(prominence: 0.8, interactive: true)
-        }
-        .buttonStyle(.plain)
-    }
-
-    /// Reference-style translucent capsule: circular preview, short date, real EXIF
-    /// (mm / f/ / ISO), hairline divider and compact region-frame action. Pure clear glass, zero tint.
+    /// CleanDetailScan v49: pure bottom info capsule (thumbnail, date, real EXIF) on interactive
+    /// Liquid Glass. No viewfinder crop frame, no fullscreen icon, no grey button fill.
     private var infoCapsule: some View {
         HStack(spacing: 10) {
             ZStack {
@@ -1634,71 +1608,13 @@ private struct GalleryPhotoDetailView: View {
                     .lineLimit(1)
             }
 
-            Spacer(minLength: 4)
-
-            Rectangle()
-                .fill(Color.white.opacity(0.28))
-                .frame(width: 1, height: 26)
-                .allowsHitTesting(false)
-
-            if cropSelectMode {
-                HStack(spacing: 6) {
-                    Button {
-                        HapticFeedback.play(.button)
-                        cancelCropSelection()
-                    } label: {
-                        Text("取消")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 10)
-                            .frame(height: 28)
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        HapticFeedback.play(.button)
-                        saveCroppedSelection()
-                    } label: {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.black)
-                            .frame(width: 30, height: 28)
-                            .background(
-                                Color.white.opacity(cropRectNorm == nil ? 0.4 : 1),
-                                in: Capsule()
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(cropRectNorm == nil)
-                    .accessibilityLabel("保存框选画面")
-                }
-            } else {
-                Button {
-                    HapticFeedback.play(.button)
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        zoom = 1
-                        pinchStartZoom = 1
-                        cropRectNorm = nil
-                        cropSelectMode = true
-                    }
-                } label: {
-                    Image(systemName: "viewfinder")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 38, height: 28)
-                        .background(Color.white.opacity(0.14), in: Capsule())
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("框选画面局部")
-            }
+            Spacer(minLength: 8)
         }
         .padding(.leading, 8)
-        .padding(.trailing, 8)
+        .padding(.trailing, 14)
         .padding(.vertical, 6)
         .frame(maxWidth: 340)
-        .liquidGlassCapsule(prominence: 1)
+        .liquidGlassCapsule(prominence: 1, interactive: true)
     }
 
     private var displayedBaseImage: UIImage? {
