@@ -76,6 +76,7 @@ def main():
     apply_cached("p52_*.b64", os.path.join(ROOT, "DualCam", "Spatial", "SpatialLiveCapture.swift"), "ObjectLockStudio v52: single-object lock, 360 orbit ring, solid-color backdrop", "52_object_lock_360_solid_bg")
     apply_cached("p53_*.b64", os.path.join(ROOT, "DualCam", "Spatial", "SpatialLiveCapture.swift"), "SolidBgTypeCheck v53: explicit CIFilter outputImage unwrap", "53_solid_bg_ciimage_typecheck_fix")
     apply_cached("p54_*.b64", os.path.join(ROOT, "DualCam", "UI", "CreativeGalleryView.swift"), "GalleryDelete v54: bottom liquid-glass delete confirm", "54_panel_dock_and_gallery_delete")
+    apply_cached("p55_*.b64", os.path.join(ROOT, "DualCam", "UI", "LiquidGlass.swift"), "UnifiedLiquidGlass v55: legible flat fill", "55_unified_liquid_glass")
 
 
 if __name__ == "__main__":
