@@ -58,6 +58,7 @@ def main():
     apply_cached("p39_*.b64", os.path.join(ROOT, "DualCam", "Spatial", "SpatialLiveCapture.swift"), "SpatialGalleryLink v39: remy guided 3d capture", "39_spatial_gallery_link")
     apply_cached("p40_*.b64", os.path.join(ROOT, "DualCam", "Spatial", "SplatOffscreenRenderer.swift"), "SpatialGalleryLink v40-fix1: swiftui import and r709 color string fix", "40_spatial_swiftui_color_fix")
     apply_cached("p41_*.b64", os.path.join(ROOT, "DualCam", "Streaming", "NetworkMonitorService.swift"), "SpatialGalleryLink v41-fix2: packet label order fix", "41_monitor_packet_order_fix")
+    apply_cached("p42_*.b64", CAMERA, "IQMax v42: wide-color P3 stills with EXIF and lossless native passthrough", "42_iqmax_smoothpull_gallery")
 
 
 if __name__ == "__main__":
