@@ -539,13 +539,14 @@ final class NetworkMonitorService: ObservableObject {
             for: Data("init|".utf8) + pubA + nonceA,
             using: resumeKey
         ))
+        // SpatialGalleryLink v41-fix2: packet label order fix
         send(Packet(
             type: "resume-init",
-            version: Self.protocolVersion,
             deviceName: localDeviceName,
             publicKey: pubA,
             nonce: nonceA,
-            payload: proof
+            payload: proof,
+            version: Self.protocolVersion
         ))
     }
 
