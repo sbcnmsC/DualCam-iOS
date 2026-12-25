@@ -2,17 +2,88 @@ import AVFoundation
 import Combine
 import CoreVideo
 import Foundation
+import QuartzCore
 import WebRTC
+
+// WebRTCSelfHeal v39: quality presets, live telemetry, ICE self-healing and clean renegotiation.
+
+enum MonitorQualityPreset: String, CaseIterable, Identifiable {
+    case smooth = "流畅"
+    case balanced = "均衡"
+    case clear = "高清"
+
+    var id: String { rawValue }
+
+    var longEdge: Int {
+        switch self {
+        case .smooth: return 960
+        case .balanced: return 1280
+        case .clear: return 1920
+        }
+    }
+
+    var fpsCap: Int {
+        switch self {
+        case .smooth: return 24
+        case .balanced: return 30
+        case .clear: return 30
+        }
+    }
+
+    var maximumBitrateBps: Int {
+        switch self {
+        case .smooth: return 2_500_000
+        case .balanced: return 5_000_000
+        case .clear: return 9_000_000
+        }
+    }
+
+    var startBitrateKbps: Int {
+        switch self {
+        case .smooth: return 1_400
+        case .balanced: return 3_000
+        case .clear: return 5_000
+        }
+    }
+
+    var minimumBitrateKbps: Int {
+        switch self {
+        case .smooth: return 300
+        case .balanced: return 600
+        case .clear: return 1_000
+        }
+    }
+}
+
+struct MonitorStreamMetrics: Equatable {
+    var fps: Double = 0
+    var bitrateMbps: Double = 0
+    var rttMs: Double? = nil
+    var resolutionText: String = ""
+}
 
 /// WebRTC media plane. Only the already-composited DualCam preview is sent.
 /// Uses direct LAN candidates plus public STUN discovery; no TURN relay or cloud media server is used.
 final class LiveMonitorRTCService: NSObject, ObservableObject {
     @Published private(set) var remoteVideoTrack: RTCVideoTrack?
     @Published private(set) var statusText = "等待安全配对"
+    @Published private(set) var qualityPreset: MonitorQualityPreset = .balanced
+    @Published private(set) var metrics = MonitorStreamMetrics()
+    @Published private(set) var isRecovering = false
 
     var onSignal: ((Data) -> Void)?
     var onPeerStopped: (() -> Void)?
     var onRemoteCommand: ((String, [String: String]?) -> Void)?
+
+    /// Updated on main thread by WirelessMonitorSession; auto-offer recovery pauses while signalling is offline.
+    var isSignallingOnline = true {
+        didSet {
+            if isSignallingOnline && !oldValue && pendingAutoRecovery {
+                pendingAutoRecovery = false
+                DispatchQueue.main.async { [weak self] in self?.recoverAfterSignallingReconnect() }
+            }
+        }
+    }
 
     private static let factory: RTCPeerConnectionFactory = {
         RTCInitializeSSL()
@@ -23,9 +94,6 @@ final class LiveMonitorRTCService: NSObject, ObservableObject {
     }()
 
     private let frameQueue = DispatchQueue(label: "com.dualcam.monitor.frames", qos: .userInteractive)
-    // frameLock guards the frame path shared by the camera queue (push), frameQueue (drain) and the
-    // main thread (start/stop): latestFrame, isDrainingFrames, lastQueuedPTS, isSending,
-    // videoSource, frameCapturer and lastAdaptedSize.
     private let frameLock = NSLock()
     private var latestFrame: CompositedFrameSource.Frame?
     private var isDrainingFrames = false
@@ -34,17 +102,10 @@ final class LiveMonitorRTCService: NSObject, ObservableObject {
     private var videoSource: RTCVideoSource?
     private var frameCapturer: CompositedVideoCapturer?
     private var lastAdaptedSize = CGSize.zero
-    /// Keep mobile-to-mobile monitoring within a sustainable hardware-encoder budget.
-    /// 1080p-class output at 30 fps is substantially easier to encode/decode than 60 fps,
-    /// while WebRTC's congestion controller can vary bitrate between these bounds.
-    private let maximumStreamingLongEdge = 1920
-    private let streamingFrameRate = 30
-    private let streamingMaximumBitrateBps = 8_000_000
-    private let streamingStartBitrateKbps = 4_000
-    private let streamingMinimumBitrateKbps = 1_000
+    private var activePreset: MonitorQualityPreset = .balanced
     private static let maxPendingRemoteCandidates = 128
 
-    // Everything below is main-thread only. WebRTC completion handlers hop back to main first.
+    // Main-thread only state. WebRTC completion handlers hop to main first.
     private var peerConnection: RTCPeerConnection?
     private var localVideoTrack: RTCVideoTrack?
     private var hasRemoteDescription = false
@@ -52,7 +113,16 @@ final class LiveMonitorRTCService: NSObject, ObservableObject {
     private var isReceivingEnabled = false
     private var pendingOffer: Signal?
     private var announcedConnected = false
+    private var hasPlayedConnectedHaptic = false
     private var statsProbeGeneration = 0
+    private var disconnectWorkItem: DispatchWorkItem?
+    private var lastAutoRecoverUptime: TimeInterval = 0
+    private var pendingAutoRecovery = false
+
+    // Telemetry baselines (main thread only).
+    private var statsSampleTime: Double = 0
+    private var statsByteCounter: Int = 0
+    private var statsFrameCounter: Int = 0
 
     private struct Signal: Codable {
         let type: String
@@ -65,37 +135,62 @@ final class LiveMonitorRTCService: NSObject, ObservableObject {
         var payload: [String: String]? = nil
     }
 
+    private var isSendingNow: Bool {
+        frameLock.lock()
+        defer { frameLock.unlock() }
+        return isSending
+    }
+
+    // MARK: - Sending & quality presets
+
     func startSending() {
+        assertMainThread()
+        hasPlayedConnectedHaptic = false
         guard peerConnection == nil else { return }
-        guard let pc = makePeerConnection() else {
-            updateStatus("无法创建视频连接")
-            return
-        }
 
         let source = Self.factory.videoSource()
         let capturer = CompositedVideoCapturer(delegate: source)
-        let track = Self.factory.videoTrack(with: source, trackId: "dualcam-composite")
-        pc.add(track, streamIds: ["dualcam-stream"])
         frameLock.lock()
         videoSource = source
         frameCapturer = capturer
         isSending = true
+        activePreset = qualityPreset
         frameLock.unlock()
-        localVideoTrack = track
-        updateStatus("正在建立局域网视频连接…")
 
+        startSenderPeerConnection(with: source, announceStatus: "正在建立局域网视频连接…")
+    }
+
+    private func startSenderPeerConnection(with source: RTCVideoSource, announceStatus: String?) {
+        assertMainThread()
+        statsProbeGeneration += 1
+        disconnectWorkItem?.cancel()
+        disconnectWorkItem = nil
+        closePeerConnection()
+        pendingRemoteCandidates.removeAll()
+        hasRemoteDescription = false
+        announcedConnected = false
+
+        guard let pc = makePeerConnection() else {
+            updateStatus("无法创建视频连接")
+            return
+        }
+        let track = Self.factory.videoTrack(with: source, trackId: "dualcam-composite-\(UUID().uuidString.prefix(6))")
+        pc.add(track, streamIds: ["dualcam-stream"])
+        localVideoTrack = track
+        if let announceStatus { updateStatus(announceStatus) } else { updateStatus("正在恢复视频连接…") }
+        createAndSendOffer(on: pc)
+    }
+
+    private func createAndSendOffer(on pc: RTCPeerConnection) {
+        assertMainThread()
         let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
         pc.offer(for: constraints) { [weak self, weak pc] description, error in
-            // WebRTC calls back on its signalling thread. Hop to main and make sure this is still
-            // the live connection: after stop() an old offer must never reach the peer.
             DispatchQueue.main.async {
                 guard let self, let pc, self.peerConnection === pc else { return }
                 guard let description else {
                     self.updateStatus("生成视频请求失败：\(error?.localizedDescription ?? "未知错误")")
                     return
                 }
-                // LibWebRTC in the bundled SDK doesn't expose RTCRtpSender.setParameters.
-                // Use its supported SDP bitrate hints while retaining the bounded source output below.
                 let tunedSDP = self.addVideoBitrateHints(to: description.sdp)
                 let tunedDescription = RTCSessionDescription(type: .offer, sdp: tunedSDP)
                 pc.setLocalDescription(tunedDescription) { [weak self, weak pc] error in
@@ -112,11 +207,10 @@ final class LiveMonitorRTCService: NSObject, ObservableObject {
         }
     }
 
-    /// Give WebRTC a practical mobile-Wi-Fi bitrate envelope. The controller can reduce
-    /// bitrate under loss/congestion instead of trying to sustain a 6–12 Mbps stream.
     private func addVideoBitrateHints(to sdp: String) -> String {
         let lines = sdp.components(separatedBy: "\r\n")
-        let maxKbps = streamingMaximumBitrateBps / 1_000
+        let preset = qualityPreset
+        let maxKbps = preset.maximumBitrateBps / 1_000
         var output: [String] = []
         var inVideoSection = false
         var addedBandwidth = false
@@ -132,8 +226,8 @@ final class LiveMonitorRTCService: NSObject, ObservableObject {
 
             var line = rawLine
             if inVideoSection, line.hasPrefix("a=fmtp:"), !line.contains("x-google-max-bitrate=") {
-                line += ";x-google-start-bitrate=\(streamingStartBitrateKbps)" +
-                        ";x-google-min-bitrate=\(streamingMinimumBitrateKbps)" +
+                line += ";x-google-start-bitrate=\(preset.startBitrateKbps)" +
+                        ";x-google-min-bitrate=\(preset.minimumBitrateKbps)" +
                         ";x-google-max-bitrate=\(maxKbps)"
             }
             output.append(line)
@@ -149,13 +243,34 @@ final class LiveMonitorRTCService: NSObject, ObservableObject {
         return output.joined(separator: "\r\n")
     }
 
+    func setQualityPreset(_ preset: MonitorQualityPreset) {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { [weak self] in self?.setQualityPreset(preset) }
+            return
+        }
+        guard qualityPreset != preset else { return }
+        qualityPreset = preset
+        frameLock.lock()
+        activePreset = preset
+        lastAdaptedSize = .zero
+        let sending = isSending
+        frameLock.unlock()
+
+        // Resolution & fps adapt instantly via adaptOutputFormat; update SDP bitrate hints seamlessly.
+        if sending, let pc = peerConnection, isSignallingOnline, localVideoTrack != nil {
+            createAndSendOffer(on: pc)
+        }
+    }
+
     func startReceiving() {
+        assertMainThread()
         isReceivingEnabled = true
+        hasPlayedConnectedHaptic = false
         if let offer = pendingOffer {
             pendingOffer = nil
             handleOffer(offer)
         } else {
-            updateStatus("已准备接收画面；请在发送端启动传输")
+            updateStatus("已准备接收画面，等待发送端共享")
         }
     }
 
@@ -167,11 +282,10 @@ final class LiveMonitorRTCService: NSObject, ObservableObject {
             frameLock.unlock()
             return
         }
-        // Cap source submissions at approximately 30 fps. This avoids feeding duplicate
-        // 60 fps camera work into the mobile encoder when the negotiated stream is 30 fps.
+        let fpsCap = max(activePreset.fpsCap, 15)
         if frame.presentationTime.isValid, lastQueuedPTS.isValid {
             let delta = CMTimeGetSeconds(CMTimeSubtract(frame.presentationTime, lastQueuedPTS))
-            if delta >= 0, delta < (0.8 / 30.0) {
+            if delta >= 0, delta < (0.8 / Double(fpsCap)) {
                 frameLock.unlock()
                 return
             }
@@ -194,11 +308,12 @@ final class LiveMonitorRTCService: NSObject, ObservableObject {
         let sending = isSending
         let source = videoSource
         let capturer = frameCapturer
+        let preset = activePreset
         var needsAdapt = false
         var targetSize = CGSize.zero
         if let frame {
             let inputSize = CGSize(width: frame.width, height: frame.height)
-            let scale = min(1.0, CGFloat(maximumStreamingLongEdge) / max(inputSize.width, inputSize.height))
+            let scale = min(1.0, CGFloat(preset.longEdge) / max(inputSize.width, inputSize.height))
             let targetWidth = max(2, Int((inputSize.width * scale / 2).rounded() * 2))
             let targetHeight = max(2, Int((inputSize.height * scale / 2).rounded() * 2))
             targetSize = CGSize(width: targetWidth, height: targetHeight)
@@ -214,7 +329,7 @@ final class LiveMonitorRTCService: NSObject, ObservableObject {
                 source.adaptOutputFormat(
                     toWidth: Int32(targetSize.width),
                     height: Int32(targetSize.height),
-                    fps: Int32(streamingFrameRate)
+                    fps: Int32(preset.fpsCap)
                 )
             }
             capturer.capture(pixelBuffer: frame.pixelBuffer, presentationTime: frame.presentationTime)
@@ -229,20 +344,29 @@ final class LiveMonitorRTCService: NSObject, ObservableObject {
         }
     }
 
+    // MARK: - Signalling
+
     func handleSignal(_ data: Data) {
         guard let signal = try? JSONDecoder().decode(Signal.self, from: data) else { return }
         switch signal.type {
         case "offer":
+            if !Thread.isMainThread {
+                DispatchQueue.main.async { [weak self] in self?.handleSignal(data) }
+                return
+            }
             guard isReceivingEnabled else {
                 pendingOffer = signal
-                updateStatus("对端已发起视频请求，点击“接收画面”")
+                updateStatus("对端已发起视频请求，点击接收画面")
                 return
             }
             handleOffer(signal)
         case "answer":
+            if !Thread.isMainThread {
+                DispatchQueue.main.async { [weak self] in self?.handleSignal(data) }
+                return
+            }
             guard let sdp = signal.sdp, let pc = peerConnection else { return }
             pc.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: sdp)) { [weak self, weak pc] error in
-                // WebRTC calls this on its signalling thread; connection state is main-thread only.
                 DispatchQueue.main.async {
                     guard let self, let pc, self.peerConnection === pc else { return }
                     if let error {
@@ -255,14 +379,15 @@ final class LiveMonitorRTCService: NSObject, ObservableObject {
                 }
             }
         case "candidate":
+            if !Thread.isMainThread {
+                DispatchQueue.main.async { [weak self] in self?.handleSignal(data) }
+                return
+            }
             guard let candidate = signal.candidate, let line = signal.sdpMLineIndex else { return }
             let remote = RTCIceCandidate(sdp: candidate, sdpMLineIndex: line, sdpMid: signal.sdpMid)
             if hasRemoteDescription {
-                peerConnection?.add(remote, completionHandler: { [weak self] error in
-                    if let error { self?.updateStatus("添加网络候选失败：\(error.localizedDescription)") }
-                })
+                peerConnection?.add(remote, completionHandler: { _ in })
             } else if pendingRemoteCandidates.count < Self.maxPendingRemoteCandidates {
-                // Bounded: a real session produces a handful; never let a peer grow this without limit.
                 pendingRemoteCandidates.append(remote)
             }
         case "control":
@@ -270,30 +395,31 @@ final class LiveMonitorRTCService: NSObject, ObservableObject {
             let payload = signal.payload
             DispatchQueue.main.async { self.onRemoteCommand?(command, payload) }
         case "stop":
-            stop()
-            DispatchQueue.main.async { self.onPeerStopped?() }
+            DispatchQueue.main.async {
+                self.stop()
+                self.onPeerStopped?()
+            }
         default:
             break
         }
     }
 
     func reportSignallingFailure(_ message: String) {
-        updateStatus("信令发送失败：\(message)")
+        updateStatus("信令重连中…")
     }
 
-    /// Sends a small typed control message through the already paired signalling channel.
-    /// Payload values are strings so they remain stable across app versions and easy to validate.
     func sendRemoteCommand(_ command: String, payload: [String: String]? = nil) {
         send(Signal(type: "control", command: command, payload: payload))
     }
 
     func stopAndNotifyPeer() {
+        assertMainThread()
         send(Signal(type: "stop"))
         stop()
     }
 
     func stop() {
-        // Stop the frame path first (under the lock the camera/frame queues use), then tear down WebRTC.
+        assertMainThread()
         frameLock.lock()
         isSending = false
         videoSource = nil
@@ -303,37 +429,97 @@ final class LiveMonitorRTCService: NSObject, ObservableObject {
         latestFrame = nil
         frameLock.unlock()
 
+        disconnectWorkItem?.cancel()
+        disconnectWorkItem = nil
         isReceivingEnabled = false
+        pendingAutoRecovery = false
+        isRecovering = false
         pendingOffer = nil
-        peerConnection?.delegate = nil
-        peerConnection?.close()
-        peerConnection = nil
+        closePeerConnection()
         localVideoTrack = nil
         remoteVideoTrack = nil
         pendingRemoteCandidates.removeAll()
         hasRemoteDescription = false
         announcedConnected = false
         statsProbeGeneration += 1
+        metrics = MonitorStreamMetrics()
         updateStatus("视频已停止")
     }
 
+    /// Full manual/automatic reconnect requested by user or peer's "restart-video" command.
+    func rebuildSenderPeerConnection() {
+        assertMainThread()
+        guard isSendingNow else { return }
+        frameLock.lock()
+        let source = videoSource
+        frameLock.unlock()
+        let resolvedSource = source ?? Self.factory.videoSource()
+        if source == nil {
+            let capturer = CompositedVideoCapturer(delegate: resolvedSource)
+            frameLock.lock()
+            videoSource = resolvedSource
+            frameCapturer = capturer
+            isSending = true
+            frameLock.unlock()
+        }
+        isRecovering = true
+        startSenderPeerConnection(with: resolvedSource, announceStatus: nil)
+    }
+
+    func recoverAfterSignallingReconnect() {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { [weak self] in self?.recoverAfterSignallingReconnect() }
+            return
+        }
+        guard isSignallingOnline else {
+            pendingAutoRecovery = true
+            return
+        }
+        if isSendingNow {
+            rebuildSenderPeerConnection()
+        } else if isReceivingEnabled {
+            isRecovering = true
+            updateStatus("信令已恢复，正在重连画面…")
+            sendRemoteCommand("restart-video")
+        }
+    }
+
+    func recoverReceiverByRequestingOffer() {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { [weak self] in self?.recoverReceiverByRequestingOffer() }
+            return
+        }
+        guard isReceivingEnabled else { return }
+        if isSignallingOnline {
+            sendRemoteCommand("restart-video")
+        }
+        statsProbeGeneration += 1
+        disconnectWorkItem?.cancel()
+        disconnectWorkItem = nil
+        closePeerConnection()
+        pendingRemoteCandidates.removeAll()
+        hasRemoteDescription = false
+        isRecovering = true
+        updateStatus("正在请求对端重新发送画面…")
+    }
+
     private func handleOffer(_ signal: Signal) {
+        assertMainThread()
         guard let sdp = signal.sdp else { return }
-        let queuedCandidates = pendingRemoteCandidates
+        // Never carry ICE candidates from a previous offer generation into the new peer connection.
+        statsProbeGeneration += 1
+        disconnectWorkItem?.cancel()
+        disconnectWorkItem = nil
         closePeerConnection()
         isReceivingEnabled = true
-        pendingRemoteCandidates = queuedCandidates
+        pendingRemoteCandidates.removeAll()
+        hasRemoteDescription = false
 
         guard let pc = makePeerConnection() else {
             updateStatus("无法创建接收端连接")
             return
         }
-        pendingRemoteCandidates = queuedCandidates
-        // The incoming offer already contains the sender's video m-line.
-        // Let setRemoteDescription create/match its receiver transceiver; adding a second
-        // recvOnly transceiver here can produce an unmatched m-line and a connected-but-black view.
         pc.setRemoteDescription(RTCSessionDescription(type: .offer, sdp: sdp)) { [weak self, weak pc] error in
-            // WebRTC calls this on its signalling thread; connection state is main-thread only.
             DispatchQueue.main.async {
                 guard let self, let pc, self.peerConnection === pc else { return }
                 if let error {
@@ -370,9 +556,6 @@ final class LiveMonitorRTCService: NSObject, ObservableObject {
 
     private func makePeerConnection() -> RTCPeerConnection? {
         let configuration = RTCConfiguration()
-        // Keep direct LAN candidates, but also gather server-reflexive candidates.
-        // Secure pairing/signalling can succeed even when WebRTC media cannot traverse
-        // the network path; STUN helps when local-network paths are insufficient.
         configuration.iceServers = [
             RTCIceServer(urlStrings: ["stun:stun.l.google.com:19302"]),
             RTCIceServer(urlStrings: ["stun:stun1.l.google.com:19302"])
@@ -386,11 +569,14 @@ final class LiveMonitorRTCService: NSObject, ObservableObject {
         peerConnection = pc
         pc.delegate = self
         hasRemoteDescription = false
-        remoteVideoTrack = nil
+        statsSampleTime = 0
+        statsByteCounter = 0
+        statsFrameCounter = 0
         return pc
     }
 
     private func closePeerConnection() {
+        statsProbeGeneration += 1
         peerConnection?.delegate = nil
         peerConnection?.close()
         peerConnection = nil
@@ -401,9 +587,7 @@ final class LiveMonitorRTCService: NSObject, ObservableObject {
         let queued = pendingRemoteCandidates
         pendingRemoteCandidates.removeAll()
         for candidate in queued {
-            pc.add(candidate, completionHandler: { [weak self] error in
-                if let error { self?.updateStatus("添加网络候选失败：\(error.localizedDescription)") }
-            })
+            pc.add(candidate, completionHandler: { _ in })
         }
     }
 
@@ -412,14 +596,18 @@ final class LiveMonitorRTCService: NSObject, ObservableObject {
             DispatchQueue.main.async {
                 track.isEnabled = true
                 self.remoteVideoTrack = track
-                self.updateStatus("已建立远端视频轨道，等待画面帧…")
             }
         }
     }
 
-    /// Diagnose black screens at the media layer instead of treating ICE connectivity as video success.
-    /// RTCStatistics exposes inbound RTP byte/frame counters; the generation token prevents stale
-    /// callbacks from an old peer connection overwriting the current session's status.
+    private func assertMainThread() {
+        if !Thread.isMainThread {
+            assertionFailure("LiveMonitorRTCService state mutation must run on main thread")
+        }
+    }
+
+    // MARK: - Telemetry & self-healing
+
     private func startStatsProbe(for connection: RTCPeerConnection?) {
         guard let connection else { return }
         statsProbeGeneration += 1
@@ -433,30 +621,139 @@ final class LiveMonitorRTCService: NSObject, ObservableObject {
                 DispatchQueue.main.async {
                     guard self.statsProbeGeneration == generation,
                           self.peerConnection === connection else { return }
-
-                    let inboundVideo = report.statistics.values.first { item in
-                        item.type == "inbound-rtp" &&
-                        ((item.values["kind"] as? String) == "video" ||
-                         (item.values["mediaType"] as? String) == "video")
-                    }
-                    if let inboundVideo {
-                        let bytes = (inboundVideo.values["bytesReceived"] as? NSNumber)?.intValue ?? 0
-                        let decoded = (inboundVideo.values["framesDecoded"] as? NSNumber)?.intValue ?? 0
-                        if decoded > 0 {
-                            self.updateStatus("已收到并解码视频帧，等待画面显示…")
-                        } else if bytes > 0 {
-                            self.updateStatus("已收到视频数据，但尚未成功解码；请重新开始共享")
-                        } else {
-                            self.updateStatus("网络已连接，但暂未收到视频数据；请确认发送端正在共享")
-                        }
-                    } else {
-                        self.updateStatus("网络已连接，正在等待视频接收通道…")
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { poll() }
+                    self.consumeStatsReport(report)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { poll() }
                 }
             }
         }
         poll()
+    }
+
+    private func consumeStatsReport(_ report: RTCStatisticsReport) {
+        let now = CACurrentMediaTime()
+        let inboundVideo = report.statistics.values.first { item in
+            item.type == "inbound-rtp" &&
+            ((item.values["kind"] as? String) == "video" ||
+             (item.values["mediaType"] as? String) == "video")
+        }
+        let outboundVideo = report.statistics.values.first { item in
+            item.type == "outbound-rtp" &&
+            ((item.values["kind"] as? String) == "video" ||
+             (item.values["mediaType"] as? String) == "video")
+        }
+
+        var next = metrics
+        var reportedMediaHealthy = false
+
+        if let inboundVideo {
+            let bytes = (inboundVideo.values["bytesReceived"] as? NSNumber)?.intValue ?? 0
+            let decoded = (inboundVideo.values["framesDecoded"] as? NSNumber)?.intValue ?? 0
+            let fpsStat = (inboundVideo.values["framesPerSecond"] as? NSNumber)?.doubleValue
+            let width = (inboundVideo.values["frameWidth"] as? NSNumber)?.intValue ?? 0
+            let height = (inboundVideo.values["frameHeight"] as? NSNumber)?.intValue ?? 0
+
+            if statsSampleTime > 0, now > statsSampleTime, statsByteCounter > 0, bytes >= statsByteCounter {
+                let elapsed = now - statsSampleTime
+                next.bitrateMbps = Double(bytes - statsByteCounter) * 8.0 / elapsed / 1_000_000.0
+                if let fpsStat, fpsStat > 0 {
+                    next.fps = fpsStat
+                } else if decoded >= statsFrameCounter {
+                    next.fps = Double(decoded - statsFrameCounter) / elapsed
+                }
+            }
+            statsSampleTime = now
+            statsByteCounter = bytes
+            statsFrameCounter = decoded
+
+            if width > 0, height > 0 {
+                next.resolutionText = "\(width)×\(height)"
+            }
+            if decoded > 0 {
+                reportedMediaHealthy = true
+                isRecovering = false
+                updateStatus("实时画面已连接")
+            } else if bytes > 0 {
+                updateStatus("已收到视频数据，正在解码画面…")
+            } else if !isRecovering {
+                updateStatus("已连接，等待对端发送画面…")
+            }
+        } else if let outboundVideo {
+            let bytes = (outboundVideo.values["bytesSent"] as? NSNumber)?.intValue ?? 0
+            let sentFrames = (outboundVideo.values["framesEncoded"] as? NSNumber)?.intValue ?? 0
+            let fpsStat = (outboundVideo.values["framesPerSecond"] as? NSNumber)?.doubleValue
+            if statsSampleTime > 0, now > statsSampleTime, bytes >= statsByteCounter {
+                let elapsed = now - statsSampleTime
+                next.bitrateMbps = Double(bytes - statsByteCounter) * 8.0 / elapsed / 1_000_000.0
+                if let fpsStat, fpsStat > 0 {
+                    next.fps = fpsStat
+                } else if sentFrames >= statsFrameCounter {
+                    next.fps = Double(sentFrames - statsFrameCounter) / elapsed
+                }
+            }
+            statsSampleTime = now
+            statsByteCounter = bytes
+            statsFrameCounter = sentFrames
+            if bytes > 0 {
+                reportedMediaHealthy = true
+                isRecovering = false
+                updateStatus("正在共享实时画面")
+            }
+        }
+
+        // Round-trip time from the nominated/succeeded candidate pair.
+        let pair = report.statistics.values.first { item in
+            guard item.type == "candidate-pair" else { return false }
+            let state = item.values["state"] as? String
+            let nominated = (item.values["nominated"] as? NSNumber)?.boolValue ?? false
+            return nominated || state == "succeeded"
+        }
+        if let rtt = (pair?.values["currentRoundTripTime"] as? NSNumber)?.doubleValue, rtt >= 0 {
+            next.rttMs = rtt * 1000.0
+        }
+
+        metrics = next
+        if reportedMediaHealthy {
+            disconnectWorkItem?.cancel()
+            disconnectWorkItem = nil
+            lastAutoRecoverUptime = 0
+        }
+    }
+
+    private func scheduleDisconnectRecovery(for connection: RTCPeerConnection) {
+        disconnectWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self, weak connection] in
+            guard let self, let connection, self.peerConnection === connection else { return }
+            self.recoverConnectionNow()
+        }
+        disconnectWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5.0, execute: work)
+    }
+
+    private func recoverConnectionNow() {
+        assertMainThread()
+        guard isSignallingOnline else {
+            pendingAutoRecovery = true
+            isRecovering = true
+            updateStatus("等待信令自动重连…")
+            return
+        }
+        // Rate-limit automatic recoveries to at most once every 3 seconds.
+        let now = CACurrentMediaTime()
+        if lastAutoRecoverUptime > 0, now - lastAutoRecoverUptime < 3.0 {
+            let wait = 3.1 - (now - lastAutoRecoverUptime)
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+                self?.recoverConnectionNow()
+            }
+            return
+        }
+        lastAutoRecoverUptime = now
+        isRecovering = true
+
+        if isSendingNow {
+            rebuildSenderPeerConnection()
+        } else if isReceivingEnabled {
+            recoverReceiverByRequestingOffer()
+        }
     }
 
     private func send(_ signal: Signal) {
@@ -465,20 +762,23 @@ final class LiveMonitorRTCService: NSObject, ObservableObject {
     }
 
     private func updateStatus(_ value: String) {
-        DispatchQueue.main.async { self.statusText = value }
+        DispatchQueue.main.async {
+            if self.statusText != value { self.statusText = value }
+        }
     }
 
-    /// Tactile confirmation when the live link comes up or drops. Fires once per transition, so
-    /// the repeated `.connected` / `.completed` ICE states don't buzz twice.
     private func announceConnection(connected: Bool, hapticOnLoss: Bool = false) {
         DispatchQueue.main.async {
             if connected {
                 guard !self.announcedConnected else { return }
                 self.announcedConnected = true
-                HapticFeedback.play(.success)
+                if !self.hasPlayedConnectedHaptic {
+                    self.hasPlayedConnectedHaptic = true
+                    HapticFeedback.play(.success)
+                }
             } else {
                 self.announcedConnected = false
-                if hapticOnLoss { HapticFeedback.play(.error) }
+                if hapticOnLoss && !self.isRecovering { HapticFeedback.play(.error) }
             }
         }
     }
@@ -504,40 +804,44 @@ extension LiveMonitorRTCService: RTCPeerConnectionDelegate {
             DispatchQueue.main.async {
                 track.isEnabled = true
                 self.remoteVideoTrack = track
-                self.updateStatus("收到远端视频轨道，正在显示合成画面…")
             }
         }
     }
     func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {
-        DispatchQueue.main.async { self.remoteVideoTrack = nil }
+        DispatchQueue.main.async {
+            // Ignore stale stream removals from a superseded peer connection.
+            guard self.peerConnection === peerConnection else { return }
+            self.remoteVideoTrack = nil
+        }
     }
     func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {}
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
-        // Delegate callbacks arrive on WebRTC's signalling thread, but connection state and the
-        // stats-probe generation are main-thread only.
         DispatchQueue.main.async {
             guard self.peerConnection === peerConnection else { return }
             switch newState {
             case .connected, .completed:
-                // ICE only proves that a network path exists; it does not prove that video RTP
-                // is arriving or that the receiver can decode/render it. Keep the UI truthful.
-                self.updateStatus("网络通道已建立，正在检查视频数据…")
+                self.disconnectWorkItem?.cancel()
+                self.disconnectWorkItem = nil
+                self.updateStatus("网络通道已建立，正在传输画面…")
                 self.announceConnection(connected: true)
                 self.startStatsProbe(for: peerConnection)
-            case .checking:
+            case .checking, .new:
                 self.updateStatus("正在连接设备…")
             case .disconnected:
-                self.updateStatus("视频连接暂时中断")
+                self.isRecovering = true
+                self.updateStatus("网络波动，正在尝试恢复…")
                 self.announceConnection(connected: false, hapticOnLoss: false)
+                self.scheduleDisconnectRecovery(for: peerConnection)
             case .failed:
-                // Stop polling a dead connection; it would otherwise rewrite the status every 2 s.
                 self.statsProbeGeneration += 1
-                self.updateStatus("局域网直连失败；请确认两台设备在同一 Wi-Fi，且路由器未隔离客户端")
+                self.isRecovering = true
+                self.updateStatus("直连中断，正在自动重连…")
                 self.announceConnection(connected: false, hapticOnLoss: true)
+                self.recoverConnectionNow()
             case .closed:
                 self.statsProbeGeneration += 1
-                self.updateStatus("视频连接已关闭")
-                self.announceConnection(connected: false, hapticOnLoss: false)
+                self.disconnectWorkItem?.cancel()
+                self.disconnectWorkItem = nil
             default:
                 break
             }
@@ -555,7 +859,6 @@ extension LiveMonitorRTCService: RTCPeerConnectionDelegate {
             DispatchQueue.main.async {
                 track.isEnabled = true
                 self.remoteVideoTrack = track
-                self.updateStatus("远端开始发送视频帧…")
             }
         }
     }

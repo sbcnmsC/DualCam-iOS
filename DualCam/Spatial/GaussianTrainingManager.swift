@@ -235,7 +235,11 @@ final class GaussianTrainingManager: ObservableObject {
 
             let stats = trainer.step()
             if step % previewInterval == 0 || step == iterations - 1 {
-                let image = Self.image(from: trainer.render(cameraIndex: 0))
+                let viewCount = max(dataset.numTrain, 1)
+                let strideViews = max(1, viewCount / 6)
+                let previewSlot = (step / previewInterval) % max(1, (viewCount + strideViews - 1) / strideViews)
+                let previewCamera = min(viewCount - 1, previewSlot * strideViews)
+                let image = Self.image(from: trainer.render(cameraIndex: previewCamera))
                 let freeMemory = Self.availableMemoryInMB()
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
@@ -266,6 +270,11 @@ final class GaussianTrainingManager: ObservableObject {
         let wasCancelled = cancelFlag.isCancelled
         let finalIteration = trainer.iteration
         let finalSplatCount = trainer.splatCount
+        let coverCamera = max(0, min(max(dataset.numTrain - 1, 0), dataset.numTrain / 5))
+        if let coverImage = Self.image(from: trainer.render(cameraIndex: coverCamera)),
+           let coverJPEG = coverImage.jpegData(compressionQuality: 0.88) {
+            try? coverJPEG.write(to: outputDirectory.appendingPathComponent("trained_cover.jpg"), options: .atomic)
+        }
 
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }

@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 struct SpatialSceneRecord: Codable, Hashable, Identifiable {
     let id: String
@@ -32,6 +33,7 @@ final class SpatialSceneLibrary: ObservableObject {
     static let shared = SpatialSceneLibrary()
 
     @Published private(set) var scenes: [SpatialSceneRecord] = []
+    @Published private(set) var coverVersion = 0
 
     private let defaultsKey = "DualCam.SpatialSceneLibrary.v1"
     private let queue = DispatchQueue(label: "dualcam.spatial.library", qos: .utility)
@@ -58,6 +60,10 @@ final class SpatialSceneLibrary: ObservableObject {
         sceneDirectory(for: record).appendingPathComponent(record.previewFilename)
     }
 
+    func coverURL(for record: SpatialSceneRecord) -> URL {
+        sceneDirectory(for: record).appendingPathComponent("cover.jpg")
+    }
+
     func standardPLYURL(for record: SpatialSceneRecord) -> URL? {
         guard let name = record.standardPLYFilename else { return nil }
         let url = sceneDirectory(for: record).appendingPathComponent(name)
@@ -74,6 +80,7 @@ final class SpatialSceneLibrary: ObservableObject {
         previewPLY: URL,
         standardPLY: URL? = nil,
         spz: URL? = nil,
+        gaussianCountOverride: Int? = nil,
         completion: @escaping (Result<SpatialSceneRecord, Error>) -> Void
     ) {
         queue.async { [weak self] in
@@ -134,6 +141,16 @@ final class SpatialSceneLibrary: ObservableObject {
                     }
                 }
 
+                if let gaussianCountOverride, gaussianCountOverride > 0 {
+                    gaussianCount = gaussianCountOverride
+                }
+                // Prefer a pre-rendered training cover when present.
+                let trainedCoverURL = captureFolder.appendingPathComponent("trained_cover.jpg")
+                let destCoverURL = folder.appendingPathComponent("cover.jpg")
+                if self.fileManager.fileExists(atPath: trainedCoverURL.path) {
+                    try? self.fileManager.copyItem(at: trainedCoverURL, to: destCoverURL)
+                }
+
                 let record = SpatialSceneRecord(
                     id: identifier,
                     title: "3D 场景 \(DateFormatter.localizedString(from: Date(), dateStyle: .short, timeStyle: .short))",
@@ -149,10 +166,20 @@ final class SpatialSceneLibrary: ObservableObject {
                 let metadata = try JSONEncoder().encode(record)
                 try metadata.write(to: folder.appendingPathComponent("scene.json"), options: .atomic)
 
+                let savedPreviewURL = folder.appendingPathComponent(previewName)
                 DispatchQueue.main.async {
                     self.scenes.insert(record, at: 0)
                     self.persist()
                     completion(.success(record))
+                    Task {
+                        _ = await SplatOffscreenQueue.shared.renderCoverAndSave(
+                            plyURL: savedPreviewURL,
+                            sceneDirectory: folder
+                        )
+                        await MainActor.run {
+                            self.coverVersion &+= 1
+                        }
+                    }
                 }
             } catch {
                 DispatchQueue.main.async {
@@ -199,50 +226,6 @@ final class SpatialSceneLibrary: ObservableObject {
     }
 }
 
-private struct SpatialModelBuildTransition: View {
-    @State private var isOrbiting = false
-    @State private var isBreathing = false
-
-    var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            RadialGradient(colors: [Color.white.opacity(0.12), .clear], center: .center, startRadius: 12, endRadius: 260)
-                .ignoresSafeArea()
-            VStack(spacing: 22) {
-                ZStack {
-                    Circle().stroke(Color.white.opacity(0.12), lineWidth: 1).frame(width: 116, height: 116)
-                    Circle()
-                        .trim(from: 0.08, to: 0.72)
-                        .stroke(AngularGradient(colors: [.white.opacity(0.06), .white.opacity(0.85), .white.opacity(0.12)], center: .center),
-                                style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
-                        .frame(width: 116, height: 116)
-                        .rotationEffect(.degrees(isOrbiting ? 360 : 0))
-                    Circle().trim(from: 0.18, to: 0.62)
-                        .stroke(Color.white.opacity(0.3), style: StrokeStyle(lineWidth: 1, lineCap: .round))
-                        .frame(width: 88, height: 88)
-                        .rotationEffect(.degrees(isOrbiting ? -360 : 0))
-                    Image(systemName: "cube.transparent")
-                        .font(.system(size: 38, weight: .ultraLight))
-                        .foregroundStyle(.white.opacity(0.85))
-                        .scaleEffect(isBreathing ? 1.08 : 0.92)
-                        .rotation3DEffect(.degrees(isBreathing ? 10 : -10), axis: (x: 0.5, y: 1, z: 0))
-                }
-                .shadow(color: .white.opacity(0.12), radius: 24)
-                VStack(spacing: 8) {
-                    Text("正在生成 3D 模型")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.white)
-                    ProgressView().controlSize(.small).tint(.white.opacity(0.85))
-                }
-            }
-        }
-        .onAppear {
-            withAnimation(.linear(duration: 3.4).repeatForever(autoreverses: false)) { isOrbiting = true }
-            withAnimation(.easeInOut(duration: 1.8).repeatForever(autoreverses: true)) { isBreathing = true }
-        }
-    }
-}
-
 struct SpatialCaptureResultView: View {
     let previewURL: URL
 
@@ -251,7 +234,7 @@ struct SpatialCaptureResultView: View {
     @State private var isSaving = false
     @State private var isSaved = false
     @State private var saveError: String?
-    @State private var isShowingBuildTransition = true
+    @State private var lastCoveredPLY: String = ""
 
     init(previewURL: URL) {
         self.previewURL = previewURL
@@ -268,54 +251,41 @@ struct SpatialCaptureResultView: View {
             )
             .id(selectedViewerURL)
 
-            if isShowingBuildTransition {
-                SpatialModelBuildTransition().transition(.opacity).zIndex(5)
-            }
-
-            VStack(spacing: 10) {
-                HStack {
-                    Spacer()
-                    Menu {
-                        Button("快速优化 · 1K") { startTraining(iterations: 1_000) }
-                        Button("均衡优化 · 2K") { startTraining(iterations: 2_000) }
-                        Button("高质量优化 · 4K") { startTraining(iterations: 4_000) }
-                    } label: {
-                        Label(
-                            training.isWorking ? "正在优化" : "Gaussian 优化",
-                            systemImage: training.isWorking ? "cpu" : "sparkles"
-                        )
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .background(Color.black.opacity(0.45), in: Capsule())
-                    }
-                    .disabled(training.isWorking || training.phase == .loading)
-                }
+            VStack {
                 Spacer(minLength: 0)
                 if training.isWorking {
-                    trainingProgressPanel
-                } else if case .failed(let message) = training.phase {
-                    Text(message)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.red)
-                        .padding(11)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 14))
-                } else if training.phase == .finished {
-                    Label("Gaussian 优化完成", systemImage: "checkmark.circle.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.yellow)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .background(Color.black.opacity(0.45), in: Capsule())
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    trainingProgressCard
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 92)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                } else {
+                    HStack {
+                        Menu {
+                            Button("快速 · 1K") { startTraining(iterations: 1_000) }
+                            Button("均衡 · 2K") { startTraining(iterations: 2_000) }
+                            Button("精细 · 4K") { startTraining(iterations: 4_000) }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: training.phase == .finished ? "checkmark" : "sparkles")
+                                    .font(.system(size: 14, weight: .semibold))
+                                Text(training.phase == .finished ? "已优化" : "优化")
+                                    .font(.system(size: 13, weight: .semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .frame(height: 40)
+                            .liquidGlassCapsule(prominence: 1, interactive: true)
+                        }
+                        .accessibilityLabel("Gaussian 优化")
+                        Spacer()
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 86)
                 }
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 66)
-            .padding(.bottom, 164)
         }
+        .background(Color.black.ignoresSafeArea())
+        .preferredColorScheme(.dark)
         .alert("保存 3D 场景", isPresented: Binding(
             get: { saveError != nil },
             set: { if !$0 { saveError = nil } }
@@ -328,41 +298,59 @@ struct SpatialCaptureResultView: View {
             guard let newURL else { return }
             selectedViewerURL = newURL
         }
-        .onAppear {
-            Task {
-                try? await Task.sleep(nanoseconds: 1_250_000_000)
-                withAnimation(.easeOut(duration: 0.42)) { isShowingBuildTransition = false }
-            }
-        }
+        .animation(.easeOut(duration: 0.24), value: training.isWorking)
     }
 
-    private var trainingProgressPanel: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(training.status)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(2)
-                Spacer(minLength: 8)
-                Button("停止") {
-                    training.cancelTraining()
+    private var trainingProgressCard: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.white.opacity(0.06))
+                if let preview = training.previewImage {
+                    Image(uiImage: preview)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 54, height: 54)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                } else {
+                    Image(systemName: "cube.transparent")
+                        .font(.system(size: 20, weight: .light))
+                        .foregroundStyle(.white.opacity(0.65))
                 }
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.red)
             }
-            ProgressView(value: training.progress)
-                .tint(.yellow)
-            HStack {
-                Text("\(training.iteration) / \(training.totalIterations) 步")
-                Spacer()
-                Text("\(training.availableMemoryMB) MB 可用")
+            .frame(width: 54, height: 54)
+
+            VStack(alignment: .leading, spacing: 7) {
+                Text("\(training.iteration)/\(training.totalIterations)")
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.18))
+                        Capsule()
+                            .fill(Color.white)
+                            .frame(width: max(2, geo.size.width * CGFloat(min(max(training.progress, 0), 1))))
+                    }
+                }
+                .frame(height: 2)
             }
-            .font(.system(size: 11, weight: .medium, design: .rounded))
-            .monospacedDigit()
-            .foregroundStyle(.white.opacity(0.6))
+
+            Button {
+                training.cancelTraining()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("停止优化")
         }
-        .padding(12)
-        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .liquidGlassCard(cornerRadius: 20, prominence: 1)
     }
 
     private func startTraining(iterations: Int) {
@@ -378,87 +366,238 @@ struct SpatialCaptureResultView: View {
         SpatialSceneLibrary.shared.saveScene(
             previewPLY: selectedViewerURL,
             standardPLY: training.exportedPLY,
-            spz: training.exportedSPZ
+            spz: training.exportedSPZ,
+            gaussianCountOverride: training.splatCount > 0 ? training.splatCount : nil
         ) { result in
             isSaving = false
             switch result {
-            case .success:
+            case .success(let record):
                 isSaved = true
-                HapticFeedback.play(.selection)
+                persistCoverIfAvailable(for: record)
             case .failure(let error):
                 saveError = error.localizedDescription
             }
         }
     }
-}
 
+    private func persistCoverIfAvailable(for record: SpatialSceneRecord) {
+        guard lastCoveredPLY != record.id else { return }
+        lastCoveredPLY = record.id
+        let library = SpatialSceneLibrary.shared
+        let ply = library.previewURL(for: record)
+        let dir = library.coverURL(for: record).deletingLastPathComponent()
+        Task {
+            _ = await SplatOffscreenQueue.shared.renderCoverAndSave(plyURL: ply, sceneDirectory: dir)
+        }
+    }
+}
 
 struct SpatialSceneLibraryView: View {
     let onClose: () -> Void
 
     @StateObject private var library = SpatialSceneLibrary.shared
     @State private var selectedScene: SpatialSceneRecord?
+    @State private var sceneToDelete: SpatialSceneRecord?
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 10),
+        GridItem(.flexible(), spacing: 10)
+    ]
 
     var body: some View {
-        NavigationStack {
-            Group {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            VStack(spacing: 0) {
+                HStack {
+                    Text("3D 模型")
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundStyle(.white)
+                    if !library.scenes.isEmpty {
+                        Text("\(library.scenes.count)")
+                            .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+                    Spacer()
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 40, height: 40)
+                            .contentShape(Circle())
+                            .liquidGlassCircle(prominence: 1, interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("关闭 3D 模型库")
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
+                .padding(.bottom, 12)
+
                 if library.scenes.isEmpty {
-                    ContentUnavailableView("暂无 3D 模型", systemImage: "cube.transparent")
+                    VStack(spacing: 10) {
+                        Image(systemName: "cube.transparent")
+                            .font(.system(size: 40, weight: .ultraLight))
+                            .foregroundStyle(.white.opacity(0.35))
+                        Text("暂无 3D 模型")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    List {
-                        ForEach(library.scenes) { scene in
-                            Button {
-                                selectedScene = scene
-                            } label: {
-                                HStack(spacing: 13) {
-                                    Image(systemName: "cube.transparent")
-                                        .font(.system(size: 25, weight: .medium))
-                                        .foregroundStyle(.yellow)
-                                        .frame(width: 54, height: 54)
-                                        .background(Color.yellow.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        Text(scene.title)
-                                            .font(.system(size: 15, weight: .semibold))
-                                            .foregroundStyle(.primary)
-                                        Text(scene.formattedDate)
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(.secondary)
-                                        Text("\(scene.frameCount) 帧 · \(scene.gaussianCount) 个点")
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(.tertiary)
-                                    }
-                                    Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(.tertiary)
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .listRowSeparator(.visible)
-                            .swipeActions {
-                                Button(role: .destructive) {
-                                    library.delete(scene)
-                                } label: {
-                                    Label("删除", systemImage: "trash")
-                                }
+                    ScrollView {
+                        LazyVGrid(columns: columns, spacing: 14) {
+                            ForEach(library.scenes) { scene in
+                                sceneCell(scene)
                             }
                         }
+                        .padding(.horizontal, 14)
+                        .padding(.top, 4)
+                        .padding(.bottom, 28)
                     }
-                    .listStyle(.plain)
-                }
-            }
-            .navigationTitle("3D 模型库")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("关闭", action: onClose)
                 }
             }
         }
-        .onAppear { library.reload() }
+        .preferredColorScheme(.dark)
+        .onAppear {
+            library.reload()
+        }
         .fullScreenCover(item: $selectedScene) { scene in
-            GaussianSplatViewerScreen(url: library.previewURL(for: scene))
+            GaussianSplatViewerScreen(
+                url: library.previewURL(for: scene),
+                onDelete: { library.delete(scene) }
+            )
+        }
+        .confirmationDialog("删除这个 3D 场景？", isPresented: Binding(
+            get: { sceneToDelete != nil },
+            set: { if !$0 { sceneToDelete = nil } }
+        ), titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                if let target = sceneToDelete { library.delete(target) }
+                sceneToDelete = nil
+            }
+            Button("取消", role: .cancel) { sceneToDelete = nil }
+        }
+    }
+
+    private func sceneCell(_ scene: SpatialSceneRecord) -> some View {
+        Button {
+            HapticFeedback.play(.button)
+            selectedScene = scene
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                SpatialSceneCoverThumbnail(
+                    coverURL: library.coverURL(for: scene),
+                    plyURL: library.previewURL(for: scene),
+                    refreshID: library.coverVersion
+                )
+                .aspectRatio(1, contentMode: .fit)
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay(alignment: .topLeading) {
+                    Text("3D")
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .liquidGlassCapsule(prominence: 0.8)
+                        .padding(8)
+                }
+
+                HStack {
+                    Text(scene.formattedDate)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.65))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if scene.gaussianCount > 0 {
+                        Text(compactCount(scene.gaussianCount))
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.4))
+                    }
+                }
+                .padding(.horizontal, 2)
+            }
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button {
+                selectedScene = scene
+            } label: {
+                Label("打开 3D 场景", systemImage: "cube.transparent")
+            }
+            Button(role: .destructive) {
+                sceneToDelete = scene
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+        }
+    }
+
+    private func compactCount(_ count: Int) -> String {
+        if count >= 1_000_000 { return String(format: "%.1fM", Double(count) / 1_000_000) }
+        if count >= 1_000 { return String(format: "%.0fK", Double(count) / 1_000) }
+        return "\(count)"
+    }
+}
+
+/// Shared 3D cover thumbnail. Reads cached cover.jpg from disk and renders it once in the
+/// background via SplatOffscreenQueue when missing. Used by both the 3D library and camera album.
+struct SpatialSceneCoverThumbnail: View {
+    let coverURL: URL
+    let plyURL: URL
+    let refreshID: Int
+
+    @State private var image: UIImage?
+
+    private static let cache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 120
+        return cache
+    }()
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                Color(red: 0.05, green: 0.055, blue: 0.065)
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                } else {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(.white.opacity(0.5))
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+        .task(id: "\(coverURL.path)#\(refreshID)") {
+            await loadCover()
+        }
+    }
+
+    private func loadCover() async {
+        let key = coverURL.path as NSString
+        if let cached = Self.cache.object(forKey: key) {
+            image = cached
+            return
+        }
+        if FileManager.default.fileExists(atPath: coverURL.path),
+           let loaded = UIImage(contentsOfFile: coverURL.path) {
+            Self.cache.setObject(loaded, forKey: key)
+            image = loaded
+            return
+        }
+        _ = await SplatOffscreenQueue.shared.renderCoverAndSave(
+            plyURL: plyURL,
+            sceneDirectory: coverURL.deletingLastPathComponent()
+        )
+        if Task.isCancelled { return }
+        if let rendered = UIImage(contentsOfFile: coverURL.path) {
+            Self.cache.setObject(rendered, forKey: key)
+            image = rendered
         }
     }
 }

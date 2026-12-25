@@ -115,10 +115,14 @@ final class CameraManager: NSObject, ObservableObject {
     @Published var zoomStops: [ZoomStop] = []
     @Published var lastThumb: UIImage? = nil
     @Published var compositePhotoURLs: [URL] = []
+    @Published var galleryVideoURLs: [URL] = []
+    @Published var gallerySinglePhotoURLs: [URL] = []
     @Published var isBurstCapturing = false
     @Published var burstCaptureCount = 0
 
     private let compositeArchiveKey = "DualCam.CompositePhotoFilenames"
+    private let galleryVideoArchiveKey = "DualCam.GalleryVideoFilenames.v1"
+    private let gallerySingleArchiveKey = "DualCam.GallerySinglePhotoFilenames.v1"
     private let archiveQueue = DispatchQueue(label: "dualcam.archive", qos: .utility)
     /// Each archived photo is a full-resolution JPEG; this bounds the app's own storage use.
     private static let maxArchivedPhotos = 300
@@ -335,6 +339,7 @@ final class CameraManager: NSObject, ObservableObject {
         super.init()
         observeNotifications()
         loadCompositeArchive()
+        loadGalleryMediaArchives()
         requestPermissionsAndStart()
     }
 
@@ -2001,13 +2006,16 @@ final class CameraManager: NSObject, ObservableObject {
                         return self.jpeg(self.orient(CIImage(cvPixelBuffer: buffer)))
                     }
 
+                    var singleOriginalDatas: [Data] = []
                     if captureConfig.outputMode.savesOriginal {
                         let originalSlots = isDualLayout ? [0, 1] : [primarySlot]
                         for slot in originalSlots {
                             if let photo = highResolutionPhotos[slot] {
                                 datas.append(photo)
+                                singleOriginalDatas.append(photo)
                             } else if let frame = fallbackForSlot(slot) {
                                 datas.append(frame)
+                                singleOriginalDatas.append(frame)
                             }
                         }
                     }
@@ -2049,6 +2057,9 @@ final class CameraManager: NSObject, ObservableObject {
                             primaryImages: compositePrimaryDatas,
                             secondaryImages: compositeSecondaryDatas
                         )
+                    } else {
+                        let singleToArchive = singleOriginalDatas.isEmpty ? datas : singleOriginalDatas
+                        self.archiveSinglePhotos(singleToArchive)
                     }
                     // Show the exact saved composite / filtered result in the gallery button,
                     // not an unfiltered sensor frame, whenever a composite was produced.
@@ -2193,6 +2204,8 @@ final class CameraManager: NSObject, ObservableObject {
                             primaryImages: compositePrimaryPhotos,
                             secondaryImages: compositeSecondaryPhotos
                         )
+                    } else if !outputPhotos.isEmpty {
+                        self.archiveSinglePhotos(outputPhotos)
                     }
                     if !outputPhotos.isEmpty {
                         // Also save using the app's established Photos-library permission path.
@@ -2661,6 +2674,8 @@ final class CameraManager: NSObject, ObservableObject {
                 primaryImages: compositeShots.map { $0.primaryPreviewData },
                 secondaryImages: compositeShots.map { $0.secondaryPreviewData }
             )
+            let singleShots = c.layout == .single ? datas : shots.filter { $0.slot != nil }.compactMap { $0.data }
+            if !singleShots.isEmpty { archiveSinglePhotos(singleShots) }
             saveImages(datas, successMessage: silentSave ? "" : nil)
             return
         }
@@ -2940,6 +2955,171 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
+    // GalleryUnified v39: parallel local archive folders for single-camera photos and videos.
+    private var galleryVideoArchiveDirectory: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("DualCamGalleryVideos", isDirectory: true)
+    }
+
+    private var gallerySingleArchiveDirectory: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("DualCamGallerySinglePhotos", isDirectory: true)
+    }
+
+    private func loadGalleryMediaArchives() {
+        archiveQueue.async { [weak self] in
+            guard let self else { return }
+            try? self.prepareArchiveDirectory(self.galleryVideoArchiveDirectory)
+            try? self.prepareArchiveDirectory(self.gallerySingleArchiveDirectory)
+            let videoNames = (UserDefaults.standard.stringArray(forKey: self.galleryVideoArchiveKey) ?? [])
+                .filter { self.fileManagerFileExists(self.galleryVideoArchiveDirectory.appendingPathComponent($0).path) }
+            let singleNames = (UserDefaults.standard.stringArray(forKey: self.gallerySingleArchiveKey) ?? [])
+                .filter { self.fileManagerFileExists(self.gallerySingleArchiveDirectory.appendingPathComponent($0).path) }
+            UserDefaults.standard.set(videoNames, forKey: self.galleryVideoArchiveKey)
+            UserDefaults.standard.set(singleNames, forKey: self.gallerySingleArchiveKey)
+            let videoURLs = videoNames.map { self.galleryVideoArchiveDirectory.appendingPathComponent($0) }
+            let singleURLs = singleNames.map { self.gallerySingleArchiveDirectory.appendingPathComponent($0) }
+            DispatchQueue.main.async {
+                self.galleryVideoURLs = videoURLs
+                self.gallerySinglePhotoURLs = singleURLs
+                if self.compositePhotoURLs.isEmpty, let firstPhoto = singleURLs.first,
+                   let data = try? Data(contentsOf: firstPhoto) {
+                    self.setThumb(data: data)
+                } else if self.compositePhotoURLs.isEmpty, let firstVideo = videoURLs.first {
+                    self.updateThumbFromVideo(firstVideo)
+                }
+            }
+        }
+    }
+
+    private func fileManagerFileExists(_ path: String) -> Bool {
+        FileManager.default.fileExists(atPath: path)
+    }
+
+    private func archiveSinglePhotos(_ datas: [Data], liveMovies: [Data?] = []) {
+        guard !datas.isEmpty else { return }
+        let directory = gallerySingleArchiveDirectory
+        let key = gallerySingleArchiveKey
+        archiveQueue.async { [weak self] in
+            guard let self else { return }
+            try? self.prepareArchiveDirectory(directory)
+            var names = UserDefaults.standard.stringArray(forKey: key) ?? []
+            var newNames: [String] = []
+            for (index, data) in datas.enumerated() {
+                let base = UUID().uuidString
+                let filename = base + ".jpg"
+                let dest = directory.appendingPathComponent(filename)
+                guard (try? data.write(to: dest, options: .atomic)) != nil else { continue }
+                if index < liveMovies.count, let movieData = liveMovies[index] {
+                    let movURL = dest.deletingPathExtension().appendingPathExtension("live.mov")
+                    try? movieData.write(to: movURL, options: .atomic)
+                }
+                newNames.append(filename)
+            }
+            names = newNames + names
+            let limit = Self.maxArchivedPhotos
+            if names.count > limit {
+                let overflow = names.dropFirst(limit)
+                for name in overflow {
+                    let url = directory.appendingPathComponent(name)
+                    try? FileManager.default.removeItem(at: url)
+                    try? FileManager.default.removeItem(at: url.deletingPathExtension().appendingPathExtension("live.mov"))
+                }
+                names = Array(names.prefix(limit))
+            }
+            UserDefaults.standard.set(names, forKey: key)
+            let urls = names.map { directory.appendingPathComponent($0) }
+            DispatchQueue.main.async {
+                self.gallerySinglePhotoURLs = urls
+            }
+        }
+    }
+
+    /// Clones (APFS copy-on-write) the recorded MOV into the in-app video archive immediately,
+    /// before Photos permission callbacks can delete the temporary file. Never loses footage.
+    private func archiveVideoToGallery(_ url: URL) -> URL? {
+        let directory = galleryVideoArchiveDirectory
+        let filename = UUID().uuidString + ".mov"
+        let dest = directory.appendingPathComponent(filename)
+        do {
+            try prepareArchiveDirectory(directory)
+            try FileManager.default.copyItem(at: url, to: dest)
+        } catch {
+            return nil
+        }
+        let key = galleryVideoArchiveKey
+        archiveQueue.async { [weak self] in
+            guard let self else { return }
+            var names = UserDefaults.standard.stringArray(forKey: key) ?? []
+            names.insert(filename, at: 0)
+            let limit = Self.maxArchivedPhotos
+            if names.count > limit {
+                for old in names.dropFirst(limit) {
+                    try? FileManager.default.removeItem(at: directory.appendingPathComponent(old))
+                }
+                names = Array(names.prefix(limit))
+            }
+            UserDefaults.standard.set(names, forKey: key)
+            let urls = names.map { directory.appendingPathComponent($0) }
+            DispatchQueue.main.async {
+                self.galleryVideoURLs = urls
+            }
+        }
+        return dest
+    }
+
+    private func updateThumbFromVideo(_ url: URL) {
+        let gen = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        gen.appliesPreferredTrackTransform = true
+        gen.maximumSize = CGSize(width: 320, height: 320)
+        guard let cg = try? gen.copyCGImage(at: .zero, actualTime: nil) else { return }
+        let thumb = UIImage(cgImage: cg)
+        DispatchQueue.main.async {
+            self.lastThumb = thumb
+        }
+    }
+
+    func deleteGalleryPhotos(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        let directory = gallerySingleArchiveDirectory.standardizedFileURL.path
+        let key = gallerySingleArchiveKey
+        archiveQueue.async { [weak self] in
+            guard let self else { return }
+            var names = UserDefaults.standard.stringArray(forKey: key) ?? []
+            let removeSet = Set(urls.map(\.lastPathComponent))
+            for url in urls where url.deletingLastPathComponent().standardizedFileURL.path == directory {
+                try? FileManager.default.removeItem(at: url)
+                try? FileManager.default.removeItem(at: url.deletingPathExtension().appendingPathExtension("live.mov"))
+            }
+            names.removeAll { removeSet.contains($0) }
+            UserDefaults.standard.set(names, forKey: key)
+            let remaining = names.map { self.gallerySingleArchiveDirectory.appendingPathComponent($0) }
+            DispatchQueue.main.async {
+                self.gallerySinglePhotoURLs = remaining
+            }
+        }
+    }
+
+    func deleteGalleryVideos(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        let directory = galleryVideoArchiveDirectory.standardizedFileURL.path
+        let key = galleryVideoArchiveKey
+        archiveQueue.async { [weak self] in
+            guard let self else { return }
+            var names = UserDefaults.standard.stringArray(forKey: key) ?? []
+            let removeSet = Set(urls.map(\.lastPathComponent))
+            for url in urls where url.deletingLastPathComponent().standardizedFileURL.path == directory {
+                try? FileManager.default.removeItem(at: url)
+            }
+            names.removeAll { removeSet.contains($0) }
+            UserDefaults.standard.set(names, forKey: key)
+            let remaining = names.map { self.galleryVideoArchiveDirectory.appendingPathComponent($0) }
+            DispatchQueue.main.async {
+                self.galleryVideoURLs = remaining
+            }
+        }
+    }
+
     /// Exact normalized hit-target for this photo's PiP, saved at capture time.
     func archivedPiPRegion(for url: URL) -> CGRect? {
         if let data = try? Data(contentsOf: archiveLayoutURL(for: url)),
@@ -3105,6 +3285,14 @@ final class CameraManager: NSObject, ObservableObject {
             secondaryImages: compositeItems.map { $0.secondaryPreviewData },
             liveMovies: compositeItems.map { $0.movie }
         )
+        let singleItems = items.filter { !$0.isComposite || $0.captureConfig.layout == .single }
+        if !singleItems.isEmpty {
+            let movieSnapshots: [Data?] = singleItems.map { item in
+                guard let movieURL = item.movie else { return nil }
+                return try? Data(contentsOf: movieURL)
+            }
+            archiveSinglePhotos(singleItems.map { $0.photo }, liveMovies: movieSnapshots)
+        }
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { [weak self] status in
             guard let self = self else { return }
             guard status == .authorized || status == .limited else {
@@ -3287,26 +3475,28 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     private func saveVideo(_ url: URL) {
+        // GalleryUnified v39: always keep a local in-app copy first so recordings never vanish
+        // when Photos permission is denied or revoked.
+        let archivedCopy = archiveVideoToGallery(url)
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { [weak self] status in
             guard let self = self else { return }
             guard status == .authorized || status == .limited else {
-                self.showToast("请在「设置」中允许保存到照片")
+                if let archivedCopy {
+                    self.updateThumbFromVideo(archivedCopy)
+                    self.showToast("录像已存入相机内置相册")
+                } else {
+                    self.showToast("请在「设置」中允许保存到照片")
+                }
                 try? FileManager.default.removeItem(at: url)
                 return
             }
-            // 缩略图取视频第一帧
-            let gen = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-            gen.appliesPreferredTrackTransform = true
-            gen.maximumSize = CGSize(width: 320, height: 320)
-            if let cg = try? gen.copyCGImage(at: .zero, actualTime: nil) {
-                let thumb = UIImage(cgImage: cg)
-                DispatchQueue.main.async { self.lastThumb = thumb }
-            }
+            // Generate thumbnail from archived copy (never depends on Photos auth timing).
+            self.updateThumbFromVideo(archivedCopy ?? url)
             PHPhotoLibrary.shared().performChanges({
                 PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
             }, completionHandler: { ok, error in
                 try? FileManager.default.removeItem(at: url)
-                if !ok { self.showToast("保存失败：\(error?.localizedDescription ?? "未知错误")") }
+                if !ok { self.showToast("已保留在相机相册：系统照片写入未完成") }
             })
         }
     }

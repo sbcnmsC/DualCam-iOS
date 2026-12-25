@@ -451,7 +451,7 @@ struct CameraScreen: View {
                     BottomBar(
                         showPanel: showPanelBinding,
                         panelTab: panelTabBinding,
-                        onAlbumTap: { openNativePhotos() },
+                        onAlbumTap: { showCreativeGallery = true },
                         onAlbumSwipeUp: { showCreativeGallery = true },
                         bottomDockPadding: max(insets.bottom + 44, 80),
                         isLandscape: false,
@@ -642,6 +642,20 @@ struct CameraScreen: View {
                     .offset(x: canvasOffset.width, y: canvasOffset.height)
                     .zIndex(300)
                 }
+
+                if wirelessSession.mode == .receiving || wirelessSession.mode == .sending {
+                    ZStack(alignment: .topLeading) {
+                        Color.clear.allowsHitTesting(false)
+                        WirelessLinkHUDView(
+                            session: wirelessSession,
+                            topPadding: insets.top + topBarHeight + 8,
+                            leadingPadding: insets.leading + 12
+                        )
+                    }
+                    .frame(width: canvasSize.width, height: canvasSize.height, alignment: .topLeading)
+                    .offset(x: canvasOffset.width, y: canvasOffset.height)
+                    .zIndex(290)
+                }
             }
             .animation(.spring(response: 0.36, dampingFraction: 0.88), value: isParameterPanelLandscape)
             .onAppear {
@@ -743,7 +757,8 @@ struct CameraScreen: View {
                 .environmentObject(cam)
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
-                .presentationCornerRadius(40)
+                .presentationBackground(Color.clear)
+                .presentationCornerRadius(36)
 
             case .rolePicker:
                 WirelessMonitorRolePickerSheet(
@@ -765,7 +780,8 @@ struct CameraScreen: View {
                 )
                 .presentationDetents([.medium, .large], selection: $wirelessRolePickerDetent)
                 .presentationDragIndicator(.visible)
-                .presentationCornerRadius(40)
+                .presentationBackground(Color.clear)
+                .presentationCornerRadius(36)
             }
         }
         .fullScreenCover(isPresented: $showCreativeGallery) {
@@ -877,22 +893,6 @@ struct CameraScreen: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { startTarget() }
         } else {
             startTarget()
-        }
-    }
-
-    /// Open the native iPhone Photos app from the album shortcut.
-    /// These Photos URL schemes are undocumented by Apple, so a fallback is attempted.
-    private func openNativePhotos() {
-        guard let primaryURL = URL(string: "photos-redirect://") else { return }
-        UIApplication.shared.open(primaryURL, options: [:]) { opened in
-            guard !opened, let fallbackURL = URL(string: "photos://") else { return }
-            UIApplication.shared.open(fallbackURL, options: [:]) { fallbackOpened in
-                if !fallbackOpened {
-                    DispatchQueue.main.async {
-                        cam.showToast("无法自动打开系统照片，请从桌面打开“照片”")
-                    }
-                }
-            }
         }
     }
 
@@ -2529,7 +2529,7 @@ struct ThumbnailButton: View {
             }
         }
         .accessibilityLabel("打开相册")
-        .accessibilityHint("点按打开系统照片；向上滑动打开 DualCam 相机相册")
+        .accessibilityHint("点按打开 DualCam 内置相册；向上滑动打开相册")
     }
 }
 

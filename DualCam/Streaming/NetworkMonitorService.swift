@@ -26,9 +26,11 @@ final class NetworkMonitorService: ObservableObject {
     @Published private(set) var statusText = "准备搜索附近设备"
     @Published private(set) var pairingCode: String?
     @Published private(set) var isSecurelyPaired = false
+    @Published private(set) var isSignallingOnline = false
     @Published private(set) var localDeviceName: String
 
     var onSignalReceived: ((Data) -> Void)?
+    var onSignallingOnlineChanged: ((Bool) -> Void)?
 
     private static let serviceType = "_dualcam-monitor._tcp"
     // v2: packets are length-prefixed (TCP is a byte stream, not a message stream).
@@ -66,6 +68,17 @@ final class NetworkMonitorService: ObservableObject {
     private var pairedOnQueue = false
     private var receiveBuffer = Data()
 
+    // NetworkSessionResume v39: session resumption keeps pairing trust across transient TCP drops.
+    private var resumeMasterKey: SymmetricKey?
+    private var isResumeHandshake = false
+    private var autoReconnectEnabled = false
+    private var activeConnectionReady = false
+    private var reconnectWorkItem: DispatchWorkItem?
+    private var knownPeerEndpoints: [NWEndpoint] = []
+    private var reconnectEndpointCursor = 0
+    private var consecutiveResumeFailures = 0
+    private var secureTrustSnapshot = false
+
     private struct Packet: Codable {
         let type: String
         var deviceName: String? = nil
@@ -89,6 +102,7 @@ final class NetworkMonitorService: ObservableObject {
     func start() {
         queue.async {
             guard self.listener == nil, self.browser == nil else { return }
+            self.autoReconnectEnabled = true
             self.startListener()
             self.startBrowser()
             self.publishStatus("正在搜索附近的 DualCam 设备…")
@@ -97,15 +111,28 @@ final class NetworkMonitorService: ObservableObject {
 
     func stop() {
         queue.async {
+            self.autoReconnectEnabled = false
+            self.resumeMasterKey = nil
+            self.consecutiveResumeFailures = 0
+            self.reconnectWorkItem?.cancel()
+            self.reconnectWorkItem = nil
+            let oldConnection = self.activeConnection
+            if self.pairedOnQueue {
+                self.send(Packet(type: "disconnect"))
+            }
+            self.activeConnection = nil
+            self.activeConnectionReady = false
             self.browser?.cancel()
             self.browser = nil
             self.listener?.cancel()
             self.listener = nil
-            self.activeConnection?.cancel()
-            self.activeConnection = nil
             self.resetHandshake(publishCode: nil)
+            if let oldConnection {
+                self.queue.asyncAfter(deadline: .now() + 0.08) { oldConnection.cancel() }
+            }
             self.publishDevices([])
             self.publishStatus("无线监看已关闭")
+            self.notifySignallingOnline(false)
         }
     }
 
@@ -143,8 +170,14 @@ final class NetworkMonitorService: ObservableObject {
                 self.publishStatus("已有连接正在进行；请先断开当前设备")
                 return
             }
+            self.autoReconnectEnabled = false
+            self.resumeMasterKey = nil
+            self.consecutiveResumeFailures = 0
+            self.reconnectWorkItem?.cancel()
+            self.reconnectWorkItem = nil
             self.resetHandshake(publishCode: nil)
             self.isInitiator = true
+            self.isResumeHandshake = false
             let connection = NWConnection(to: device.endpoint, using: Self.makeParameters())
             self.install(connection)
             self.publishStatus("正在连接 \(device.name)…")
@@ -175,13 +208,18 @@ final class NetworkMonitorService: ObservableObject {
 
     func rejectPairing() {
         queue.async {
-            self.dropActiveConnection(status: "已取消配对")
+            self.autoReconnectEnabled = false
+            self.resumeMasterKey = nil
+            self.reconnectWorkItem?.cancel()
+            self.reconnectWorkItem = nil
+            self.performFullDisconnect(status: "已取消配对")
         }
     }
 
     func sendSignal(_ data: Data) {
         queue.async {
             guard self.pairedOnQueue, let key = self.sendKey else {
+                if self.autoReconnectEnabled && self.resumeMasterKey != nil { return }
                 self.publishStatus("信令尚未安全配对，已拒绝发送")
                 return
             }
@@ -219,7 +257,7 @@ final class NetworkMonitorService: ObservableObject {
                 guard let self else { return }
                 switch state {
                 case .ready:
-                    self.publishStatus("正在广播本机，等待安全连接")
+                    if self.activeConnection == nil { self.publishStatus("正在广播本机，等待安全连接") }
                 case .failed(let error):
                     // Drop the dead listener so start()/restartDiscovery() can create a new one.
                     if let newListener, self.listener === newListener {
@@ -251,7 +289,7 @@ final class NetworkMonitorService: ObservableObject {
             guard let self else { return }
             switch state {
             case .ready:
-                self.publishStatus("正在搜索附近的 DualCam 设备…")
+                if self.activeConnection == nil { self.publishStatus("正在搜索附近的 DualCam 设备…") }
             case .waiting(let error):
                 self.publishStatus("设备搜索等待网络：\(error.localizedDescription)")
             case .failed(let error):
@@ -276,6 +314,7 @@ final class NetworkMonitorService: ObservableObject {
                     : name
                 return NearbyMonitorDevice(id: identifier, name: displayName, endpoint: result.endpoint)
             }
+            self.knownPeerEndpoints = devices.map(\.endpoint)
             self.publishDevices(devices.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending })
         }
         browser = newBrowser
@@ -283,14 +322,23 @@ final class NetworkMonitorService: ObservableObject {
     }
 
     private func acceptIncoming(_ connection: NWConnection) {
-        guard activeConnection == nil else {
-            connection.cancel()
-            return
+        if let existing = activeConnection {
+            if activeConnectionReady || pairedOnQueue {
+                connection.cancel()
+                return
+            }
+            // Replace a half-open / in-progress failed attempt so reconnects never deadlock.
+            existing.cancel()
+            activeConnection = nil
         }
         resetHandshake(publishCode: nil)
         isInitiator = false
         install(connection)
-        publishStatus("发现连接请求，正在协商安全验证码…")
+        if secureTrustSnapshot {
+            publishStatus("正在恢复安全连接…")
+        } else {
+            publishStatus("发现连接请求，正在协商安全验证码…")
+        }
     }
 
     private func install(_ connection: NWConnection) {
@@ -303,6 +351,8 @@ final class NetworkMonitorService: ObservableObject {
         localConfirmed = false
         remoteConfirmed = false
         pairedOnQueue = false
+        isResumeHandshake = false
+        activeConnectionReady = false
         sendSequence = 0
         lastReceivedSequence = nil
         receiveBuffer.removeAll()
@@ -312,10 +362,16 @@ final class NetworkMonitorService: ObservableObject {
             guard let self, let connection, self.activeConnection === connection else { return }
             switch state {
             case .ready:
+                self.activeConnectionReady = true
+                self.reconnectWorkItem?.cancel()
+                self.reconnectWorkItem = nil
                 if !self.didStartHandshake {
                     self.didStartHandshake = true
-                    // Only the initiator speaks first, and only with a hash of its key + nonce.
-                    if self.isInitiator { self.sendCommit() }
+                    if self.isResumeHandshake {
+                        self.sendResumeInit()
+                    } else if self.isInitiator {
+                        self.sendCommit()
+                    }
                     self.receiveNext(from: connection)
                 }
             case .waiting(let error):
@@ -324,9 +380,7 @@ final class NetworkMonitorService: ObservableObject {
                 self.dropActiveConnection(status: "连接失败：\(error.localizedDescription)")
             case .cancelled:
                 if self.activeConnection === connection {
-                    self.activeConnection = nil
-                    self.resetHandshake(publishCode: nil)
-                    self.publishStatus("设备已断开")
+                    self.dropActiveConnection(status: "设备连接已断开")
                 }
             default:
                 break
@@ -378,11 +432,171 @@ final class NetworkMonitorService: ObservableObject {
     /// `activeConnection` is cleared first so the connection's own `.cancelled` callback is
     /// ignored and cannot overwrite `status`.
     private func dropActiveConnection(status: String) {
+        if autoReconnectEnabled && resumeMasterKey != nil {
+            beginTransientSignalReconnect(status: status)
+        } else {
+            performFullDisconnect(status: status)
+        }
+    }
+
+    private func performFullDisconnect(status: String) {
         let connection = activeConnection
         activeConnection = nil
+        activeConnectionReady = false
         connection?.cancel()
+        reconnectWorkItem?.cancel()
+        reconnectWorkItem = nil
         resetHandshake(publishCode: nil)
         publishStatus(status)
+        notifySignallingOnline(false)
+    }
+
+    private func beginTransientSignalReconnect(status: String) {
+        guard autoReconnectEnabled, resumeMasterKey != nil else {
+            performFullDisconnect(status: status)
+            return
+        }
+        let connection = activeConnection
+        activeConnection = nil
+        activeConnectionReady = false
+        connection?.cancel()
+
+        handshakeTimer?.cancel()
+        handshakeTimer = nil
+        localPrivateKey = nil
+        localNonce = nil
+        remoteNonce = nil
+        peerCommitment = nil
+        masterKey = nil
+        sendKey = nil
+        receiveKey = nil
+        sendSequence = 0
+        lastReceivedSequence = nil
+        localConfirmed = false
+        remoteConfirmed = false
+        pairedOnQueue = false
+        isResumeHandshake = false
+        didStartHandshake = false
+        receiveBuffer.removeAll()
+        // secureTrustSnapshot and main-thread isSecurelyPaired remain true so active WebRTC video
+        // over direct UDP is not torn down while the signalling TCP reconnects in background.
+        publishStatus("信令短暂中断，正在自动重连…")
+        notifySignallingOnline(false)
+        scheduleNextReconnectAttempt()
+    }
+
+    private func scheduleNextReconnectAttempt() {
+        guard autoReconnectEnabled, resumeMasterKey != nil, activeConnection == nil else { return }
+        reconnectWorkItem?.cancel()
+        let backoff = [0.4, 0.9, 1.6, 2.6, 4.0][min(consecutiveResumeFailures, 4)]
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.reconnectWorkItem = nil
+            self.attemptResumeConnection()
+        }
+        reconnectWorkItem = work
+        queue.asyncAfter(deadline: .now() + backoff, execute: work)
+    }
+
+    private func attemptResumeConnection() {
+        guard autoReconnectEnabled, resumeMasterKey != nil, activeConnection == nil else { return }
+        if listener == nil { startListener() }
+        if browser == nil { startBrowser() }
+
+        let candidates = knownPeerEndpoints
+        guard !candidates.isEmpty else {
+            scheduleNextReconnectAttempt()
+            return
+        }
+        let endpoint = candidates[reconnectEndpointCursor % candidates.count]
+        reconnectEndpointCursor += 1
+        consecutiveResumeFailures += 1
+
+        let connection = NWConnection(to: endpoint, using: Self.makeParameters())
+        install(connection)
+        isInitiator = true
+        isResumeHandshake = true
+        armResumeTimeout(for: connection)
+        publishStatus("信令重连中…")
+    }
+
+    private func armResumeTimeout(for connection: NWConnection) {
+        handshakeTimer?.cancel()
+        let work = DispatchWorkItem { [weak self, weak connection] in
+            guard let self, let connection,
+                  self.activeConnection === connection, !self.pairedOnQueue else { return }
+            self.beginTransientSignalReconnect(status: "恢复连接超时")
+        }
+        handshakeTimer = work
+        queue.asyncAfter(deadline: .now() + 3.5, execute: work)
+    }
+
+    private func sendResumeInit() {
+        guard isInitiator, isResumeHandshake, let privateKey = localPrivateKey,
+              let nonceA = localNonce, let resumeKey = resumeMasterKey else { return }
+        let pubA = privateKey.publicKey.rawRepresentation
+        let proof = Data(HMAC<SHA256>.authenticationCode(
+            for: Data("init|".utf8) + pubA + nonceA,
+            using: resumeKey
+        ))
+        send(Packet(
+            type: "resume-init",
+            version: Self.protocolVersion,
+            deviceName: localDeviceName,
+            publicKey: pubA,
+            nonce: nonceA,
+            payload: proof
+        ))
+    }
+
+    private func deriveResumeKeys(
+        privateKey: Curve25519.KeyAgreement.PrivateKey,
+        remotePublicData: Data,
+        nonceA: Data,
+        nonceB: Data
+    ) -> (master: SymmetricKey, aToB: SymmetricKey, bToA: SymmetricKey)? {
+        guard let resumeKey = resumeMasterKey,
+              let remotePublic = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: remotePublicData),
+              let shared = try? privateKey.sharedSecretFromKeyAgreement(with: remotePublic) else { return nil }
+        let isZero = shared.withUnsafeBytes { bytes in bytes.allSatisfy { $0 == 0 } }
+        guard !isZero else { return nil }
+        let secretData = shared.withUnsafeBytes { Data($0) }
+        let salt = nonceA + nonceB
+        let digestSalt = Data(SHA256.hash(data: salt + secretData))
+        let master = HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: resumeKey,
+            salt: digestSalt,
+            info: Data("DualCam.Monitor.ResumeSession.v2".utf8),
+            outputByteCount: 32
+        )
+        let aToB = HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: master,
+            salt: salt,
+            info: Data("DualCam.Monitor.ResumeAtoB.v2".utf8),
+            outputByteCount: 32
+        )
+        let bToA = HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: master,
+            salt: salt,
+            info: Data("DualCam.Monitor.ResumeBtoA.v2".utf8),
+            outputByteCount: 32
+        )
+        return (master, aToB, bToA)
+    }
+
+    private static func constantTimeEqual(_ a: Data, _ b: Data) -> Bool {
+        guard a.count == b.count else { return false }
+        var diff: UInt8 = 0
+        for (x, y) in zip(a, b) { diff |= x ^ y }
+        return diff == 0
+    }
+
+    private func notifySignallingOnline(_ online: Bool) {
+        DispatchQueue.main.async {
+            let changed = self.isSignallingOnline != online
+            self.isSignallingOnline = online
+            if changed { self.onSignallingOnlineChanged?(online) }
+        }
     }
 
     private func receiveNext(from connection: NWConnection) {
@@ -488,8 +702,22 @@ final class NetworkMonitorService: ObservableObject {
             }
             DispatchQueue.main.async { self.onSignalReceived?(plain) }
 
+        case "resume-init":
+            handleResumeInit(packet)
+
+        case "resume-ack":
+            handleResumeAck(packet)
+
+        case "resume-confirm":
+            guard !isInitiator, isResumeHandshake, pairedOnQueue,
+                  let plain = openSequenced(packet, purpose: "pair-resume"),
+                  String(data: plain, encoding: .utf8) == "ok" else { return }
+            notifySignallingOnline(true)
+
         case "disconnect":
-            dropActiveConnection(status: "对端结束了安全连接")
+            autoReconnectEnabled = false
+            resumeMasterKey = nil
+            performFullDisconnect(status: "对端结束了安全连接")
 
         default:
             publishStatus("忽略未知的配对消息")
@@ -498,6 +726,104 @@ final class NetworkMonitorService: ObservableObject {
 
     /// Derives the session keys and the six-digit safety code from our private key and the peer's
     /// public key + nonce. Returns false if the peer's key material is unusable.
+    private func handleResumeInit(_ packet: Packet) {
+        // Runs on serial queue. Invalid proofs are ignored silently (never tear down active attempts).
+        guard !isInitiator, !pairedOnQueue, let resumeKey = resumeMasterKey,
+              let pubA = packet.publicKey, pubA.count == 32,
+              let nonceA = packet.nonce, nonceA.count == 32,
+              let proof = packet.payload, proof.count == 32 else { return }
+        let expectedProof = Data(HMAC<SHA256>.authenticationCode(
+            for: Data("init|".utf8) + pubA + nonceA,
+            using: resumeKey
+        ))
+        guard Self.constantTimeEqual(expectedProof, proof) else { return }
+
+        let privateB = Curve25519.KeyAgreement.PrivateKey()
+        let nonceB = Self.randomBytes(count: 32)
+        guard let (master, aToB, bToA) = deriveResumeKeys(
+            privateKey: privateB, remotePublicData: pubA, nonceA: nonceA, nonceB: nonceB
+        ) else { return }
+
+        localPrivateKey = privateB
+        localNonce = nonceB
+        masterKey = master
+        sendKey = bToA
+        receiveKey = aToB
+        sendSequence = 0
+        lastReceivedSequence = nil
+        localConfirmed = true
+        remoteConfirmed = true
+        isResumeHandshake = true
+        isInitiator = false
+
+        let ackSeq = nextSendSequence()
+        guard let sealedAck = seal(nonceB, key: bToA, purpose: "pair-resume", sequence: ackSeq) else {
+            pairedOnQueue = false
+            return
+        }
+        pairedOnQueue = true
+        handshakeTimer?.cancel()
+        handshakeTimer = nil
+        reconnectWorkItem?.cancel()
+        reconnectWorkItem = nil
+        consecutiveResumeFailures = 0
+        secureTrustSnapshot = true
+
+        send(Packet(
+            type: "resume-ack",
+            publicKey: privateB.publicKey.rawRepresentation,
+            nonce: nonceB,
+            payload: sealedAck,
+            seq: ackSeq
+        ))
+        publishStatus("安全连接已恢复")
+        notifySignallingOnline(true)
+        DispatchQueue.main.async {
+            self.isSecurelyPaired = true
+            self.pairingCode = nil
+        }
+    }
+
+    private func handleResumeAck(_ packet: Packet) {
+        guard isInitiator, isResumeHandshake, !pairedOnQueue,
+              let privateA = localPrivateKey, let nonceA = localNonce,
+              let pubB = packet.publicKey, pubB.count == 32,
+              let nonceB = packet.nonce, nonceB.count == 32,
+              let sealedAck = packet.payload,
+              let seq = packet.seq, seq == 0 else { return }
+        guard let (master, aToB, bToA) = deriveResumeKeys(
+            privateKey: privateA, remotePublicData: pubB, nonceA: nonceA, nonceB: nonceB
+        ) else { return }
+        guard let opened = open(sealedAck, key: bToA, purpose: "pair-resume", sequence: 0),
+              opened == nonceB else { return }
+
+        masterKey = master
+        sendKey = aToB
+        receiveKey = bToA
+        sendSequence = 0
+        lastReceivedSequence = 0
+        localConfirmed = true
+        remoteConfirmed = true
+        pairedOnQueue = true
+        secureTrustSnapshot = true
+        handshakeTimer?.cancel()
+        handshakeTimer = nil
+        reconnectWorkItem?.cancel()
+        reconnectWorkItem = nil
+        consecutiveResumeFailures = 0
+
+        let confirmSeq = nextSendSequence()
+        if let confirmPayload = seal(Data("ok".utf8), key: aToB, purpose: "pair-resume", sequence: confirmSeq) {
+            send(Packet(type: "resume-confirm", payload: confirmPayload, seq: confirmSeq))
+        }
+        publishStatus("安全连接已恢复")
+        notifySignallingOnline(true)
+        DispatchQueue.main.async {
+            self.isSecurelyPaired = true
+            self.pairingCode = nil
+        }
+    }
+
     private func establishSession(remotePublicKey publicKeyData: Data, remoteNonce nonce: Data, remoteName: String?) -> Bool {
         guard let privateKey = localPrivateKey, let ownNonce = localNonce else { return false }
         do {
@@ -517,6 +843,12 @@ final class NetworkMonitorService: ObservableObject {
                 outputByteCount: 32
             )
             masterKey = master
+            resumeMasterKey = HKDF<SHA256>.deriveKey(
+                inputKeyMaterial: master,
+                salt: Data("DualCam.Resume.Salt.v1".utf8),
+                info: Data("DualCam.Monitor.ResumeMaster.v1".utf8),
+                outputByteCount: 32
+            )
             let i2r = HKDF<SHA256>.deriveKey(
                 inputKeyMaterial: master,
                 salt: salt,
@@ -562,6 +894,12 @@ final class NetworkMonitorService: ObservableObject {
         handshakeTimer?.cancel()
         handshakeTimer = nil
         pairedOnQueue = true
+        secureTrustSnapshot = true
+        autoReconnectEnabled = true
+        consecutiveResumeFailures = 0
+        reconnectWorkItem?.cancel()
+        reconnectWorkItem = nil
+        notifySignallingOnline(true)
         DispatchQueue.main.async {
             self.isSecurelyPaired = true
             self.statusText = "安全配对成功：\(self.remoteDeviceName)"
@@ -637,6 +975,9 @@ final class NetworkMonitorService: ObservableObject {
         localConfirmed = false
         remoteConfirmed = false
         pairedOnQueue = false
+        isResumeHandshake = false
+        activeConnectionReady = false
+        secureTrustSnapshot = false
         didStartHandshake = false
         receiveBuffer.removeAll()
         DispatchQueue.main.async {

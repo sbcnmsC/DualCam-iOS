@@ -28,6 +28,10 @@ final class WirelessMonitorSession: ObservableObject {
     @Published private(set) var rtcStatusText = "等待安全配对"
     @Published private(set) var remoteVideoTrack: RTCVideoTrack?
     @Published private(set) var remoteVideoFrameReceived = false
+    @Published private(set) var streamMetrics = MonitorStreamMetrics()
+    @Published private(set) var qualityPreset: MonitorQualityPreset = .balanced
+    @Published private(set) var isRecoveringLink = false
+    @Published private(set) var isSignallingOnline = false
 
     private var cancellables = Set<AnyCancellable>()
     private weak var cameraManager: CameraManager?
@@ -81,6 +85,43 @@ final class WirelessMonitorSession: ObservableObject {
                 if track == nil { self?.remoteVideoFrameReceived = false }
             }
             .store(in: &cancellables)
+        rtc.$metrics.receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.streamMetrics = $0 }
+            .store(in: &cancellables)
+        rtc.$qualityPreset.receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.qualityPreset = $0 }
+            .store(in: &cancellables)
+        rtc.$isRecovering.receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.isRecoveringLink = $0 }
+            .store(in: &cancellables)
+        network.$isSignallingOnline.receive(on: DispatchQueue.main)
+            .sink { [weak self] online in
+                guard let self else { return }
+                let wasOnline = self.isSignallingOnline
+                self.isSignallingOnline = online
+                self.rtc.isSignallingOnline = online
+                if online && !wasOnline && self.mode != .idle {
+                    self.rtc.recoverAfterSignallingReconnect()
+                }
+            }
+            .store(in: &cancellables)
+    }
+
+    func setStreamQuality(_ preset: MonitorQualityPreset) {
+        HapticFeedback.play(.selection)
+        rtc.setQualityPreset(preset)
+    }
+
+    func restartLink() {
+        HapticFeedback.play(.button)
+        switch mode {
+        case .sending:
+            rtc.rebuildSenderPeerConnection()
+        case .receiving:
+            rtc.recoverReceiverByRequestingOffer()
+        case .idle:
+            break
+        }
     }
 
     func configure(cameraManager: CameraManager) {
@@ -145,6 +186,8 @@ final class WirelessMonitorSession: ObservableObject {
                     switch command {
                     case "shutter":
                         self.cameraManager?.shutterTapped()
+                    case "restart-video":
+                        self.rtc.rebuildSenderPeerConnection()
                     case "burst-start":
                         if self.cameraManager?.canStartBurstCapture == true {
                             self.remoteBurstInProgress = true
@@ -576,58 +619,118 @@ struct WirelessMonitorSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
-            List {
-                if let code = session.pairingCode, !session.isSecurelyPaired {
-                    Section("安全匹配") {
-                        VStack(spacing: 14) {
-                            Text(code)
-                                .font(.system(size: 36, weight: .semibold, design: .rounded).monospacedDigit())
-                                .tracking(8)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 14)
-                                .accessibilityLabel("安全配对验证码 \(code)")
-
-                            Text("确认两台设备显示的验证码一致")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-
-                            Button {
-                                HapticFeedback.play(.success)
-                                session.network.confirmPairing()
-                            } label: {
-                                Text("确认连接")
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(session.isSecurelyPaired)
-
-                            Button("拒绝连接", role: .destructive) {
-                                HapticFeedback.play(.button)
-                                session.network.rejectPairing()
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
-                        .padding(.vertical, 8)
+        ScrollView {
+            VStack(spacing: 16) {
+                HStack {
+                    Text("跨设备互联")
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundStyle(.white)
+                    Spacer(minLength: 0)
+                    Button {
+                        session.pairingSheetDidClose()
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .contentShape(Circle())
+                            .liquidGlassCircle(prominence: 1, interactive: true)
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("关闭")
+                }
+
+                if let code = session.pairingCode, !session.isSecurelyPaired {
+                    VStack(spacing: 14) {
+                        Text("安全验证码")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.6))
+                        Text(code)
+                            .font(.system(size: 38, weight: .semibold, design: .rounded).monospacedDigit())
+                            .tracking(8)
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .accessibilityLabel("安全配对验证码 \(code)")
+                        Text("两台设备验证码需一致")
+                            .font(.system(size: 12, weight: .regular))
+                            .foregroundStyle(.white.opacity(0.55))
+                        Button {
+                            HapticFeedback.play(.success)
+                            session.network.confirmPairing()
+                        } label: {
+                            Text("确认连接")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.black)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 44)
+                                .background(Color.white, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            HapticFeedback.play(.button)
+                            session.network.rejectPairing()
+                        } label: {
+                            Text("拒绝")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.65))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(20)
+                    .liquidGlassCard(cornerRadius: 26, prominence: 1)
                 } else {
-                    Section("附近设备") {
-                        if session.nearbyDevices.isEmpty {
-                            HStack(alignment: .top, spacing: 10) {
-                                Image(systemName: searchStatus.contains("失败") || searchStatus.contains("等待网络") ? "exclamationmark.triangle" : "dot.radiowaves.left.and.right")
-                                    .foregroundStyle(searchStatus.contains("失败") ? Color.red : Color.secondary)
-                                    .frame(width: 20)
-                                VStack(alignment: .leading, spacing: 5) {
-                                    Text(searchStatus)
-                                        .foregroundStyle(.primary)
-                                    Text("两台设备请同时打开 DualCam 并连接同一 Wi‑Fi；首次使用时请允许“本地网络”访问。")
-                                        .font(.footnote)
-                                        .foregroundStyle(.secondary)
-                                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(spacing: 12) {
+                        HStack {
+                            Text(session.isSecurelyPaired ? "已连接设备" : "附近设备")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.6))
+                            Spacer(minLength: 0)
+                            if !session.isSecurelyPaired {
+                                Button {
+                                    HapticFeedback.play(.selection)
+                                    session.restartDiscovery()
+                                } label: {
+                                    Image(systemName: "arrow.clockwise")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 32, height: 32)
+                                        .contentShape(Circle())
+                                        .liquidGlassCircle(prominence: 1, interactive: true)
                                 }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("重新搜索")
+                            }
+                        }
+
+                        if session.isSecurelyPaired {
+                            HStack(spacing: 12) {
+                                Image(systemName: "checkmark.circle")
+                                    .font(.system(size: 20, weight: .medium))
+                                    .foregroundStyle(.white)
+                                Text("已安全配对")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(.white)
                                 Spacer(minLength: 0)
                             }
-                            .padding(.vertical, 8)
+                            .padding(.horizontal, 16)
+                            .frame(height: 56)
+                            .liquidGlassCard(cornerRadius: 20, prominence: 1)
+                        } else if session.nearbyDevices.isEmpty {
+                            HStack(spacing: 10) {
+                                ProgressView()
+                                    .tint(.white)
+                                    .scaleEffect(0.8)
+                                Text(searchStatus)
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.75))
+                                    .lineLimit(2)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 16)
+                            .frame(minHeight: 60)
+                            .liquidGlassCard(cornerRadius: 20, prominence: 1)
                         } else {
                             ForEach(session.nearbyDevices) { device in
                                 Button {
@@ -635,53 +738,45 @@ struct WirelessMonitorSheet: View {
                                     session.network.connect(to: device)
                                 } label: {
                                     HStack(spacing: 12) {
-                                        Image(systemName: device.name.localizedCaseInsensitiveContains("ipad") ? "ipad.gen2" : "iphone.gen3")
-                                            .font(.system(size: 22))
-                                            .foregroundStyle(Color(uiColor: .systemBlue))
-                                            .frame(width: 32, height: 32)
-
+                                        Image(systemName: device.name.localizedCaseInsensitiveContains("ipad") ? "ipad" : "iphone")
+                                            .font(.system(size: 20, weight: .regular))
+                                            .foregroundStyle(.white)
+                                            .frame(width: 28, height: 28)
                                         Text(device.name)
-                                            .foregroundStyle(.primary)
-
+                                            .font(.system(size: 15, weight: .medium))
+                                            .foregroundStyle(.white)
                                         Spacer(minLength: 0)
-
                                         Image(systemName: "chevron.right")
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundStyle(.tertiary)
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(.white.opacity(0.45))
                                     }
+                                    .padding(.horizontal, 16)
+                                    .frame(height: 58)
                                     .contentShape(Rectangle())
+                                    .liquidGlassCard(cornerRadius: 20, prominence: 1, interactive: true)
                                 }
                                 .buttonStyle(.plain)
-                                .disabled(session.isSecurelyPaired)
                             }
                         }
+                    }
+                }
 
-                        Button {
-                            HapticFeedback.play(.selection)
-                            session.restartDiscovery()
-                        } label: {
-                            Label("重新搜索", systemImage: "arrow.clockwise")
-                        }
-                        .disabled(session.isSecurelyPaired)
-                    }
+                if !session.isSecurelyPaired {
+                    Text("两台设备连接同一 Wi-Fi，并允许本地网络访问")
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(.white.opacity(0.45))
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 2)
                 }
             }
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .background(Color.clear)
-            .navigationTitle("连接设备")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("取消") {
-                        session.pairingSheetDidClose()
-                        dismiss()
-                    }
-                }
-            }
-            .tint(Color(uiColor: .systemBlue))
+            .padding(.horizontal, 18)
+            .padding(.top, 14)
+            .padding(.bottom, 28)
         }
-        .presentationDragIndicator(.visible)
+        .background(Color.clear)
+        .presentationBackground(Color.clear)
+        .preferredColorScheme(.dark)
         .onAppear {
             session.configure(cameraManager: cam)
             if session.isSecurelyPaired {
@@ -708,14 +803,14 @@ struct WirelessMonitorSheet: View {
 
     private var searchStatus: String {
         let value = session.networkStatusText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if value.isEmpty || value == "准备搜索附近设备" {
-            return "正在搜索…"
+        if value.isEmpty || value == "准备搜索附近设备" || value.contains("正在搜索") {
+            return "正在搜索附近设备…"
         }
+        if value.contains("重连") { return "正在恢复连接…" }
         return value
     }
 }
 
-/// Shown only after the device-search and safety-match sheet has closed.
 struct WirelessMonitorRolePickerSheet: View {
     let onReceive: () -> Void
     let onShare: () -> Void
@@ -724,49 +819,226 @@ struct WirelessMonitorRolePickerSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section("共享方式") {
-                    roleRow("接收画面", systemImage: "rectangle.inset.filled.and.person.filled", action: onReceive)
-                    roleRow("共享本机画面", systemImage: "dot.radiowaves.left.and.right", action: onShare)
+        VStack(spacing: 14) {
+            HStack {
+                Text("互联模式")
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(.white)
+                Spacer(minLength: 0)
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Circle())
+                        .liquidGlassCircle(prominence: 1, interactive: true)
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭")
+            }
+            .padding(.bottom, 2)
 
-                Section {
-                    Button(role: .destructive, action: onDisconnect) {
-                        Label("断开连接", systemImage: "xmark.circle")
+            roleCard("接收对端画面", systemImage: "rectangle.on.rectangle", action: onReceive)
+            roleCard("共享本机画面", systemImage: "dot.radiowaves.left.and.right", action: onShare)
+
+            Button {
+                onDisconnect()
+            } label: {
+                Text("断开设备")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.55))
+                    .padding(.top, 4)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 16)
+        .padding(.bottom, 24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(Color.clear)
+        .presentationBackground(Color.clear)
+        .preferredColorScheme(.dark)
+    }
+
+    private func roleCard(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button {
+            action()
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundStyle(.white)
+                    .frame(width: 30, height: 30)
+                Text(title)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.45))
+            }
+            .padding(.horizontal, 18)
+            .frame(height: 68)
+            .contentShape(Rectangle())
+            .liquidGlassCard(cornerRadius: 24, prominence: 1, interactive: true)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Compact Apple-native link HUD floating over the remote monitor feed.
+struct WirelessLinkHUDView: View {
+    @ObservedObject var session: WirelessMonitorSession
+    let topPadding: CGFloat
+    let leadingPadding: CGFloat
+    @State private var expanded = false
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Color.clear
+                .allowsHitTesting(false)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Button {
+                    HapticFeedback.play(.selection)
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.9)) {
+                        expanded.toggle()
                     }
+                } label: {
+                    HStack(spacing: 6) {
+                        if session.isRecoveringLink || (!session.isSignallingOnline && session.mode != .idle) {
+                            Circle()
+                                .fill(Color.white.opacity(0.45))
+                                .frame(width: 6, height: 6)
+                        } else {
+                            Circle()
+                                .fill(Color.white)
+                                .frame(width: 6, height: 6)
+                        }
+                        Text(statusLabel)
+                            .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: 32)
+                    .contentShape(Capsule(style: .continuous))
+                    .liquidGlassCapsule(prominence: 1, interactive: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("互联状态与画质")
+
+                if expanded {
+                    VStack(spacing: 10) {
+                        HStack(spacing: 2) {
+                            ForEach(MonitorQualityPreset.allCases) { preset in
+                                Button {
+                                    session.setStreamQuality(preset)
+                                } label: {
+                                    Text(preset.rawValue)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(session.qualityPreset == preset ? Color.black : Color.white)
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 30)
+                                        .background {
+                                            if session.qualityPreset == preset {
+                                                Capsule(style: .continuous).fill(Color.white)
+                                            }
+                                        }
+                                        .contentShape(Capsule(style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        if !metricsDetail.isEmpty {
+                            Text(metricsDetail)
+                                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.6))
+                                .lineLimit(1)
+                        }
+
+                        HStack(spacing: 10) {
+                            Button {
+                                session.restartLink()
+                            } label: {
+                                Label("重连", systemImage: "arrow.clockwise")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 32)
+                                    .contentShape(Capsule(style: .continuous))
+                                    .background(Color.white.opacity(0.12), in: Capsule(style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.9)) {
+                                    expanded = false
+                                }
+                            } label: {
+                                Text("收起")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(.black)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 32)
+                                    .background(Color.white, in: Capsule(style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(12)
+                    .frame(width: 228)
+                    .liquidGlassCard(cornerRadius: 22, prominence: 1)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topLeading)))
                 }
             }
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .background(Color.clear)
-            .navigationTitle("选择共享方式")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("取消") { dismiss() }
+            .padding(.top, topPadding)
+            .padding(.leading, leadingPadding)
+
+            if session.mode == .receiving,
+               session.remoteVideoTrack == nil || !session.remoteVideoFrameReceived {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .tint(.white)
+                        .scaleEffect(0.8)
+                    Text(session.isRecoveringLink ? "恢复画面…" : "等待画面")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.85))
                 }
+                .padding(.horizontal, 16)
+                .frame(height: 38)
+                .liquidGlassCapsule(prominence: 1)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                .offset(y: -24)
+                .allowsHitTesting(false)
             }
-            .tint(Color(uiColor: .systemBlue))
         }
     }
 
-    /// Full-row standard button: the whole 44 pt row is the hit target, not just the label.
-    private func roleRow(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: systemImage)
-                    .frame(width: 24)
-                Text(title)
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .foregroundStyle(Color(uiColor: .systemBlue))
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .contentShape(Rectangle())
+    private var statusLabel: String {
+        if !session.isSignallingOnline || session.isRecoveringLink {
+            return "重连中"
         }
+        let m = session.streamMetrics
+        if m.fps >= 1, m.bitrateMbps > 0.05 {
+            return String(format: "%.0f fps · %.1fM", m.fps, m.bitrateMbps)
+        }
+        if m.fps >= 1 {
+            return String(format: "%.0f fps", m.fps)
+        }
+        return session.mode == .sending ? "共享中" : "已连接"
+    }
+
+    private var metricsDetail: String {
+        var parts: [String] = []
+        let m = session.streamMetrics
+        if !m.resolutionText.isEmpty { parts.append(m.resolutionText) }
+        if let rtt = m.rttMs, rtt > 0 { parts.append(String(format: "%.0f ms", rtt)) }
+        if m.bitrateMbps > 0 { parts.append(String(format: "%.1f Mbps", m.bitrateMbps)) }
+        return parts.joined(separator: " · ")
     }
 }
 

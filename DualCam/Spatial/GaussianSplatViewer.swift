@@ -2,8 +2,10 @@ import Foundation
 import Metal
 import MetalKit
 import QuartzCore
+import Photos
 import MetalSplatter
 import SwiftUI
+import UIKit
 import simd
 
 private struct GaussianSceneBounds {
@@ -29,13 +31,85 @@ private struct GaussianSceneBounds {
     }
 }
 
+/// Drives smooth 60/120 Hz cinematic camera moves on a CADisplayLink.
+final class SplatMovePlayback: ObservableObject {
+    @Published private(set) var currentPose: SplatOrbitPose?
+
+    private var displayLink: CADisplayLink?
+    private var startTime: CFTimeInterval = 0
+    private var duration: TimeInterval = 6
+    private var move: SplatCameraMove = .orbit
+    private var center: SIMD3<Float> = .zero
+    private var radius: Float = 1
+    private var aspect: Float = 1
+    private var originYaw: Float?
+
+    func play(
+        _ move: SplatCameraMove,
+        center: SIMD3<Float>,
+        radius: Float,
+        aspect: Float,
+        originYaw: Float? = nil,
+        duration: TimeInterval = 6.5
+    ) {
+        stop(resetPose: false)
+        self.move = move
+        self.center = center
+        self.radius = max(radius, 0.05)
+        self.aspect = max(aspect, 0.3)
+        self.duration = max(duration, 1)
+        self.originYaw = originYaw
+        startTime = CACurrentMediaTime()
+        currentPose = computePose(at: 0)
+        let link = CADisplayLink(target: self, selector: #selector(stepFrame))
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    func stop(resetPose: Bool = true) {
+        displayLink?.invalidate()
+        displayLink = nil
+        if resetPose { currentPose = nil }
+    }
+
+    deinit {
+        displayLink?.invalidate()
+    }
+
+    @objc private func stepFrame() {
+        let elapsed = CACurrentMediaTime() - startTime
+        let progress = (elapsed / duration).truncatingRemainder(dividingBy: 1)
+        currentPose = computePose(at: progress)
+    }
+
+    private func computePose(at progress: Double) -> SplatOrbitPose {
+        var pose = move.pose(at: progress, center: center, radius: radius, aspect: aspect)
+        // Ease in from the user's current azimuth so switching moves never snaps.
+        if let originYaw, progress < 0.14 {
+            let blend = Float(min(max(progress / 0.14, 0), 1))
+            let smooth = blend * blend * (3 - 2 * blend)
+            pose.yaw = originYaw + wrapAngle(pose.yaw - originYaw) * smooth
+        }
+        return pose
+    }
+
+    private func wrapAngle(_ angle: Float) -> Float {
+        var a = angle.truncatingRemainder(dividingBy: 2 * .pi)
+        if a > .pi { a -= 2 * .pi }
+        if a < -.pi { a += 2 * .pi }
+        return a
+    }
+}
+
 struct GaussianSplatViewerScreen: View {
     let url: URL
     var onSave: (() -> Void)? = nil
     var isSaved = false
     var isSaving = false
+    var onDelete: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
+    @StateObject private var movePlayer = SplatMovePlayback()
     @State private var yaw: Float = 0
     @State private var pitch: Float = 0.12
     @State private var distance: Float = 2
@@ -45,180 +119,335 @@ struct GaussianSplatViewerScreen: View {
     @State private var dragOrigin = CGSize.zero
     @State private var isPanMode = false
     @State private var isAutoRotate = false
-    @State private var loadStatus = "正在载入 Gaussian 场景…"
+    @State private var loadStatus = "正在载入…"
     @State private var splatCount = 0
     @State private var sceneBounds: GaussianSceneBounds?
+    @State private var activeMove: SplatCameraMove?
+    @State private var viewAspect: Float = 0.75
+    @State private var isSnapshotWorking = false
+    @State private var videoExportProgress: Double?
+    @State private var videoExportTask: Task<Void, Never>?
+    @State private var shareItems: [Any] = []
+    @State private var showShareSheet = false
+    @State private var hudMessage: String?
+    @State private var showDeleteConfirm = false
 
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
+        GeometryReader { geometry in
+            let aspect = Float(geometry.size.width / max(geometry.size.height, 1))
+            ZStack {
+                Color.black.ignoresSafeArea()
 
-            GaussianSplatMetalView(
-                url: url,
-                yaw: yaw,
-                pitch: pitch,
-                distance: distance,
-                target: cameraTarget,
-                isAutoRotate: isAutoRotate,
-                onStatus: { status, count in
-                    loadStatus = status
-                    splatCount = count
+                GaussianSplatMetalView(
+                    url: url,
+                    yaw: currentYaw,
+                    pitch: currentPitch,
+                    distance: currentDistance,
+                    target: currentTarget,
+                    isAutoRotate: isAutoRotate && movePlayer.currentPose == nil,
+                    onStatus: { status, count in
+                        loadStatus = status
+                        splatCount = count
+                    }
+                )
+                .ignoresSafeArea()
+                .gesture(dragGesture)
+                .simultaneousGesture(magnificationGesture)
+                .onAppear { viewAspect = aspect }
+                .onChange(of: aspect) { _, newValue in viewAspect = newValue }
+
+                if splatCount == 0 {
+                    ProgressView()
+                        .controlSize(.large)
+                        .tint(.white)
+                        .allowsHitTesting(false)
                 }
-            )
-            .ignoresSafeArea()
-            // Keep scene gestures on the render surface only. The top-bar and bottom
-            // controls remain independent hit targets instead of competing with a
-            // full-screen DragGesture.
-            .gesture(dragGesture)
-            .simultaneousGesture(magnificationGesture)
 
-            if splatCount == 0 && loadStatus.contains("正在载入") {
-                ProgressView()
-                    .controlSize(.large)
-                    .tint(.white)
-                    .scaleEffect(1.15)
-                    .transition(.opacity)
-            }
+                VStack(spacing: 0) {
+                    topBar
+                    Spacer(minLength: 0)
 
-            LinearGradient(
-                colors: [.black.opacity(0.65), .clear, .black.opacity(0.68)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea()
-            .allowsHitTesting(false)
-
-            VStack(spacing: 0) {
-                HStack(spacing: 12) {
-                    Button { dismiss() } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 17, weight: .semibold))
+                    if let progress = videoExportProgress {
+                        exportProgressPill(progress: progress)
+                            .padding(.bottom, 12)
+                    } else if let hudMessage {
+                        Text(hudMessage)
+                            .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.white)
-                            .frame(width: 42, height: 42)
-                            .background(Color.white.opacity(0.12), in: Circle())
-                    }
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("3D 场景")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(.white)
-                        Text(splatCount > 0 ? "\(splatCount.formatted()) 个 Gaussian" : loadStatus)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.6))
-                    }
-
-                    Spacer()
-
-                    Button {
-                        isAutoRotate.toggle()
-                    } label: {
-                        Image(systemName: isAutoRotate ? "pause.fill" : "rotate.3d")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(isAutoRotate ? .yellow : .white)
-                            .frame(width: 42, height: 42)
-                            .background(Color.white.opacity(0.12), in: Circle())
-                    }
-                    .accessibilityLabel(isAutoRotate ? "停止自动旋转" : "自动旋转")
-
-                    Button {
-                        resetCamera()
-                    } label: {
-                        Image(systemName: "viewfinder")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 42, height: 42)
-                            .background(Color.white.opacity(0.12), in: Circle())
-                    }
-                    .accessibilityLabel("重置视角")
-                }
-                .padding(.horizontal, 18)
-                .padding(.top, 12)
-
-                Spacer()
-
-                VStack(spacing: 12) {
-                    HStack(spacing: 8) {
-                        modeButton(title: "旋转", icon: "rotate.3d", selected: !isPanMode) {
-                            isPanMode = false
-                        }
-                        modeButton(title: "平移", icon: "hand.draw", selected: isPanMode) {
-                            isPanMode = true
-                        }
-                    }
-
-                    HStack(spacing: 9) {
-                        Image(systemName: "hand.draw")
-                        Text(isPanMode ? "拖动平移 · 双指捏合缩放" : "拖动环绕 · 双指捏合缩放")
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                        Spacer(minLength: 4)
-                        Button {
-                            zoomOut()
-                        } label: {
-                            Image(systemName: "minus.magnifyingglass")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 32, height: 32)
-                                .background(Color.white.opacity(0.12), in: Circle())
-                        }
-                        .accessibilityLabel("缩小场景")
-                        Button {
-                            zoomIn()
-                        } label: {
-                            Image(systemName: "plus.magnifyingglass")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 32, height: 32)
-                                .background(Color.white.opacity(0.12), in: Circle())
-                        }
-                        .accessibilityLabel("放大场景")
-                        ShareLink(item: url) {
-                            Image(systemName: "square.and.arrow.up")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 32, height: 32)
-                                .background(Color.white.opacity(0.12), in: Circle())
-                        }
-                        .accessibilityLabel("导出 PLY")
-                    }
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.6))
-
-                    if let onSave {
-                        Button(action: onSave) {
-                            HStack(spacing: 8) {
-                                Image(systemName: isSaved ? "checkmark.circle.fill" : isSaving ? "arrow.triangle.2.circlepath" : "square.and.arrow.down")
-                                Text(isSaved ? "已保存到 3D 相册" : isSaving ? "正在保存 3D 场景…" : "保存到 3D 相册")
-                                Spacer(minLength: 0)
-                                if !isSaved && !isSaving {
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 11, weight: .semibold))
-                                }
-                            }
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(isSaved ? .white : .black)
                             .padding(.horizontal, 14)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 42)
-                            .background(isSaved ? Color.white.opacity(0.12) : Color.white, in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isSaved || isSaving)
+                            .frame(height: 32)
+                            .liquidGlassCapsule(prominence: 1)
+                            .padding(.bottom, 12)
+                            .transition(.opacity)
                     }
+
+                    bottomBar
                 }
-                .padding(14)
-                .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .padding(.horizontal, 16)
-                .padding(.bottom, 18)
+                .padding(.top, max(geometry.safeAreaInsets.top, 44) + 6)
+                .padding(.bottom, max(geometry.safeAreaInsets.bottom, 14) + 4)
             }
         }
+        .ignoresSafeArea(.container, edges: .all)
+        .preferredColorScheme(.dark)
         .statusBarHidden(true)
         .onAppear(perform: setInitialCamera)
+        .onDisappear {
+            movePlayer.stop()
+            videoExportTask?.cancel()
+        }
+        .confirmationDialog("删除这个 3D 场景？", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                onDelete?()
+                dismiss()
+            }
+            Button("取消", role: .cancel) {}
+        }
+        .sheet(isPresented: $showShareSheet) {
+            SplatActivitySheet(items: shareItems)
+        }
+    }
+
+    private var currentYaw: Float { movePlayer.currentPose?.yaw ?? yaw }
+    private var currentPitch: Float { movePlayer.currentPose?.pitch ?? pitch }
+    private var currentDistance: Float { movePlayer.currentPose?.distance ?? distance }
+    private var currentTarget: SIMD3<Float> { movePlayer.currentPose?.target ?? cameraTarget }
+
+    private var topBar: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 10) {
+                Button {
+                    HapticFeedback.play(.button)
+                    movePlayer.stop()
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                        .liquidGlassCircle(prominence: 1, interactive: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭")
+
+                Button {
+                    HapticFeedback.play(.selection)
+                    stopPlaybackIfNeeded(syncToManual: false)
+                    isAutoRotate.toggle()
+                } label: {
+                    Image(systemName: "rotate.3d")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                        .background {
+                            if isAutoRotate {
+                                Circle().fill(Color.white.opacity(0.22))
+                            }
+                        }
+                        .liquidGlassCircle(prominence: 1, interactive: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isAutoRotate ? "暂停自动旋转" : "自动旋转")
+            }
+            .liquidGlassGroup(spacing: 10)
+
+            Spacer(minLength: 0)
+
+            HStack(spacing: 10) {
+                if let onSave {
+                    Button {
+                        HapticFeedback.play(.button)
+                        onSave()
+                    } label: {
+                        ZStack {
+                            if isSaving {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(.white)
+                            } else {
+                                Image(systemName: isSaved ? "checkmark" : "square.and.arrow.down")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                        .liquidGlassCircle(prominence: 1, interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isSaved || isSaving)
+                    .accessibilityLabel(isSaved ? "已保存到 3D 相册" : "保存到 3D 相册")
+                }
+
+                Button {
+                    HapticFeedback.play(.button)
+                    resetCamera()
+                } label: {
+                    Image(systemName: "scope")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                        .liquidGlassCircle(prominence: 1, interactive: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("重置视角")
+
+                Menu {
+                    ShareLink(item: url) {
+                        Label("分享 3D 模型", systemImage: "cube.transparent")
+                    }
+                    Button {
+                        Task { await captureSnapshot(toShareSheet: true) }
+                    } label: {
+                        Label("分享当前视角照片", systemImage: "photo")
+                    }
+                    Button {
+                        Task { await captureSnapshot(toShareSheet: false) }
+                    } label: {
+                        Label("保存照片到系统相册", systemImage: "square.and.arrow.down")
+                    }
+                    Button {
+                        startVideoExport()
+                    } label: {
+                        Label("导出运镜视频 (\(currentMoveForExport.title))", systemImage: "video")
+                    }
+                    if onDelete != nil {
+                        Divider()
+                        Button(role: .destructive) {
+                            showDeleteConfirm = true
+                        } label: {
+                            Label("删除 3D 场景", systemImage: "trash")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                        .liquidGlassCircle(prominence: 1, interactive: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("更多导出选项")
+            }
+            .liquidGlassGroup(spacing: 10)
+        }
+        .padding(.horizontal, 18)
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 2) {
+                ForEach(SplatCameraMove.allCases) { move in
+                    let isActive = activeMove == move && movePlayer.currentPose != nil
+                    Button {
+                        HapticFeedback.play(.selection)
+                        toggleMove(move)
+                    } label: {
+                        VStack(spacing: 3) {
+                            Image(systemName: move.icon)
+                                .font(.system(size: 14, weight: .semibold))
+                            Text(move.title)
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundStyle(isActive ? Color.black : Color.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 48)
+                        .background {
+                            if isActive {
+                                Capsule(style: .continuous).fill(Color.white)
+                            }
+                        }
+                        .contentShape(Capsule(style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(move.title)运镜")
+                }
+            }
+            .padding(4)
+            .liquidGlassCapsule(prominence: 1)
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private func exportProgressPill(progress: Double) -> some View {
+        HStack(spacing: 12) {
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.2)).frame(width: 110, height: 2)
+                Capsule()
+                    .fill(Color.white)
+                    .frame(width: max(2, 110 * CGFloat(min(max(progress, 0), 1))), height: 2)
+            }
+            Text("\(Int(progress * 100))%")
+                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+            Button {
+                videoExportTask?.cancel()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, 4)
+        .frame(height: 36)
+        .liquidGlassCapsule(prominence: 1)
+        .padding(.horizontal, 20)
+    }
+
+    private var currentMoveForExport: SplatCameraMove {
+        activeMove ?? .orbit
+    }
+
+    private func toggleMove(_ move: SplatCameraMove) {
+        if activeMove == move, movePlayer.currentPose != nil {
+            stopPlaybackIfNeeded(syncToManual: true)
+            return
+        }
+        isAutoRotate = false
+        let bounds = currentSceneBounds()
+        target = bounds.center
+        pan = .zero
+        activeMove = move
+        movePlayer.play(
+            move,
+            center: bounds.center,
+            radius: bounds.radius,
+            aspect: max(viewAspect, 0.45),
+            originYaw: yaw,
+            duration: 7.0
+        )
+    }
+
+    private func stopPlaybackIfNeeded(syncToManual: Bool) {
+        guard movePlayer.currentPose != nil else { return }
+        if syncToManual, let pose = movePlayer.currentPose {
+            yaw = pose.yaw
+            pitch = pose.pitch
+            distance = pose.distance
+            target = pose.target
+            pan = .zero
+            baseDistance = pose.distance
+        }
+        movePlayer.stop(resetPose: true)
+        activeMove = nil
     }
 
     private var dragGesture: some Gesture {
         DragGesture(minimumDistance: 2)
             .onChanged { value in
+                if movePlayer.currentPose != nil {
+                    stopPlaybackIfNeeded(syncToManual: true)
+                    dragOrigin = value.translation
+                    return
+                }
                 let dx = value.translation.width - dragOrigin.width
                 let dy = value.translation.height - dragOrigin.height
                 dragOrigin = value.translation
@@ -238,26 +467,14 @@ struct GaussianSplatViewerScreen: View {
     private var magnificationGesture: some Gesture {
         MagnificationGesture()
             .onChanged { scale in
+                if movePlayer.currentPose != nil {
+                    stopPlaybackIfNeeded(syncToManual: true)
+                }
                 distance = min(max(baseDistance / Float(scale), 0.08), 80)
             }
             .onEnded { _ in baseDistance = distance }
     }
 
-    private func modeButton(title: String, icon: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: icon)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(selected ? .black : .white)
-                .frame(maxWidth: .infinity)
-                .frame(height: 36)
-                .background(selected ? Color.white : Color.white.opacity(0.12), in: Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-
-    /// 屏幕对齐的平移目标点：把平面拖动量投影到当前相机的右 / 上轴。
-    /// 之前的实现把 pan 直接加到世界 X / Y 上，环绕（yaw / pitch）之后水平拖动会斜着漂移甚至变成推拉，
-    /// 现在无论转到哪个角度，平移都严格贴着手指的屏幕方向走。
     private var cameraTarget: SIMD3<Float> {
         let cp = cos(pitch)
         let forward = SIMD3<Float>(-sin(yaw) * cp, -sin(pitch), -cos(yaw) * cp)
@@ -266,34 +483,117 @@ struct GaussianSplatViewerScreen: View {
         return target + right * pan.x + up * pan.y
     }
 
+    private func currentSceneBounds() -> GaussianSceneBounds {
+        if let sceneBounds { return sceneBounds }
+        let b = GaussianSceneBounds.read(from: url)
+        sceneBounds = b
+        return b
+    }
+
     private func setInitialCamera() {
-        let bounds: GaussianSceneBounds
-        if let cached = sceneBounds {
-            bounds = cached
-        } else {
-            bounds = GaussianSceneBounds.read(from: url)
-            sceneBounds = bounds
-        }
+        let bounds = currentSceneBounds()
         target = bounds.center
         distance = max(bounds.radius * 2.8, 0.25)
         baseDistance = distance
     }
 
     private func resetCamera() {
+        movePlayer.stop()
+        activeMove = nil
+        isAutoRotate = false
+        isPanMode = false
         yaw = 0
         pitch = 0.12
         pan = .zero
         setInitialCamera()
     }
 
-    private func zoomIn() {
-        distance = max(distance * 0.82, 0.08)
-        baseDistance = distance
+    private func captureSnapshot(toShareSheet: Bool) async {
+        guard !isSnapshotWorking else { return }
+        isSnapshotWorking = true
+        let pose = SplatOrbitPose(yaw: currentYaw, pitch: currentPitch, distance: currentDistance, target: currentTarget)
+        let h = 1200
+        let w = max(360, (Int((Float(h) * viewAspect).rounded()) + 1) / 2 * 2)
+        let image = await SplatOffscreenQueue.shared.renderSnapshot(
+            plyURL: url,
+            pose: pose,
+            width: w,
+            height: h
+        )
+        guard let image, let jpeg = image.jpegData(compressionQuality: 0.93) else {
+            await MainActor.run {
+                isSnapshotWorking = false
+                showHUD("生成失败")
+            }
+            return
+        }
+        let outURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DualCam3D-\(UUID().uuidString)")
+            .appendingPathExtension("jpg")
+        try? jpeg.write(to: outURL, options: .atomic)
+
+        if toShareSheet {
+            await MainActor.run {
+                isSnapshotWorking = false
+                shareItems = [outURL]
+                showShareSheet = true
+            }
+        } else {
+            let ok = await SplatPhotoLibraryWriter.saveImage(image)
+            await MainActor.run {
+                isSnapshotWorking = false
+                showHUD(ok ? "照片已保存" : "无法写入系统相册")
+            }
+        }
     }
 
-    private func zoomOut() {
-        distance = min(distance * 1.22, 80)
-        baseDistance = distance
+    private func startVideoExport() {
+        guard videoExportProgress == nil else { return }
+        let move = currentMoveForExport
+        videoExportProgress = 0
+        videoExportTask = Task {
+            do {
+                let outputURL = try await SplatOffscreenQueue.shared.exportCameraMoveVideo(
+                    plyURL: url,
+                    move: move,
+                    duration: 5.0,
+                    fps: 30,
+                    width: 720,
+                    height: 1280,
+                    progress: { value in
+                        Task { @MainActor in
+                            self.videoExportProgress = value
+                        }
+                    }
+                )
+                if Task.isCancelled { return }
+                await MainActor.run {
+                    videoExportProgress = nil
+                    videoExportTask = nil
+                    showHUD("视频已生成，正在打开分享")
+                    shareItems = [outputURL]
+                    showShareSheet = true
+                }
+            } catch {
+                await MainActor.run {
+                    videoExportProgress = nil
+                    videoExportTask = nil
+                    if !(error is CancellationError) {
+                        showHUD("视频导出失败")
+                    }
+                }
+            }
+        }
+    }
+
+    private func showHUD(_ message: String) {
+        withAnimation(.easeOut(duration: 0.2)) { hudMessage = message }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            withAnimation(.easeOut(duration: 0.25)) {
+                if hudMessage == message { hudMessage = nil }
+            }
+        }
     }
 }
 
