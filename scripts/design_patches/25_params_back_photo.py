@@ -66,6 +66,7 @@ def main():
     apply_cached("p47_*.b64", os.path.join(ROOT, "DualCam", "Camera", "CameraManager.swift"), "LaunchPerf v47: optional-chain activeFormat map fix", "47_launchperf_optional_map_fix")
     apply_cached("p48_*.b64", os.path.join(ROOT, "DualCam", "Camera", "CameraManager.swift"), "GlobalPerf v48: one in-flight save", "48_global_perf")
     apply_cached("p49_*.b64", os.path.join(ROOT, "DualCam", "Spatial", "SpatialLiveCapture.swift"), "CleanDetailScan v49: minimal photo detail, thin scan line and liquid glass loading lens", "49_clean_detail_scan")
+    apply_cached("p50_*.b64", SCREEN, "PiPLiveDrag v50: real composited PiP follows finger, no ghost at previous position", "50_pip_live_drag_native_specs")
 
 
 if __name__ == "__main__":
