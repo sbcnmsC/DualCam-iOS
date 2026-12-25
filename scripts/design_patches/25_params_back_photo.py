@@ -64,6 +64,7 @@ def main():
     apply_cached("p45_*.b64", os.path.join(ROOT, "DualCam", "Spatial", "SpatialLiveCapture.swift"), "SpatialPointAxis v45: LiDAR point cloud strip + bottom scan-stripe axis replaces orbit ring", "45_gallery_flow_pointaxis_tiers")
     apply_cached("p46_*.b64", os.path.join(ROOT, "DualCam", "Camera", "CameraManager.swift"), "LaunchPerf v46: commit-safe photo ceiling, viewfinder-sized preview render & rebuild suppression", "46_gallery_compile_startup_perf")
     apply_cached("p47_*.b64", os.path.join(ROOT, "DualCam", "Camera", "CameraManager.swift"), "LaunchPerf v47: optional-chain activeFormat map fix", "47_launchperf_optional_map_fix")
+    apply_cached("p48_*.b64", os.path.join(ROOT, "DualCam", "Camera", "CameraManager.swift"), "GlobalPerf v48: one in-flight save", "48_global_perf")
 
 
 if __name__ == "__main__":
