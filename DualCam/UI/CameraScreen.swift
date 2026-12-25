@@ -1566,13 +1566,14 @@ private struct FocusReticleTicks: Shape {
     }
 }
 
+// PiPLiveDrag v50: real composited PiP follows finger, no ghost at previous position
 struct PiPOverlay: View {
     @EnvironmentObject private var cam: CameraManager
     let size: CGSize
     var iconRotationDegrees: CGFloat = 0
 
-    @State private var dragOriginCenter: CGPoint? = nil
-    @State private var dragTranslation: CGSize = .zero
+    @State private var dragStartCenter: CGPoint? = nil
+    @State private var dragTouchStart: CGPoint? = nil
     @State private var isDraggingPiP = false
     @State private var pinchStart: CGFloat? = nil
     @State private var resizeStart: CGFloat? = nil
@@ -1593,29 +1594,18 @@ struct PiPOverlay: View {
     var body: some View {
         let rect = previewRect
 
-        // Match the proven Build #92 layout: the preview surface, gesture surface and
-        // resize handle are direct siblings in one bottom-trailing aligned ZStack.
+        // The compositor draws the live PiP video at cam.cfg.pipCenter, which is updated on every
+        // drag tick. Only the transparent gesture surface and resize handle sit above the video,
+        // so no old-position window and no frosted placeholder box appear while dragging.
         ZStack(alignment: .bottomTrailing) {
-            if isDraggingPiP {
-                dragPlaceholder(in: rect)
-            } else {
-                // The live preview is rendered by the compositor behind this overlay.
-                // Tap-to-swap is attached to the shared gesture surface below.
-                Color.clear
-                    .allowsHitTesting(false)
-            }
-
             Color.clear
                 .contentShape(Rectangle())
                 .gesture(moveGesture)
                 .simultaneousGesture(pinchGesture)
-                // Keep tap-to-swap and drag-to-move on the same hit surface.
-                // A tap is recognized only when the finger does not move; a drag
-                // continues to be handled by the Build #92 move gesture above.
+                // Tap-to-swap stays on the same surface: a stationary tap swaps cameras,
+                // while a drag moves the live PiP itself.
                 .simultaneousGesture(
                     TapGesture().onEnded {
-                        // Camera swapping is allowed during recording and photo capture;
-                        // only suppress taps that belong to an active PiP drag/resize gesture.
                         guard !isDraggingPiP, !isResizingPiP else { return }
                         cam.swapCameras()
                     }
@@ -1632,39 +1622,9 @@ struct PiPOverlay: View {
                 .contentShape(Circle())
                 .gesture(resizeGesture)
         }
-        // One measured frame and one position for the image and its resize control.
         .frame(width: rect.width, height: rect.height)
         .position(x: rect.midX, y: rect.midY)
-        // The same transform moves both siblings together.
-        .offset(dragTranslation)
         .animation(.smooth(duration: 0.26), value: size)
-    }
-
-    @ViewBuilder
-    private func dragPlaceholder(in rect: CGRect) -> some View {
-        let corner = min(rect.width, rect.height) * min(max(cam.cfg.pipCorner, 0), 0.5)
-        let border = max(0, cam.cfg.pipBorder / 390.0 * size.width)
-        let symbol = Image(systemName: "arrow.up.left.and.arrow.down.right")
-            .rotationEffect(.degrees(iconRotationDegrees))
-            .animation(.smooth(duration: 0.28), value: iconRotationDegrees)
-            .font(.system(size: 20))
-            .foregroundStyle(.white.opacity(0.85))
-
-        if cam.cfg.pipShape == .circle {
-            Circle()
-                .fill(.ultraThinMaterial)
-                .overlay(Circle().fill(Color.white.opacity(0.12)))
-                .overlay(Circle().stroke(Color.white.opacity(0.3), lineWidth: border))
-                .overlay(symbol)
-        } else {
-            RoundedRectangle(cornerRadius: corner, style: .circular)
-                .fill(.ultraThinMaterial)
-                .overlay(RoundedRectangle(cornerRadius: corner, style: .circular)
-                    .fill(Color.white.opacity(0.12)))
-                .overlay(RoundedRectangle(cornerRadius: corner, style: .circular)
-                    .stroke(Color.white.opacity(0.3), lineWidth: border))
-                .overlay(symbol)
-        }
     }
 
     private func boundedCenter(_ candidate: CGPoint, config: Config) -> CGPoint {
@@ -1679,34 +1639,40 @@ struct PiPOverlay: View {
         DragGesture(minimumDistance: 4, coordinateSpace: .global)
             .onChanged { value in
                 guard pinchStart == nil, !isResizingPiP else { return }
-                if dragOriginCenter == nil {
+                if dragStartCenter == nil || dragTouchStart == nil {
                     guard !cam.isRecording && !cam.isCapturingPhoto else { return }
-                    dragOriginCenter = CGPoint(x: normalizedRect.midX, y: normalizedRect.midY)
+                    let n = Compositor.pipRectNormalized(cfg: cam.cfg)
+                    dragStartCenter = CGPoint(x: n.midX, y: n.midY)
+                    dragTouchStart = value.location
                     isDraggingPiP = true
                     cam.setPiPDragPreviewActive(true)
                     HapticFeedback.play(.button)
+                    return
                 }
-
-                let base = previewRect
-                dragTranslation = CGSize(
-                    width: min(max(value.translation.width, -base.minX), size.width - base.maxX),
-                    height: min(max(value.translation.height, -base.minY), size.height - base.maxY)
+                guard let startCenter = dragStartCenter, let startTouch = dragTouchStart else { return }
+                let candidate = CGPoint(
+                    x: startCenter.x + (value.location.x - startTouch.x) / max(size.width, 1),
+                    y: startCenter.y + (value.location.y - startTouch.y) / max(size.height, 1)
                 )
+                let bounded = boundedCenter(candidate, config: cam.cfg)
+                if abs(cam.cfg.pipCenter.x - bounded.x) > 0.0002 || abs(cam.cfg.pipCenter.y - bounded.y) > 0.0002 {
+                    var transaction = Transaction()
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        cam.cfg.pipCenter = bounded
+                    }
+                }
             }
             .onEnded { _ in
-                if let origin = dragOriginCenter {
-                    var next = cam.cfg
-                    let candidate = CGPoint(
-                        x: origin.x + dragTranslation.width / max(size.width, 1),
-                        y: origin.y + dragTranslation.height / max(size.height, 1)
-                    )
-                    next.pipCenter = boundedCenter(candidate, config: next)
-                    cam.cfg = next
-                    cam.snapPiP()
+                if dragStartCenter != nil {
+                    var transaction = Transaction()
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        cam.snapPiP()
+                    }
                 }
-
-                dragTranslation = .zero
-                dragOriginCenter = nil
+                dragStartCenter = nil
+                dragTouchStart = nil
                 isDraggingPiP = false
                 cam.clearPiPDragPreview()
             }
@@ -1718,8 +1684,8 @@ struct PiPOverlay: View {
                 guard !cam.isRecording && !cam.isCapturingPhoto, !isResizingPiP else { return }
                 if pinchStart == nil {
                     pinchStart = cam.cfg.pipWidth
-                    dragOriginCenter = nil
-                    dragTranslation = .zero
+                    dragStartCenter = nil
+                    dragTouchStart = nil
                     isDraggingPiP = false
                     cam.clearPiPDragPreview()
                 }
@@ -1738,8 +1704,8 @@ struct PiPOverlay: View {
                 if resizeStart == nil {
                     resizeStart = cam.cfg.pipWidth
                     isResizingPiP = true
-                    dragOriginCenter = nil
-                    dragTranslation = .zero
+                    dragStartCenter = nil
+                    dragTouchStart = nil
                     isDraggingPiP = false
                     cam.clearPiPDragPreview()
                 }

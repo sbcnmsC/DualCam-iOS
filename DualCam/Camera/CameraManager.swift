@@ -110,7 +110,8 @@ final class CameraManager: NSObject, ObservableObject {
     @Published var outputLabel = ""
     @Published var effectiveFPS = 30
     @Published private(set) var effectiveVideoHeight = 1080
-    @Published private(set) var supportedFPSRates: [Int] = [30, 60, 120]
+    @Published private(set) var supportedFPSRates: [Int] = [30, 60]
+    @Published private(set) var supportedFPSRatesByResolution: [String: [Int]] = [:]
     @Published private(set) var photoTierLabels: [String] = ["标准 · 12MP", "高清 · 24MP", "满像素 · 48MP"]
     @Published var filterThumbs: [String: UIImage] = [:]
     @Published var thumbsActive = false { didSet { setSharedThumbs(thumbsActive) } }
@@ -311,6 +312,8 @@ final class CameraManager: NSObject, ObservableObject {
     private var sharedInterfaceOrientation: UIInterfaceOrientation = .portrait
     /// While PiP is dragged, omit the secondary image from idle preview rendering.
     private var sharedPiPDragActive = false
+    /// Guarded by lock: coalesces rapid video spec changes into one session rebuild.
+    private var specRebuildGeneration: UInt64 = 0
     private var sharedThumbs = false
     private var thumbsNeedRefresh = false
     private var latest: [CVPixelBuffer?] = [nil, nil]
@@ -657,12 +660,17 @@ final class CameraManager: NSObject, ObservableObject {
             return Int(min(d.width, d.height))
         } ?? height
         let fpsRates = supportedMultiCamFPSRates(targetHeight: activeShortEdge)
+        var fpsByResolution: [String: [Int]] = [:]
+        for option in ResolutionOption.allCases {
+            fpsByResolution[option.rawValue] = supportedMultiCamFPSRates(for: option)
+        }
         let tierLabels = makePhotoTierLabels()
         DispatchQueue.main.async {
             self.slotInfos = infos
             self.effectiveFPS = usedFPS
             self.effectiveVideoHeight = activeShortEdge
             self.supportedFPSRates = fpsRates
+            self.supportedFPSRatesByResolution = fpsByResolution
             self.photoTierLabels = tierLabels
             if !fpsRates.contains(self.cfg.fps),
                let fallbackFPS = fpsRates.last(where: { $0 <= self.cfg.fps }) ?? fpsRates.last {
@@ -906,7 +914,17 @@ final class CameraManager: NSObject, ObservableObject {
         if !suppressFPSRebuild && (old.resolution != new.resolution || old.fps != new.fps) {
             // 重建会话期间预览会停住：先标记未就绪，让预览显示「切换中」遮罩而不是卡死的画面
             if !combos.isEmpty { ready = false }
-            sessionQueue.async {
+            // PiPLiveDrag v50 / NativeSpec: coalesce rapid spec taps into one rebuild after 0.18s.
+            lock.lock()
+            specRebuildGeneration &+= 1
+            let generation = specRebuildGeneration
+            lock.unlock()
+            sessionQueue.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+                guard let self else { return }
+                self.lock.lock()
+                let isLatest = self.specRebuildGeneration == generation
+                self.lock.unlock()
+                guard isLatest else { return }
                 self.errorStepDown = 0
                 self.rebuild()
             }
@@ -2524,9 +2542,10 @@ final class CameraManager: NSObject, ObservableObject {
     /// Mirrors configureFormat's fps pool availability so UI frame-rate options never offer an impossible combination.
     private func supportedMultiCamFPSRates(targetHeight: Int) -> [Int] {
         let activeDevices = devices.compactMap { $0 }
-        guard !activeDevices.isEmpty else { return [30, 60, 120] }
+        // Native Camera standard video frame rates: 24 / 25 / 30 / 60 (120/240 belong to Slo-Mo, not normal video).
+        let rates = [24, 25, 30, 60]
+        guard !activeDevices.isEmpty else { return [30] }
         let wantUHD = targetHeight >= 2160
-        let rates = [30, 60, 120]
         let supportedSets: [Set<Int>] = activeDevices.map { dev in
             let multi = dev.formats.filter { $0.isMultiCamSupported }
             let anyUHD = multi.contains {
@@ -2554,6 +2573,50 @@ final class CameraManager: NSObject, ObservableObject {
             return ok
         }
         let intersection = supportedSets.reduce(supportedSets[0]) { $0.intersection($1) }
+        let result = rates.filter { intersection.contains($0) }
+        return result.isEmpty ? [30] : result
+    }
+
+    /// sessionQueue-only. Per-tier native fps pool for the 录像 spec UI (mirrors MultiCam format families).
+    private func supportedMultiCamFPSRates(for tier: ResolutionOption) -> [Int] {
+        let activeDevices = devices.compactMap { $0 }
+        let rates = [24, 25, 30, 60]
+        guard !activeDevices.isEmpty else { return [30] }
+        func shortEdge(_ f: AVCaptureDevice.Format) -> Int {
+            let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+            return Int(min(d.width, d.height))
+        }
+        func pool(_ dev: AVCaptureDevice, tier: ResolutionOption) -> [AVCaptureDevice.Format] {
+            let multi = dev.formats.filter { $0.isMultiCamSupported }
+            switch tier {
+            case .p720:
+                let p = multi.filter { (640...880).contains(shortEdge($0)) }
+                return p.isEmpty ? multi : p
+            case .p1080:
+                let p = multi.filter { (950...1360).contains(shortEdge($0)) }
+                return p.isEmpty ? multi.filter { shortEdge($0) < 1900 } : p
+            case .maximum:
+                let uhd = multi.filter { shortEdge($0) >= 2000 }
+                return uhd.isEmpty ? multi : uhd
+            }
+        }
+        var supportedSets: [Set<Int>] = []
+        for dev in activeDevices {
+            let p = pool(dev, tier: tier)
+            guard !p.isEmpty else { continue }
+            var ok = Set<Int>()
+            for rate in rates {
+                let found = p.contains { f in
+                    f.videoSupportedFrameRateRanges.contains {
+                        $0.minFrameRate <= Double(rate) && Double(rate) <= $0.maxFrameRate
+                    }
+                }
+                if found { ok.insert(rate) }
+            }
+            supportedSets.append(ok)
+        }
+        guard let first = supportedSets.first else { return [30] }
+        let intersection = supportedSets.dropFirst().reduce(first) { $0.intersection($1) }
         let result = rates.filter { intersection.contains($0) }
         return result.isEmpty ? [30] : result
     }
@@ -3943,5 +4006,36 @@ private final class NativeStillBatch {
         self.flashSlot = flashSlot
         self.completion = completion
         self.burstCompletion = burstCompletion
+    }
+}
+
+
+// PiPLiveDrag v50: real composited PiP follows finger; native Camera video spec helpers.
+extension CameraManager {
+    /// Main-thread safe: native 24/25/30/60 fps options supported by current MultiCam hardware for a video tier.
+    func nativeFPSOptions(for resolution: ResolutionOption) -> [Int] {
+        let raw = supportedFPSRatesByResolution[resolution.rawValue] ?? supportedFPSRates
+        let native = [24, 25, 30, 60].filter { raw.contains($0) }
+        return native.isEmpty ? [30] : native
+    }
+
+    /// Apply resolution and fps in one Config assignment so only one rebuild cycle runs.
+    func applyVideoSpec(resolution: ResolutionOption, fps: Int) {
+        guard resolution != cfg.resolution || fps != cfg.fps else { return }
+        var next = cfg
+        next.resolution = resolution
+        next.fps = fps
+        cfg = next
+    }
+
+    /// Switch video resolution and clamp fps to a supported native rate in the same commit.
+    func setVideoResolutionTier(_ resolution: ResolutionOption) {
+        guard resolution != cfg.resolution else { return }
+        let supported = nativeFPSOptions(for: resolution)
+        var nextFPS = cfg.fps
+        if !supported.contains(nextFPS) {
+            nextFPS = supported.last(where: { $0 < nextFPS }) ?? supported.first ?? 30
+        }
+        applyVideoSpec(resolution: resolution, fps: nextFPS)
     }
 }

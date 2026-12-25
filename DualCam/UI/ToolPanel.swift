@@ -830,7 +830,7 @@ private struct ControlCenterHubGrid: View {
         case .aspectCycle:
             return HubActionPresentation(
                 icon: "aspectratio", title: "画幅比例", shortTitle: "画幅",
-                subtitle: cam.cfg.aspect.rawValue,
+                subtitle: cam.cfg.aspect.specTitle,
                 isActive: false, tint: .white, disabled: false
             )
         case .layoutCycle:
@@ -1083,7 +1083,7 @@ struct CaptureGridPage: View {
                 }
             }
             tile(icon: "aspectratio", title: "画幅",
-                 detail: cam.cfg.aspect.rawValue,
+                 detail: cam.cfg.aspect.specTitle,
                  active: cam.cfg.aspect != .free) {
                 let all = CanvasAspect.allCases
                 let index = all.firstIndex(of: cam.cfg.aspect) ?? 0
@@ -1185,7 +1185,7 @@ private struct SettingsHubPage: View {
 
     private func detail(for page: PanelTab) -> String {
         switch page {
-        case .settingsCapture: return "\(cam.cfg.resolution.displayTitle) · \(cam.cfg.fps)fps"
+        case .settingsCapture: return "\(cam.cfg.resolution.displayTitle) · \(cam.cfg.fps) fps"
         case .sound: return cueSoundsEnabled ? "开启" : "关闭"
         case .interaction: return hapticsEnabled ? "开启" : "关闭"
         case .quickBar: return "自定义"
@@ -1253,50 +1253,185 @@ private struct SettingsHubPage: View {
         .buttonStyle(.plain)
     }
 }
+/// 统一的苹果风规格选择胶囊组：等宽胶囊、选中项原相机黄字高亮、统一标题列宽与分隔线。
+private struct SpecPillRow<Value: Hashable>: View {
+    let title: String?
+    let options: [(value: Value, label: String)]
+    @Binding var selection: Value
+    var disabled = false
+    var showsDivider = true
+    var inCard = true
+
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 8), count: 3)
+    }
+
+    var body: some View {
+        Group {
+            if options.count > 4 {
+                VStack(alignment: .leading, spacing: 10) {
+                    if let title {
+                        Text(title)
+                            .font(.system(size: 15))
+                            .foregroundStyle(Color(uiColor: .label))
+                    }
+                    LazyVGrid(columns: columns, spacing: 8) {
+                        ForEach(options.indices, id: \.self) { index in
+                            pill(label: options[index].label, selected: options[index].value == selection) {
+                                choose(options[index].value)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, inCard ? 16 : 0)
+                .padding(.vertical, inCard ? 12 : 2)
+            } else {
+                HStack(spacing: 12) {
+                    if let title {
+                        Text(title)
+                            .font(.system(size: 15))
+                            .foregroundStyle(Color(uiColor: .label))
+                            .lineLimit(1)
+                            .frame(width: 52, alignment: .leading)
+                    }
+                    HStack(spacing: 6) {
+                        ForEach(options.indices, id: \.self) { index in
+                            pill(label: options[index].label, selected: options[index].value == selection) {
+                                choose(options[index].value)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .padding(.horizontal, inCard ? 16 : 0)
+                .frame(minHeight: inCard ? 50 : 44)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .disabled(disabled)
+        .opacity(disabled ? 0.45 : 1)
+        .overlay(alignment: .bottom) {
+            if showsDivider {
+                Rectangle()
+                    .fill(Color.white.opacity(0.08))
+                    .frame(height: 0.5)
+                    .padding(.leading, 16)
+            }
+        }
+    }
+
+    private func choose(_ value: Value) {
+        guard !disabled, value != selection else { return }
+        HapticFeedback.play(.selection)
+        selection = value
+    }
+
+    private func pill(label: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                .monospacedDigit()
+                .foregroundStyle(selected ? Color.yellow : Color.white.opacity(0.84))
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
+                .frame(maxWidth: .infinity)
+                .frame(height: 38)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(selected ? Color.white.opacity(0.16) : Color.white.opacity(0.07))
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(selected ? Color.yellow.opacity(0.42) : Color.white.opacity(0.10), lineWidth: 0.5)
+                )
+                .contentShape(Capsule(style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// 原相机「录制视频」风格的分辨率 × 帧率组合菜单行：按分辨率分组，选中组合带勾。
+private struct SpecVideoComboRow: View {
+    @EnvironmentObject private var cam: CameraManager
+    var showsDivider = true
+
+    private let menuTiers: [ResolutionOption] = [.maximum, .p1080, .p720]
+
+    var body: some View {
+        NativeSettingsRow(showsDivider: showsDivider) {
+            Menu {
+                ForEach(menuTiers) { tier in
+                    Section(tier.displayTitle) {
+                        ForEach(cam.nativeFPSOptions(for: tier), id: \.self) { fps in
+                            Button {
+                                guard !cam.isRecording else { return }
+                                HapticFeedback.play(.selection)
+                                cam.applyVideoSpec(resolution: tier, fps: fps)
+                            } label: {
+                                if cam.cfg.resolution == tier && cam.cfg.fps == fps {
+                                    Label("\(fps) fps", systemImage: "checkmark")
+                                } else {
+                                    Text("\(fps) fps")
+                                }
+                            }
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Text("录像规格")
+                        .font(.system(size: 15))
+                        .foregroundStyle(Color(uiColor: .label))
+                    Spacer(minLength: 4)
+                    Text("\(cam.cfg.resolution.displayTitle) · \(cam.cfg.fps) fps")
+                        .font(.system(size: 15, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.yellow)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color(uiColor: .tertiaryLabel))
+                }
+                .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(cam.isRecording)
+            .opacity(cam.isRecording ? 0.45 : 1)
+            .accessibilityLabel("录像规格，\(cam.cfg.resolution.displayTitle) \(cam.cfg.fps) fps")
+        }
+    }
+}
+
+private func photoMPSpecOptions(_ cam: CameraManager) -> [(value: PhotoResolutionOption, label: String)] {
+    PhotoResolutionOption.allCases.enumerated().map { index, option in
+        let raw = index < cam.photoTierLabels.count ? cam.photoTierLabels[index] : option.shortTitle
+        let part = raw.components(separatedBy: " · ").last ?? raw
+        let cleaned = part.replacingOccurrences(of: " MP", with: "MP").replacingOccurrences(of: "MP", with: " MP")
+        return (option, cleaned)
+    }
+}
+
 private struct SettingsCapturePage: View {
     @EnvironmentObject private var cam: CameraManager
 
+    private var fpsOptions: [(value: Int, label: String)] {
+        cam.nativeFPSOptions(for: cam.cfg.resolution).map { (value: $0, label: "\($0)") }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            NativeSettingsSection(
-                "拍摄",
-                footer: "录像分辨率独立控制视频流；拍照像素直接调用传感器照片尺寸，满像素档输出传感器最大原图。帧率选项随分辨率硬件能力匹配。"
-            ) {
-                NativeSettingsPickerRow(
-                    title: "画幅",
-                    options: CanvasAspect.allCases.map { (value: $0, label: $0.rawValue) },
-                    selection: Binding(
-                        get: { cam.cfg.aspect },
-                        set: { newValue in
-                            withAnimation(.smooth(duration: 0.3)) { cam.cfg.aspect = newValue }
-                        }
-                    )
-                )
-                NativeSettingsPickerRow(
-                    title: "录像分辨率",
-                    options: ResolutionOption.allCases.map { (value: $0, label: $0.displayTitle) },
-                    selection: $cam.cfg.resolution,
-                    disabled: cam.isRecording
-                )
-                NativeSettingsPickerRow(
-                    title: "拍照像素",
-                    options: PhotoResolutionOption.allCases.enumerated().map { index, option in
-                        (value: option, label: index < cam.photoTierLabels.count ? cam.photoTierLabels[index] : option.shortTitle)
-                    },
+        VStack(alignment: .leading, spacing: 14) {
+            NativeSettingsSection("拍照") {
+                SpecPillRow(
+                    title: "分辨率",
+                    options: photoMPSpecOptions(cam),
                     selection: $cam.cfg.photoResolution,
                     disabled: cam.isRecording
                 )
-                NativeSettingsPickerRow(
-                    title: "帧率",
-                    options: ([30, 60, 120].filter { cam.supportedFPSRates.contains($0) }).map { (value: $0, label: "\($0) fps") },
-                    selection: $cam.cfg.fps,
-                    disabled: cam.isRecording
-                )
-                NativeSettingsPickerRow(
-                    title: "保存",
-                    options: OutputMode.allCases.map { (value: $0, label: $0.rawValue) },
-                    selection: $cam.cfg.outputMode,
-                    disabled: cam.isRecording
+                SpecPillRow(
+                    title: "画幅",
+                    options: CanvasAspect.allCases.map { (value: $0, label: $0.specTitle) },
+                    selection: $cam.cfg.aspect
                 )
                 NativeSettingsToggle(
                     title: "实况照片",
@@ -1320,10 +1455,40 @@ private struct SettingsCapturePage: View {
                         disabled: cam.cfg.outputMode == .original
                     )
                 }
-                NativeSettingsPickerRow(
+                SpecPillRow(
                     title: "定时器",
                     options: [(value: 0, label: "关"), (value: 3, label: "3 秒"), (value: 10, label: "10 秒")],
-                    selection: $cam.timerSeconds
+                    selection: $cam.timerSeconds,
+                    showsDivider: false
+                )
+            }
+
+            NativeSettingsSection("录像") {
+                SpecVideoComboRow()
+                SpecPillRow(
+                    title: "分辨率",
+                    options: ResolutionOption.allCases.map { (value: $0, label: $0.displayTitle) },
+                    selection: Binding(
+                        get: { cam.cfg.resolution },
+                        set: { cam.setVideoResolutionTier($0) }
+                    ),
+                    disabled: cam.isRecording
+                )
+                SpecPillRow(
+                    title: "帧率",
+                    options: fpsOptions,
+                    selection: $cam.cfg.fps,
+                    disabled: cam.isRecording,
+                    showsDivider: false
+                )
+            }
+
+            NativeSettingsSection("输出与画面") {
+                SpecPillRow(
+                    title: "保存",
+                    options: OutputMode.allCases.map { (value: $0, label: $0.rawValue) },
+                    selection: $cam.cfg.outputMode,
+                    disabled: cam.isRecording
                 )
                 if cam.combos.count > 1 {
                     NativeSettingsPickerRow(
@@ -1333,15 +1498,11 @@ private struct SettingsCapturePage: View {
                         disabled: cam.isRecording
                     )
                 }
-                NativeSettingsToggle(title: "弱光增亮", isOn: $cam.cfg.lowLight)
                 NativeSettingsToggle(title: "视频防抖", isOn: $cam.cfg.stabilization)
                 NativeSettingsToggle(title: "前置镜像", isOn: $cam.cfg.mirrorFront)
-                NativeSettingsToggle(title: "三分参考线", isOn: $cam.cfg.showGrid, showsDivider: false)
+                NativeSettingsToggle(title: "弱光增亮", isOn: $cam.cfg.lowLight)
+                NativeSettingsToggle(title: "参考线", isOn: $cam.cfg.showGrid, showsDivider: false)
             }
-            .onChange(of: cam.cfg.aspect) { _, _ in HapticFeedback.play(.selection) }
-            .onChange(of: cam.cfg.resolution) { _, _ in HapticFeedback.play(.selection) }
-            .onChange(of: cam.cfg.fps) { _, _ in HapticFeedback.play(.selection) }
-            .onChange(of: cam.cfg.photoResolution) { _, _ in HapticFeedback.play(.selection) }
         }
         .padding(.bottom, 8)
     }
@@ -2566,32 +2727,36 @@ struct QuickParamsTab: View {
                           valueText: String(format: "%.1f×", Double(cam.displayZoom(slot: i))),
                           formatValue: { String(format: "%.1f×", $0) })
         case .resolution:
-            VStack(spacing: 10) {
-                HStack {
-                    Text("录像").font(.system(size: 13, weight: .semibold))
-                    Picker("录像分辨率", selection: $cam.cfg.resolution) {
-                        ForEach(ResolutionOption.allCases) { option in Text(option.displayTitle).tag(option) }
-                    }
-                    .pickerStyle(.segmented).disabled(cam.isRecording)
-                }
-                HStack {
-                    Text("拍照").font(.system(size: 13, weight: .semibold))
-                    Picker("拍照像素", selection: $cam.cfg.photoResolution) {
-                        ForEach(PhotoResolutionOption.allCases) { option in Text(option.shortTitle).tag(option) }
-                    }
-                    .pickerStyle(.segmented).disabled(cam.isRecording)
-                }
+            VStack(alignment: .leading, spacing: 10) {
+                SpecPillRow(
+                    title: "录像",
+                    options: ResolutionOption.allCases.map { (value: $0, label: $0.displayTitle) },
+                    selection: Binding(
+                        get: { cam.cfg.resolution },
+                        set: { cam.setVideoResolutionTier($0) }
+                    ),
+                    disabled: cam.isRecording,
+                    showsDivider: false,
+                    inCard: false
+                )
+                SpecPillRow(
+                    title: "拍照",
+                    options: photoMPSpecOptions(cam),
+                    selection: $cam.cfg.photoResolution,
+                    disabled: cam.isRecording,
+                    showsDivider: false,
+                    inCard: false
+                )
             }
         case .frameRate:
-            HStack {
-                Text("帧率").font(.system(size: 13, weight: .semibold))
-                Picker("帧率", selection: $cam.cfg.fps) {
-                    ForEach([30, 60, 120].filter { cam.supportedFPSRates.contains($0) }, id: \.self) { rate in
-                        Text("\(rate) fps").tag(rate)
-                    }
-                }
-                .pickerStyle(.segmented).disabled(cam.isRecording)
-            }
+            SpecPillRow(
+                title: "帧率",
+                options: cam.nativeFPSOptions(for: cam.cfg.resolution).map { (value: $0, label: "\($0)") },
+                selection: $cam.cfg.fps,
+                disabled: cam.isRecording,
+                showsDivider: false,
+                inCard: false
+            )
         case .timer:
             HStack {
                 Text("定时器").font(.system(size: 13, weight: .semibold))
@@ -2708,12 +2873,13 @@ struct QuickParamsTab: View {
                           range: 0.25...0.75, valueText: "\(Int(cam.cfg.splitRatio * 100))%",
                           disabled: cam.cfg.layout != .split)
         case .aspect:
-            HStack {
-                Text("画幅").font(.system(size: 13, weight: .semibold))
-                Picker("画幅", selection: $cam.cfg.aspect) {
-                    ForEach(CanvasAspect.allCases) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.menu)
-            }
+            SpecPillRow(
+                title: "画幅",
+                options: CanvasAspect.allCases.map { (value: $0, label: $0.specTitle) },
+                selection: $cam.cfg.aspect,
+                showsDivider: false,
+                inCard: false
+            )
         case .filter:
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
@@ -2742,12 +2908,14 @@ struct QuickParamsTab: View {
                               formatValue: { "\(Int($0 * 100))%" })
             }
         case .outputMode:
-            HStack {
-                Text("保存模式").font(.system(size: 13, weight: .semibold))
-                Picker("保存模式", selection: $cam.cfg.outputMode) {
-                    ForEach(OutputMode.allCases) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented).disabled(cam.isRecording)
-            }
+            SpecPillRow(
+                title: "保存",
+                options: OutputMode.allCases.map { (value: $0, label: $0.rawValue) },
+                selection: $cam.cfg.outputMode,
+                disabled: cam.isRecording,
+                showsDivider: false,
+                inCard: false
+            )
         case .livePhoto:
             Toggle("实况照片", isOn: Binding(
                 get: { cam.cfg.livePhoto },
@@ -2756,9 +2924,14 @@ struct QuickParamsTab: View {
             .font(.system(size: 13))
             .disabled(!cam.canChangeLivePhotoSetting)
         case .liveMotion:
-            Picker("实况动态来源", selection: $cam.cfg.liveMotion) {
-                ForEach(LiveMotionSource.allCases) { Text($0.rawValue).tag($0) }
-            }.pickerStyle(.segmented).disabled(cam.cfg.outputMode == .original)
+            SpecPillRow(
+                title: "实况",
+                options: LiveMotionSource.allCases.map { (value: $0, label: $0 == .secondary ? "副摄" : $0.rawValue) },
+                selection: $cam.cfg.liveMotion,
+                disabled: cam.cfg.outputMode == .original,
+                showsDivider: false,
+                inCard: false
+            )
         case .lowLight:
             Toggle("弱光增亮", isOn: $cam.cfg.lowLight).font(.system(size: 13))
         case .mirrorFront:

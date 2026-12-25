@@ -52,6 +52,21 @@ enum CanvasAspect: String, CaseIterable, Identifiable, Codable {
     }
 }
 
+extension CanvasAspect {
+    /// 原相机风格画幅名称：竖屏 3:4 传感器画幅与原相机一致显示为 4:3，全屏自由简写为全屏。
+    /// 仅用于界面展示，rawValue 保持不变以兼容已保存配置与跨设备同步。
+    var specTitle: String {
+        switch self {
+        case .r34: return "4:3"
+        case .r169: return "16:9"
+        case .r11: return "1:1"
+        case .r916: return "9:16"
+        case .r219: return "21:9"
+        case .free: return "全屏"
+        }
+    }
+}
+
 enum ResolutionOption: String, CaseIterable, Identifiable, Codable {
     case p720 = "720p"
     case p1080 = "1080p"
