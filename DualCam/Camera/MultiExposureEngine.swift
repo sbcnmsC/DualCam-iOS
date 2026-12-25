@@ -67,76 +67,79 @@ enum MultiExposureCompositor {
         colorSpace: CGColorSpace,
         ciContext: CIContext
     ) -> RenderResult? {
-        guard !frames.isEmpty else { return nil }
-        let firstData = frames[0]
-        guard let firstCI = CIImage(data: firstData, options: [.applyOrientationProperty: true]),
-              firstCI.extent.width > 1, firstCI.extent.height > 1 else { return nil }
+        return autoreleasepool {
+            guard !frames.isEmpty else { return nil }
+            let firstData = frames[0]
+            guard let firstCI = CIImage(data: firstData, options: [.applyOrientationProperty: true]),
+                  firstCI.extent.width > 1, firstCI.extent.height > 1 else { return nil }
 
-        let extent = firstCI.extent.integral
-        let width = Int(extent.width)
-        let height = Int(extent.height)
-        guard width > 1, height > 1 else { return nil }
-        let bounds = CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height))
+            let extent = firstCI.extent.integral
+            let width = Int(extent.width)
+            let height = Int(extent.height)
+            guard width > 1, height > 1 else { return nil }
+            let bounds = CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height))
 
-        guard let ctx = CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return nil }
+            guard let ctx = CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return nil }
 
-        ctx.interpolationQuality = .high
-        // Draw first frame inside its own autoreleasepool so its 48MP bitmap is freed immediately after drawing.
-        let drewFirst = autoreleasepool { () -> Bool in
-            guard let firstCG = ciContext.createCGImage(
-                firstCI,
-                from: extent,
-                format: .RGBA8,
-                colorSpace: colorSpace
-            ) else { return false }
-            ctx.saveGState()
-            ctx.setBlendMode(.copy)
-            ctx.setAlpha(1.0)
-            ctx.draw(firstCG, in: bounds)
-            ctx.restoreGState()
-            return true
-        }
-        guard drewFirst else { return nil }
+            ctx.interpolationQuality = .high
+            // Draw first frame inside its own autoreleasepool so its 48MP bitmap is freed immediately after drawing.
+            let drewFirst = autoreleasepool { () -> Bool in
+                guard let firstCG = ciContext.createCGImage(
+                    firstCI,
+                    from: extent,
+                    format: .RGBA8,
+                    colorSpace: colorSpace
+                ) else { return false }
+                ctx.saveGState()
+                ctx.setBlendMode(.copy)
+                ctx.setAlpha(1.0)
+                ctx.draw(firstCG, in: bounds)
+                ctx.restoreGState()
+                return true
+            }
+            guard drewFirst else { return nil }
 
-        let clampedStrength = CGFloat(min(max(strength, 0.05), 1.0))
-        if frames.count > 1 {
-            for index in 1..<frames.count {
-                autoreleasepool {
-                    let weight: CGFloat = mode == .average ? (1.0 / CGFloat(index + 1)) : clampedStrength
-                    let blend: CGBlendMode = mode == .average ? .normal : mode.cgBlendMode
-                    drawAdditionalFrame(
-                        data: frames[index],
-                        context: ctx,
-                        bounds: bounds,
-                        blend: blend,
-                        alpha: weight,
-                        colorSpace: colorSpace,
-                        ciContext: ciContext
-                    )
+            let clampedStrength = CGFloat(min(max(strength, 0.05), 1.0))
+            if frames.count > 1 {
+                for index in 1..<frames.count {
+                    autoreleasepool {
+                        let weight: CGFloat = mode == .average ? (1.0 / CGFloat(index + 1)) : clampedStrength
+                        let blend: CGBlendMode = mode == .average ? .normal : mode.cgBlendMode
+                        drawAdditionalFrame(
+                            data: frames[index],
+                            context: ctx,
+                            bounds: bounds,
+                            blend: blend,
+                            alpha: weight,
+                            colorSpace: colorSpace,
+                            ciContext: ciContext
+                        )
+                    }
                 }
             }
+
+            guard let outputCG = ctx.makeImage() else { return nil }
+            guard let jpegData = encodeJPEG(cgImage: outputCG, sourceData: firstData) else { return nil }
+
+            let overlayThumb = downsample(cgImage: outputCG, maxPixel: 1600, colorSpace: colorSpace)
+            let smallThumb = downsample(cgImage: outputCG, maxPixel: 240, colorSpace: colorSpace)
+            return RenderResult(
+                jpegData: jpegData,
+                overlayImage: overlayThumb,
+                thumbImage: smallThumb,
+                pixelWidth: width,
+                pixelHeight: height
+            )
+    
         }
-
-        guard let outputCG = ctx.makeImage() else { return nil }
-        guard let jpegData = encodeJPEG(cgImage: outputCG, sourceData: firstData) else { return nil }
-
-        let overlayThumb = downsample(cgImage: outputCG, maxPixel: 1600, colorSpace: colorSpace)
-        let smallThumb = downsample(cgImage: outputCG, maxPixel: 240, colorSpace: colorSpace)
-        return RenderResult(
-            jpegData: jpegData,
-            overlayImage: overlayThumb,
-            thumbImage: smallThumb,
-            pixelWidth: width,
-            pixelHeight: height
-        )
     }
 
     private static func drawAdditionalFrame(

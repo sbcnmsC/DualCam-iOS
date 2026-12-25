@@ -331,6 +331,16 @@ final class CameraManager: NSObject, ObservableObject {
     /// sessionQueue-only: false when session failed to start or wireless receiver owns preview.
     private var nativePreviewAllowed = true
     private var pendingPhotoDelegates: [Int64: HighResolutionPhotoCaptureDelegate] = [:]
+    // ShutterMem v64: short-lived backlog for rapid taps instead of returning empty stills
+    // (which used to downgrade rapid taps to low-res preview frames). sessionQueue-only.
+    private struct DeferredNativeBatchRequest {
+        let token: UUID
+        let slots: [Int]
+        let flashSlot: Int?
+        let completion: ([Int: Data]) -> Void
+    }
+    private var deferredNativeRequests: [DeferredNativeBatchRequest] = []
+    private static let maxDeferredNativeRequests = 2
     // 高频滑块只保留最新参数，约 30 次/秒锁定一次设备配置。
     private var pendingDeviceUpdateTokens: [String: UUID] = [:]
     private var pendingDeviceUpdateBodies: [String: (AVCaptureDevice) -> Void] = [:]
@@ -2545,17 +2555,10 @@ final class CameraManager: NSObject, ObservableObject {
         let primarySlot = captureConfig.swapped ? 1 : 0
         shutterPulse &+= 1
 
-        // Live Photo uses paired still + motion movie capture (content identifiers must match).
+        // ShutterMem v64: dedicated non-blocking Live Photo pipeline (locks CVPixelBuffers at tap time,
+        // encodes stills on the render queue concurrently with the 1.6 s clip, never re-shoots).
         if captureConfig.livePhoto {
-            let useScreenFlash = useFlash
-            if useScreenFlash { flash(on: true) }
-            DispatchQueue.main.asyncAfter(deadline: .now() + (useScreenFlash ? 0.45 : 0)) { [weak self] in
-                guard let self = self else { return }
-                self.videoQueue.async { self.captureStill() }
-                if useFlash {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.flash(on: false) }
-                }
-            }
+            startLivePhotoCapture(useFlash: useFlash)
             return
         }
 
@@ -2563,6 +2566,7 @@ final class CameraManager: NSObject, ObservableObject {
         // no separate high-resolution session, no preview interruption.
         isCapturingPhoto = true
         captureStatus = nil
+        scheduleCaptureLockWatchdog()
         let thumbToken = nextThumbToken()
         let fallbackFrames = snapshotFallbackFrames()
         let slots = captureConfig.layout == .single ? [primarySlot] : [primarySlot, 1 - primarySlot]
@@ -2769,72 +2773,102 @@ final class CameraManager: NSObject, ObservableObject {
             flashSlot: burstFlashSlot,
             burstCompletion: { [weak self] primaryPhotos in
                 guard let self else { return }
+                // ShutterMem v64: unlock shutter immediately when sensor capture finishes;
+                // disk staging + per-item autoreleasepool encoding streams one photo at a time.
+                DispatchQueue.main.async {
+                    if useFlash { self.flash(on: false) }
+                    self.isBurstCapturing = false
+                    self.isCapturingPhoto = false
+                }
                 self.compositeRenderQueue.async {
-                    var capturedPhotos = primaryPhotos
-                    if capturedPhotos.isEmpty,
+                    var primaryBuffer = primaryPhotos
+                    var originalFiles: [URL] = []
+                    while !primaryBuffer.isEmpty {
+                        let nextJPEG = primaryBuffer.removeFirst()
+                        if let url = self.writeStagedJPEG(nextJPEG) { originalFiles.append(url) }
+                    }
+                    if originalFiles.isEmpty,
                        fallbackFrames.indices.contains(primarySlot),
                        let fallback = fallbackFrames[primarySlot],
-                       let jpeg = self.jpeg(self.orient(CIImage(cvPixelBuffer: fallback))) {
-                        capturedPhotos = [jpeg]
+                       let fallbackJPEG = self.jpeg(self.orient(CIImage(cvPixelBuffer: fallback))) {
+                        if let url = self.writeStagedJPEG(fallbackJPEG) { originalFiles = [url] }
                     }
 
-                    var outputPhotos: [Data] = []
-                    var compositePhotos: [Data] = []
-                    var compositePrimaryPhotos: [Data?] = []
-                    var compositeSecondaryPhotos: [Data?] = []
+                    var compositeFiles: [URL] = []
+                    var compositePrimaryFiles: [URL?] = []
                     let isDualLayout = captureConfig.layout != .single
-                    let secondaryPreview: Data? = (isDualLayout && captureConfig.outputMode.savesComposite) ?
+                    let secondaryPreviewURL: URL? = (isDualLayout && captureConfig.outputMode.savesComposite) ?
                         self.highResolutionSecondaryJPEG(
                             secondaryFrame: fallbackFrames[1 - primarySlot],
                             config: captureConfig,
                             slot: 1 - primarySlot
-                        ) : nil
-                    if captureConfig.outputMode.savesOriginal {
-                        outputPhotos.append(contentsOf: capturedPhotos)
-                    }
+                        ).flatMap { self.writeStagedJPEG($0) } : nil
+
                     if captureConfig.outputMode.savesComposite {
-                        for photo in capturedPhotos {
-                            let composite = autoreleasepool {
-                                self.highResolutionCompositeJPEG(
-                                    mainPhotoData: photo,
+                        for staged in originalFiles {
+                            autoreleasepool {
+                                guard let photoData = try? Data(contentsOf: staged) else { return }
+                                let composite = self.highResolutionCompositeJPEG(
+                                    mainPhotoData: photoData,
                                     secondaryFrame: isDualLayout ? fallbackFrames[1 - primarySlot] : nil,
                                     config: captureConfig,
                                     mainSlot: primarySlot
                                 )
-                            }
-                            if let composite {
-                                outputPhotos.append(composite)
-                                // Single-camera bursts stay single photos in Photos only.
-                                if isDualLayout {
-                                    compositePhotos.append(composite)
-                                    compositePrimaryPhotos.append(photo)
-                                    compositeSecondaryPhotos.append(secondaryPreview)
+                                if let composite, let compURL = self.writeStagedJPEG(composite) {
+                                    compositeFiles.append(compURL)
+                                    compositePrimaryFiles.append(staged)
                                 }
                             }
                         }
                     }
 
-                    if isDualLayout {
-                        self.saveCompositeArchive(
-                            compositePhotos,
-                            config: captureConfig,
-                            primaryImages: compositePrimaryPhotos,
-                            secondaryImages: compositeSecondaryPhotos
-                        )
-                    } else if !outputPhotos.isEmpty {
-                        self.archiveSinglePhotos(outputPhotos)
+                    var outputFiles: [URL] = []
+                    if captureConfig.outputMode.savesOriginal {
+                        outputFiles.append(contentsOf: originalFiles)
                     }
-                    if !outputPhotos.isEmpty {
-                        // Also save using the app's established Photos-library permission path.
-                        self.saveImages(outputPhotos)
+                    outputFiles.append(contentsOf: compositeFiles)
+
+                    let groupID = UUID().uuidString
+                    let allStaged = originalFiles + compositeFiles + (secondaryPreviewURL.map { [$0] } ?? [])
+                    let cleanupGroup = StagedCleanupGroup(urls: allStaged)
+                    if isDualLayout {
+                        if !compositeFiles.isEmpty {
+                            self.archiveCompositeStagedFiles(
+                                composites: compositeFiles,
+                                primaryFiles: compositePrimaryFiles,
+                                secondaryFiles: compositeFiles.map { _ in secondaryPreviewURL },
+                                config: captureConfig,
+                                groupID: groupID,
+                                cleanupGroup: cleanupGroup
+                            )
+                        }
+                        var singleFiles: [URL?] = []
+                        var singleRoles: [String] = []
+                        if captureConfig.outputMode.savesOriginal {
+                            for f in originalFiles { singleFiles.append(f); singleRoles.append("main") }
+                        }
+                        if !singleFiles.isEmpty {
+                            self.archiveSingleStagedFiles(
+                                files: singleFiles,
+                                roles: singleRoles,
+                                groupID: groupID,
+                                cleanupGroup: cleanupGroup
+                            )
+                        }
+                    } else if !outputFiles.isEmpty {
+                        self.archiveSingleStagedFiles(files: outputFiles, cleanupGroup: cleanupGroup)
                     }
 
+                    self.saveImageFiles(
+                        at: outputFiles,
+                        successMessage: outputFiles.isEmpty ? nil : "已保存 \(outputFiles.count) 张高清连拍",
+                        cleanupGroup: cleanupGroup
+                    )
+                    cleanupGroup.release()
+
                     DispatchQueue.main.async {
-                        if useFlash { self.flash(on: false) }
-                        self.isBurstCapturing = false
-                        self.isCapturingPhoto = false
-                        self.burstCaptureCount = capturedPhotos.count
-                        if outputPhotos.isEmpty {
+                        self.burstCaptureCount = outputFiles.isEmpty ? 0 : originalFiles.count
+                        if outputFiles.isEmpty {
                             HapticFeedback.play(.error)
                             self.showToast("连拍失败：没有可保存的照片")
                         } else {
@@ -3030,6 +3064,18 @@ final class CameraManager: NSObject, ObservableObject {
             prepared.append(makeNativePhotoSettings(for: pOut, dimensions: dims, prioritization: prio, flashMode: nil))
         }
         pOut.setPreparedPhotoSettingsArray(prepared, completionHandler: nil)
+        // ShutterMem v64: enable Zero Shutter Lag (ring-buffer frames from tap instant) and
+        // Responsive Capture (overlap processing of shot N with sensor capture of shot N+1).
+        // Fast Capture Prioritization is explicitly kept OFF so quality never drops to balanced.
+        if pOut.isZeroShutterLagSupported {
+            pOut.isZeroShutterLagEnabled = true
+        }
+        if pOut.isZeroShutterLagEnabled, pOut.isResponsiveCaptureSupported {
+            pOut.isResponsiveCaptureEnabled = true
+        }
+        if pOut.isFastCapturePrioritizationSupported {
+            pOut.isFastCapturePrioritizationEnabled = false
+        }
     }
 
     // MARK: - 主会话原生静态拍照引擎（直接嵌入相机，不切换会话）
@@ -3251,8 +3297,7 @@ final class CameraManager: NSObject, ObservableObject {
             guard let self = self else { return }
             let isBurst = burstCompletion != nil
             let hasOutput = slots.contains { self.nativePhotoOutput(for: $0) != nil }
-            guard !slots.isEmpty, self.session.isRunning, !self.highResolutionBatchActive,
-                  self.activeNativeBatch == nil, hasOutput else {
+            guard !slots.isEmpty, self.session.isRunning, hasOutput else {
                 DispatchQueue.main.async {
                     completion([:])
                     burstCompletion?([])
@@ -3260,25 +3305,81 @@ final class CameraManager: NSObject, ObservableObject {
                 return
             }
 
-            self.highResolutionBatchActive = true
-            if flashSlot != nil {
-                self.suspendNightAssistTorchForStillCapture()
+            // ShutterMem v64: if a previous batch is still in sensor capture, hold up to
+            // maxDeferredNativeRequests requests briefly instead of failing with empty stills.
+            if self.highResolutionBatchActive || self.activeNativeBatch != nil {
+                guard !isBurst, self.deferredNativeRequests.count < Self.maxDeferredNativeRequests else {
+                    DispatchQueue.main.async {
+                        completion([:])
+                        burstCompletion?([])
+                    }
+                    return
+                }
+                let token = UUID()
+                self.deferredNativeRequests.append(DeferredNativeBatchRequest(
+                    token: token,
+                    slots: slots,
+                    flashSlot: flashSlot,
+                    completion: completion
+                ))
+                // Safety valve: never let a queued request outlive the capture timeout window.
+                self.sessionQueue.asyncAfter(deadline: .now() + Self.highResolutionCaptureTimeout) { [weak self] in
+                    guard let self else { return }
+                    guard let idx = self.deferredNativeRequests.firstIndex(where: { $0.token == token }) else { return }
+                    let dropped = self.deferredNativeRequests.remove(at: idx)
+                    DispatchQueue.main.async {
+                        dropped.completion([:])
+                    }
+                }
+                return
             }
 
-            let batch = NativeStillBatch(
-                slotsQueue: slots,
-                maxConcurrent: isBurst ? 1 : slots.count,
-                isBurst: isBurst,
+            self.beginNativeBatchOnSessionQueue(
+                slots: slots,
                 flashSlot: flashSlot,
-                completion: completion,
-                burstCompletion: burstCompletion
+                burstCompletion: burstCompletion,
+                completion: completion
             )
-            self.activeNativeBatch = batch
-            for slot in Set(slots) where slot == 0 || slot == 1 {
-                self.photoConnections[slot]?.isEnabled = true
-            }
-            self.pumpNativeBatch(batch)
         }
+    }
+
+    /// sessionQueue-only. Starts the batch immediately (caller guarantees no active batch).
+    private func beginNativeBatchOnSessionQueue(
+        slots: [Int],
+        flashSlot: Int?,
+        burstCompletion: (([Data]) -> Void)?,
+        completion: @escaping ([Int: Data]) -> Void
+    ) {
+        let isBurst = burstCompletion != nil
+        self.highResolutionBatchActive = true
+        if flashSlot != nil {
+            self.suspendNightAssistTorchForStillCapture()
+        }
+        let batch = NativeStillBatch(
+            slotsQueue: slots,
+            maxConcurrent: isBurst ? 1 : slots.count,
+            isBurst: isBurst,
+            flashSlot: flashSlot,
+            completion: completion,
+            burstCompletion: burstCompletion
+        )
+        self.activeNativeBatch = batch
+        for slot in Set(slots) where slot == 0 || slot == 1 {
+            self.photoConnections[slot]?.isEnabled = true
+        }
+        self.pumpNativeBatch(batch)
+    }
+
+    private func startNextDeferredNativeRequestIfNeeded() {
+        guard !highResolutionBatchActive, activeNativeBatch == nil else { return }
+        guard !deferredNativeRequests.isEmpty else { return }
+        let next = deferredNativeRequests.removeFirst()
+        beginNativeBatchOnSessionQueue(
+            slots: next.slots,
+            flashSlot: next.flashSlot,
+            burstCompletion: nil,
+            completion: next.completion
+        )
     }
 
     private func pumpNativeBatch(_ batch: NativeStillBatch) {
@@ -3307,7 +3408,7 @@ final class CameraManager: NSObject, ObservableObject {
         guard let output = nativePhotoOutput(for: slot), let device = devices[slot] else { return false }
         if let conn = output.connection(with: .video) {
             let angle = Self.rotationAngle(for: interfaceOrientationSnapshot())
-            if conn.isVideoRotationAngleSupported(angle) {
+            if conn.isVideoRotationAngleSupported(angle), conn.videoRotationAngle != angle {
                 conn.videoRotationAngle = angle
             }
         }
@@ -3316,13 +3417,15 @@ final class CameraManager: NSObject, ObservableObject {
             && device.hasFlash && output.supportedFlashModes.contains(.on)
         let flashMode: AVCaptureDevice.FlashMode? = useHardwareFlash ? .on : .off
         let useFrontScreenFlash = batch.flashSlot != nil && device.position == .front && !fillLightActive
-        let tier = snapshot().photoResolution
-        let dims = preferredPhotoDimensions(in: device.activeFormat, tier: tier) ?? nativeStillDimensions[slot] ?? bestPhotoDimensions(in: device.activeFormat)
+        // ShutterMem v64: use dimensions already computed at session configuration and the
+        // output's current max prioritization — avoids Config snapshot + dimension sort on tap.
+        let dims = nativeStillDimensions[slot] ?? bestPhotoDimensions(in: device.activeFormat)
+        let prio = output.maxPhotoQualityPrioritization
 
         let settings = makeNativePhotoSettings(
             for: output,
             dimensions: dims,
-            prioritization: Self.prioritization(for: tier),
+            prioritization: prio,
             flashMode: flashMode
         )
 
@@ -3402,101 +3505,164 @@ final class CameraManager: NSObject, ObservableObject {
         let burstCompletion = batch.burstCompletion
         completion(captured)
         burstCompletion?(orderedBurst)
+        startNextDeferredNativeRequestIfNeeded()
     }
 
     private func cancelNativeBatchIfNeeded() {
-        guard let batch = activeNativeBatch else { return }
-        for key in batch.pendingRequests.keys { pendingPhotoDelegates.removeValue(forKey: key) }
-        batch.pendingRequests.removeAll()
-        finishNativeBatch(batch)
+        let queued = deferredNativeRequests
+        deferredNativeRequests.removeAll()
+        if let batch = activeNativeBatch {
+            for key in batch.pendingRequests.keys { pendingPhotoDelegates.removeValue(forKey: key) }
+            batch.pendingRequests.removeAll()
+            finishNativeBatch(batch)
+        }
+        for req in queued {
+            DispatchQueue.main.async { req.completion([:]) }
+        }
     }
 
-    private func captureStill(includeOriginals: Bool = true, silentSave: Bool = false) {
-        lock.lock()
-        let c = sharedCfg
-        let a = latest[0]
-        let b = latest[1]
-        let front = slotFront
-        let sizes = bufferSizes
-        let fps = sharedFPS
-        lock.unlock()
-
-        let mainSlot = c.swapped ? 1 : 0
-        let secondarySlot = 1 - mainSlot
-        let rawFrames: [CIImage?] = [
-            a.map { orient(CIImage(cvPixelBuffer: $0)) },
-            b.map { orient(CIImage(cvPixelBuffer: $0)) }
-        ]
-        guard let mainOriginalImage = rawFrames[mainSlot] else {
-            showToast("所选镜头暂时没有画面")
-            return
-        }
-        var displayFrames = rawFrames
-        for slot in 0..<2 {
-            if front[slot] && c.mirrorFront, let image = displayFrames[slot] {
-                displayFrames[slot] = image.oriented(.upMirrored)
+    private func scheduleCaptureLockWatchdog() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            guard let self = self else { return }
+            if self.isCapturingPhoto, !self.isBurstCapturing, !self.isMultiExposureActive {
+                self.isCapturingPhoto = false
             }
         }
-        guard let mainImage = displayFrames[mainSlot] else { return }
-        let subImage: CIImage? = c.layout == .single ? nil : displayFrames[secondarySlot]
+    }
 
-        // 照片用更大的画布（「最高」档 = 摄像头全部像素）；实况配套视频仍用录像画布，
-        // 和 processFrame 的出帧尺寸一致，否则录制器会按错误尺寸裁切
-        let canvas = Compositor.canvasSize(aspect: c.aspect, resolution: c.resolution,
-                                           sourceWidth: mainImage.extent.width, aspectRatio: c.aspectRatio,
-                                           forStill: true, photoPixels: c.photoResolution.stillPixelTarget)
-        let videoCanvas = Compositor.canvasSize(aspect: c.aspect, resolution: c.resolution,
-                                                sourceWidth: mainImage.extent.width, aspectRatio: c.aspectRatio)
-        let full = CGRect(origin: .zero, size: canvas)
-        let composed = Compositor.compose(main: mainImage, sub: subImage, cfg: c, canvas: canvas)
-        let finalImage = c.filter.apply(to: composed, intensity: c.filterIntensity).cropped(to: full)
+    // MARK: - ShutterMem v64: Fast Live Photo Pipeline (tap-synced frame, parallel encode)
 
-        // Keep the selected sensor original beside each composite archive entry. Use raw,
-        // unmirrored sensor frames rather than the filtered display images.
-        let primaryOriginalData = jpeg(mainOriginalImage)
-        let secondaryOriginalData = c.layout == .single
-            ? nil
-            : rawFrames[secondarySlot].flatMap { jpeg($0) }
-
-        // 原图直出：每颗镜头各存一张未镜像、未加滤镜、未裁切、未合成的画面；合成图是预览里看到的样子
-        var shots: [StillShot] = []
-        if c.outputMode.savesComposite {
-            shots.append(StillShot(
-                image: finalImage,
-                slot: nil,
-                captureConfig: c,
-                primaryPreviewData: primaryOriginalData,
-                secondaryPreviewData: secondaryOriginalData
-            ))
+    /// Taps lock the exact frame visible in the viewfinder, start recording motion clips on
+    /// videoQueue with <0.1 ms sink attachment, and encode stills concurrently off videoQueue.
+    private func startLivePhotoCapture(useFlash: Bool) {
+        guard !isCapturingPhoto else { return }
+        lock.lock()
+        let hasFrame = (latest[0] != nil || latest[1] != nil)
+        lock.unlock()
+        guard hasFrame else {
+            showToast("还没有画面")
+            return
         }
-        if c.outputMode.savesOriginal && includeOriginals {
-            let slotsToSave = c.layout == .single ? [mainSlot] : [0, 1]
-            for slot in slotsToSave {
-                if let image = rawFrames[slot] {
-                    shots.append(StillShot(image: image, slot: slot, captureConfig: c))
+
+        isCapturingPhoto = true
+        captureStatus = nil
+        // Note: shutter cue and shutterPulse were already triggered by takePhoto() at 0 ms.
+
+        // Screen/torch flash needs a minimal 90 ms ramp; non-flash captures grab the frame now.
+        if useFlash {
+            flash(on: true)
+            screenFlash = true
+        }
+        let preDelay: TimeInterval = useFlash ? 0.09 : 0
+        DispatchQueue.main.asyncAfter(deadline: .now() + preDelay) { [weak self] in
+            guard let self = self else { return }
+            if useFlash {
+                self.flash(on: false)
+                self.screenFlash = false
+            }
+            self.lock.lock()
+            let c = self.sharedCfg
+            let a = self.latest[0]
+            let b = self.latest[1]
+            let front = self.slotFront
+            let sizes = self.bufferSizes
+            let fps = self.sharedFPS
+            self.lock.unlock()
+
+            let mainSlot = c.swapped ? 1 : 0
+            guard (mainSlot == 0 ? a : b) != nil else {
+                self.isCapturingPhoto = false
+                self.showToast("所选镜头暂时没有画面")
+                return
+            }
+            self.compositeRenderQueue.async { [weak self] in
+                self?.encodeAndRecordLivePhoto(
+                    cfg: c, frameA: a, frameB: b, front: front,
+                    sizes: sizes, fps: fps, mainSlot: mainSlot
+                )
+            }
+        }
+    }
+
+    private struct LiveShotPlan {
+        var slot: Int?
+        var stillCI: CIImage
+        var liveID: String?
+        var recorder: VideoRecorder?
+        var motionLens: Int?
+    }
+
+    /// Runs on compositeRenderQueue. Never performs JPEG encoding on videoQueue.
+    private func encodeAndRecordLivePhoto(
+        cfg c: Config,
+        frameA: CVPixelBuffer?,
+        frameB: CVPixelBuffer?,
+        front: [Bool],
+        sizes: [CGSize],
+        fps: Int,
+        mainSlot: Int
+    ) {
+        autoreleasepool {
+            let secondarySlot = 1 - mainSlot
+            let rawBuffers: [CVPixelBuffer?] = [frameA, frameB]
+            var rawFrames: [CIImage?] = [nil, nil]
+            var displayFrames: [CIImage?] = [nil, nil]
+            for slot in 0..<2 {
+                if let buf = rawBuffers[slot] {
+                    let oriented = orient(CIImage(cvPixelBuffer: buf))
+                    rawFrames[slot] = oriented
+                    displayFrames[slot] = (front.indices.contains(slot) && front[slot] && c.mirrorFront)
+                        ? oriented.oriented(.upMirrored) : oriented
                 }
             }
-        }
-        guard !shots.isEmpty else {
-            showToast("生成照片失败")
-            return
-        }
+            guard let mainImage = displayFrames[mainSlot] else {
+                DispatchQueue.main.async { self.isCapturingPhoto = false }
+                return
+            }
+            let subImage: CIImage? = c.layout == .single ? nil : displayFrames[secondarySlot]
+            let canvas = Compositor.canvasSize(aspect: c.aspect, resolution: c.resolution,
+                                               sourceWidth: mainImage.extent.width, aspectRatio: c.aspectRatio,
+                                               forStill: true, photoPixels: c.photoResolution.stillPixelTarget)
+            let videoCanvas = Compositor.canvasSize(aspect: c.aspect, resolution: c.resolution,
+                                                    sourceWidth: mainImage.extent.width, aspectRatio: c.aspectRatio)
 
-        // 实况：每张照片配一段 1.6 秒的短视频，写入前先准备好录制器
-        if c.livePhoto {
-            // 主 / 副镜头槽位，和上面合成时的取法一致；B 路还没出画面时，就只有 A 路可选。
-            let mainLens = mainSlot
-            let lensAvailable = [rawFrames[0] != nil, rawFrames[1] != nil]
-            for i in shots.indices {
-                let size = shots[i].slot.map { sizes[$0] } ?? videoCanvas
+            // Prepare small (320px) thumbnail data once for instant gallery button feedback.
+            let full = CGRect(origin: .zero, size: canvas)
+            let composed = Compositor.compose(main: mainImage, sub: subImage, cfg: c, canvas: canvas)
+            let finalImage = c.filter.apply(to: composed, intensity: c.filterIntensity).cropped(to: full)
+
+            // Build lightweight shot records first and create recorders before still encoding
+            // so the motion clip starts immediately while stills encode in parallel.
+            var plans: [LiveShotPlan] = []
+            if c.outputMode.savesComposite {
+                plans.append(LiveShotPlan(slot: nil, stillCI: finalImage, liveID: nil, recorder: nil, motionLens: nil))
+            }
+            if c.outputMode.savesOriginal {
+                let slotsToSave = c.layout == .single ? [mainSlot] : [0, 1]
+                for slot in slotsToSave {
+                    if let img = rawFrames[slot] {
+                        plans.append(LiveShotPlan(slot: slot, stillCI: img, liveID: nil, recorder: nil, motionLens: nil))
+                    }
+                }
+            }
+            guard !plans.isEmpty else {
+                DispatchQueue.main.async {
+                    self.isCapturingPhoto = false
+                    self.showToast("生成照片失败")
+                }
+                return
+            }
+
+            let lensAvailable = [rawBuffers[0] != nil, rawBuffers[1] != nil]
+            for i in plans.indices {
+                let size = plans[i].slot.map { ($0 >= 0 && $0 < sizes.count) ? sizes[$0] : videoCanvas } ?? videoCanvas
                 guard size.width > 0 else { continue }
-                // 合成图的动态片段可以改取单颗镜头（静态图仍是合成图）；那颗镜头没有画面就退回合成画面。
                 var motionLens: Int? = nil
-                if shots[i].slot == nil {
+                if plans[i].slot == nil {
                     switch c.liveMotion {
                     case .composite: motionLens = nil
-                    case .main: motionLens = mainLens
-                    case .secondary: motionLens = 1 - mainLens
+                    case .main: motionLens = mainSlot
+                    case .secondary: motionLens = 1 - mainSlot
                     }
                     if let lens = motionLens, !lensAvailable[lens] { motionLens = nil }
                 }
@@ -3504,75 +3670,107 @@ final class CameraManager: NSObject, ObservableObject {
                 if let rec = try? VideoRecorder(width: Int(size.width), height: Int(size.height), fps: fps,
                                                 audioSettings: nil, liveID: id),
                    rec.start() {
-                    shots[i].liveID = id
-                    shots[i].recorder = rec
-                    shots[i].motionLens = motionLens
+                    plans[i].liveID = id
+                    plans[i].recorder = rec
+                    plans[i].motionLens = motionLens
                 }
             }
-        }
 
-        // 照片编码（实况照片要把同一个 ID 写进 JPEG）
-        for i in shots.indices {
-            if let id = shots[i].liveID {
-                if let d = jpegWithIdentifier(shots[i].image, id: id) {
-                    shots[i].data = d
+            // Attach motion recorders on videoQueue (tiny lock-protected sink update only) and
+            // stamp the exact recording start so the motion clip lasts liveSeconds (1.6 s).
+            let recordStart = DispatchTime.now().uptimeNanoseconds
+            let toAttach = plans.filter { $0.recorder != nil }
+            recLock.lock()
+            for plan in toAttach {
+                guard let rec = plan.recorder else { continue }
+                if let lens = plan.motionLens {
+                    liveLensClips[lens].append(LiveLensClip(recorder: rec, config: c, size: videoCanvas))
+                } else if let slot = plan.slot {
+                    liveRaw[slot] = rec
                 } else {
-                    // 编码失败就退回普通照片，并丢弃配套视频
-                    shots[i].recorder?.finish { _ in }
-                    shots[i].recorder = nil
-                    shots[i].liveID = nil
-                    shots[i].data = jpeg(shots[i].image)
+                    liveComposite = rec
                 }
-            } else {
-                shots[i].data = jpeg(shots[i].image)
             }
-        }
+            recLock.unlock()
 
-        guard shots.contains(where: { $0.recorder != nil }) else {
-            let datas = shots.compactMap { $0.data }
-            guard !datas.isEmpty else {
-                showToast("生成照片失败")
+            // Encode stills here on compositeRenderQueue (parallel to the 1.6 s motion recording).
+            var finalShots: [StillShot] = []
+            var primaryOriginalData: Data? = nil
+            var secondaryOriginalData: Data? = nil
+            if c.layout != .single {
+                primaryOriginalData = rawFrames[mainSlot].flatMap { jpeg($0) }
+                secondaryOriginalData = rawFrames[secondarySlot].flatMap { jpeg($0) }
+            }
+
+            for i in plans.indices {
+                let plan = plans[i]
+                let metaSource = plan.slot.flatMap { s -> Data? in
+                    if s == mainSlot { return primaryOriginalData }
+                    return secondaryOriginalData
+                }
+                var data = plan.liveID.flatMap { jpegWithIdentifier(plan.stillCI, id: $0, metadataFrom: metaSource) }
+                var rec = plan.recorder
+                var liveID = plan.liveID
+                if data == nil {
+                    rec?.finish { _ in }
+                    rec = nil
+                    liveID = nil
+                    data = jpeg(plan.stillCI, metadataFrom: metaSource)
+                }
+                // Only composite entries need lens originals in the in-app archive (saves RAM).
+                let isComp = plan.slot == nil
+                finalShots.append(StillShot(
+                    image: CIImage.empty(),
+                    slot: plan.slot,
+                    liveID: liveID,
+                    recorder: rec,
+                    data: data,
+                    captureConfig: c,
+                    primaryPreviewData: isComp ? primaryOriginalData : nil,
+                    secondaryPreviewData: isComp ? secondaryOriginalData : nil,
+                    motionLens: plan.motionLens
+                ))
+            }
+
+            // Release big CIImage / CVPixelBuffer references held by local arrays immediately.
+            rawFrames = [nil, nil]
+            displayFrames = [nil, nil]
+
+            guard finalShots.contains(where: { $0.recorder != nil }) else {
+                DispatchQueue.main.async {
+                    self.isCapturingPhoto = false
+                    self.saveLivePhotos(finalShots.compactMap { shot in
+                        guard let d = shot.data else { return nil }
+                        return SavedItem(
+                            photo: d, movie: nil, isComposite: shot.slot == nil, slot: shot.slot,
+                            liveID: nil, captureConfig: c,
+                            primaryPreviewData: shot.primaryPreviewData,
+                            secondaryPreviewData: shot.secondaryPreviewData
+                        )
+                    })
+                }
                 return
             }
-            let compositeShots = c.layout == .single ? [] : shots.filter { $0.slot == nil }
-            saveCompositeArchive(
-                compositeShots.compactMap { $0.data },
-                config: c,
-                primaryImages: compositeShots.map { $0.primaryPreviewData },
-                secondaryImages: compositeShots.map { $0.secondaryPreviewData }
-            )
-            let singleShots = c.layout == .single ? datas : shots.filter { $0.slot != nil }.compactMap { $0.data }
-            if !singleShots.isEmpty { archiveSinglePhotos(singleShots) }
-            saveImages(datas, successMessage: silentSave ? "" : nil)
-            return
-        }
 
-        recLock.lock()
-        for s in shots {
-            guard let rec = s.recorder else { continue }
-            if let lens = s.motionLens {
-                liveLensClips[lens].append(LiveLensClip(recorder: rec, config: c, size: videoCanvas))
-            } else if let slot = s.slot {
-                liveRaw[slot] = rec
-            } else {
-                liveComposite = rec
+            // Finish the motion clip at the true 1.6 s mark measured from sink attachment,
+            // not 1.6 s after still encoding finishes.
+            let elapsedSeconds = Double(DispatchTime.now().uptimeNanoseconds &- recordStart) / 1_000_000_000.0
+            let remainingDelay = max(0, self.liveSeconds - elapsedSeconds)
+            videoQueue.asyncAfter(deadline: .now() + remainingDelay) { [weak self] in
+                self?.finishLive(finalShots)
             }
-        }
-        recLock.unlock()
-
-        let finished = shots
-        videoQueue.asyncAfter(deadline: .now() + liveSeconds) { [weak self] in
-            self?.finishLive(finished)
         }
     }
 
     private func finishLive(_ shots: [StillShot]) {
-        drainCompositeRenderQueue()
+        // ShutterMem v64: detach recorders from video sinks immediately (no drainCompositeRenderQueue
+        // blocking videoQueue); unlock the shutter right away since the 1.6 s clip has finished.
         recLock.lock()
         liveComposite = nil
         liveRaw = [nil, nil]
         liveLensClips = [[], []]
         recLock.unlock()
+        DispatchQueue.main.async { self.isCapturingPhoto = false }
 
         let box = MovieSlots(count: shots.count)
         let group = DispatchGroup()
@@ -3585,84 +3783,28 @@ final class CameraManager: NSObject, ObservableObject {
             }
         }
         group.notify(queue: .global(qos: .userInitiated)) { [weak self] in
+            guard let self = self else { return }
             var items: [SavedItem] = []
             for (i, s) in shots.enumerated() {
-                if let d = s.data {
-                    items.append(SavedItem(
-                        photo: d,
-                        movie: box.get(i),
-                        isComposite: s.slot == nil,
-                        slot: s.slot,
-                        liveID: s.liveID,
-                        captureConfig: s.captureConfig ?? Config(),
-                        primaryPreviewData: s.primaryPreviewData,
-                        secondaryPreviewData: s.secondaryPreviewData
-                    ))
-                }
-            }
-            guard let self = self, !items.isEmpty else { return }
-            // 动态片段已经录完：把静态帧从双摄兼容视频帧升级为传感器原生高像素静帧。
-            self.upgradeLivePhotoStills(items) { upgraded in
-                self.saveLivePhotos(upgraded)
-            }
-        }
-    }
-
-    /// 实况照片的静态帧升级：复用单摄高清拍照通道，在动态片段录完后为需要的镜头各拍一张
-    /// 传感器原生最高像素的静帧，重新合成 / 编码并写回同一个 Live Photo content identifier。
-    /// 任一必需镜头没有拿到原生静帧时，保留原来的兼容帧，保证实况照片仍能正常配对保存。
-    private func upgradeLivePhotoStills(_ items: [SavedItem], completion: @escaping ([SavedItem]) -> Void) {
-        let config = items.first?.captureConfig ?? cfg
-        let primarySlot = config.swapped ? 1 : 0
-        let needsSecondary = config.layout != .single
-        var needed = Set<Int>()
-        for item in items where item.liveID != nil {
-            if item.isComposite {
-                needed.insert(primarySlot)
-                if needsSecondary { needed.insert(1 - primarySlot) }
-            } else if let slot = item.slot {
-                needed.insert(slot)
-            }
-        }
-        guard !needed.isEmpty else {
-            completion(items)
-            return
-        }
-        let orderedSlots = [primarySlot, 1 - primarySlot].filter { needed.contains($0) }
-
-        // Upgrade Live Photo stills in the background without locking the shutter for the user.
-        captureNativeSessionStills(slots: orderedSlots, flashSlot: nil) { [weak self] photos in
-            guard let self = self else { return }
-            self.compositeRenderQueue.async {
-                var upgraded = items
-                for i in upgraded.indices {
-                    let item = upgraded[i]
-                    guard let liveID = item.liveID else { continue }
-                    autoreleasepool {
-                        if item.isComposite {
-                            guard let mainData = photos[primarySlot] else { return }
-                            let secondaryData: Data? = needsSecondary ? photos[1 - primarySlot] : nil
-                            if needsSecondary && secondaryData == nil { return }
-                            if let data = self.highResolutionCompositeJPEG(
-                                mainPhotoData: mainData,
-                                secondaryFrame: nil,
-                                config: item.captureConfig,
-                                mainSlot: primarySlot,
-                                secondaryPhotoData: secondaryData,
-                                liveIdentifier: liveID
-                            ) {
-                                upgraded[i].photo = data
-                            }
-                        } else if let slot = item.slot, let data = photos[slot],
-                                  let image = CIImage(data: data, options: [.applyOrientationProperty: true]),
-                                  let encoded = self.jpegWithIdentifier(self.orient(image), id: liveID) {
-                            // 原图直出：未镜像、未加滤镜、未裁切，只把像素换成传感器原生分辨率。
-                            upgraded[i].photo = encoded
-                        }
+                autoreleasepool {
+                    if let d = s.data {
+                        items.append(SavedItem(
+                            photo: d,
+                            movie: box.get(i),
+                            isComposite: s.slot == nil,
+                            slot: s.slot,
+                            liveID: s.liveID,
+                            captureConfig: s.captureConfig ?? Config(),
+                            primaryPreviewData: s.primaryPreviewData,
+                            secondaryPreviewData: s.secondaryPreviewData
+                        ))
                     }
                 }
-                completion(upgraded)
             }
+            guard !items.isEmpty else { return }
+            // ShutterMem v64: stills were captured at tap instant and encoded while recording —
+            // no second full-res shoot, cover frame always matches the motion clip start.
+            self.saveLivePhotos(items)
         }
     }
 
@@ -3691,22 +3833,24 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     private func jpeg(_ image: CIImage, metadataFrom sourceData: Data? = nil) -> Data? {
-        // PhotoSpeed v25: still runs off main on compositeRenderQueue. IQMax v42 upgrades
-        // sRGB 0.98 -> Display P3 quality 1.0 with real focal length / aperture / ISO retained.
-        let bounds = image.extent
-        if let cg = stillCIContext.createCGImage(image, from: bounds, format: .RGBA8, colorSpace: stillColorSpace) {
-            let data = NSMutableData()
-            if let dest = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) {
-                var props = Self.stillDestinationProperties(sourceData: sourceData, width: cg.width, height: cg.height)
-                props[kCGImageDestinationLossyCompressionQuality] = 1.0
-                CGImageDestinationAddImage(dest, cg, props as CFDictionary)
-                if CGImageDestinationFinalize(dest) {
-                    return data as Data
+        // PhotoSpeed v25 / ShutterMem v64: scope the 48MP RGBA CGImage (~190 MB) to this pool so
+        // its backing IOSurface is released before returning, not at outer GCD drain.
+        return autoreleasepool {
+            let bounds = image.extent
+            if let cg = stillCIContext.createCGImage(image, from: bounds, format: .RGBA8, colorSpace: stillColorSpace) {
+                let data = NSMutableData()
+                if let dest = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) {
+                    var props = Self.stillDestinationProperties(sourceData: sourceData, width: cg.width, height: cg.height)
+                    props[kCGImageDestinationLossyCompressionQuality] = 1.0
+                    CGImageDestinationAddImage(dest, cg, props as CFDictionary)
+                    if CGImageDestinationFinalize(dest) {
+                        return data as Data
+                    }
                 }
             }
+            let key = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
+            return stillCIContext.jpegRepresentation(of: image, colorSpace: stillColorSpace, options: [key: 1.0])
         }
-        let key = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
-        return stillCIContext.jpegRepresentation(of: image, colorSpace: stillColorSpace, options: [key: 1.0])
     }
 
     /// 读取 JPEG 的像素尺寸，用于保存成功后的提示（如「8064×6048」）。
@@ -3721,20 +3865,22 @@ final class CameraManager: NSObject, ObservableObject {
 
     /// 实况照片的静态图（含高清升级后的静态帧）：JPEG 的 Apple MakerNote 里写入与视频相同的 content identifier。
     private func jpegWithIdentifier(_ image: CIImage, id: String, metadataFrom sourceData: Data? = nil) -> Data? {
-        guard let cg = stillCIContext.createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: stillColorSpace) else {
-            return nil
+        autoreleasepool {
+            guard let cg = stillCIContext.createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: stillColorSpace) else {
+                return nil
+            }
+            let data = NSMutableData()
+            guard let dest = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else {
+                return nil
+            }
+            var props = Self.stillDestinationProperties(sourceData: sourceData, width: cg.width, height: cg.height)
+            // Live Photo's still frame is the visual anchor for the motion clip; IQMax v42 keeps P3 + q1.0.
+            props[kCGImageDestinationLossyCompressionQuality] = 1.0
+            props[kCGImagePropertyMakerAppleDictionary] = ["17": id]
+            CGImageDestinationAddImage(dest, cg, props as CFDictionary)
+            guard CGImageDestinationFinalize(dest) else { return nil }
+            return data as Data
         }
-        let data = NSMutableData()
-        guard let dest = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else {
-            return nil
-        }
-        var props = Self.stillDestinationProperties(sourceData: sourceData, width: cg.width, height: cg.height)
-        // Live Photo's still frame is the visual anchor for the motion clip; IQMax v42 keeps P3 + q1.0.
-        props[kCGImageDestinationLossyCompressionQuality] = 1.0
-        props[kCGImagePropertyMakerAppleDictionary] = ["17": id]
-        CGImageDestinationAddImage(dest, cg, props as CFDictionary)
-        guard CGImageDestinationFinalize(dest) else { return nil }
-        return data as Data
     }
 
     private func nextThumbToken() -> UInt64 {
@@ -3745,31 +3891,52 @@ final class CameraManager: NSObject, ObservableObject {
         return token
     }
 
-    private func setThumb(data: Data, token: UInt64? = nil) {
-        let seq = token ?? nextThumbToken()
-        // ImageIO decodes straight to a small bitmap. UIImage(data:) would decode the whole
-        // 12–48 MP photo first, which is a large allocation just to draw a 160 px corner button.
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: 320
-        ]
-        let thumb: UIImage
-        if let source = CGImageSourceCreateWithData(data as CFData, nil),
-           let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
-            thumb = UIImage(cgImage: cg)
-        } else if let img = UIImage(data: data) {
-            thumb = img.preparingThumbnail(of: CGSize(width: 160, height: 160)) ?? img
-        } else {
-            return
+    private func makeThumbImage(data: Data) -> UIImage? {
+        autoreleasepool {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: 320
+            ]
+            if let source = CGImageSourceCreateWithData(data as CFData, nil),
+               let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                return UIImage(cgImage: cg)
+            }
+            if let img = UIImage(data: data) {
+                return img.preparingThumbnail(of: CGSize(width: 160, height: 160)) ?? img
+            }
+            return nil
         }
+    }
+
+    private func makeThumbImage(fileURL: URL) -> UIImage? {
+        autoreleasepool {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: 320
+            ]
+            guard let source = CGImageSourceCreateWithURL(fileURL as CFURL, nil),
+                  let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+            return UIImage(cgImage: cg)
+        }
+    }
+
+    private func applyThumbImage(_ thumb: UIImage?, token: UInt64? = nil) {
+        guard let thumb else { return }
+        let seq = token ?? nextThumbToken()
         DispatchQueue.main.async {
             if seq >= self.appliedThumbSeq {
                 self.appliedThumbSeq = seq
                 self.lastThumb = thumb
             }
         }
+    }
+
+    private func setThumb(data: Data, token: UInt64? = nil) {
+        applyThumbImage(makeThumbImage(data: data), token: token)
     }
 
     private var compositeArchiveDirectory: URL {
@@ -3925,23 +4092,295 @@ final class CameraManager: NSObject, ObservableObject {
         FileManager.default.fileExists(atPath: path)
     }
 
-    private func archiveSinglePhotos(_ datas: [Data], liveMovies: [Data?] = [], roles: [String] = [], groupID: String? = nil) {
-        guard !datas.isEmpty else { return }
+    // MARK: - ShutterMem v64: Disk Staging & Zero-Data-Queue Archiving
+
+    /// Reference-counted cleanup for staged files shared by the archive queue and PhotoKit.
+    /// Files are removed only after EVERY registered async consumer has finished with them.
+    private final class StagedCleanupGroup {
+        private let lock = NSLock()
+        private var remaining: Int = 1
+        private let urls: [URL]
+        init(urls: [URL]) { self.urls = Array(Set(urls)) }
+        func retain() { lock.lock(); remaining += 1; lock.unlock() }
+        func release() {
+            lock.lock()
+            remaining -= 1
+            let shouldClean = remaining <= 0
+            let toRemove = shouldClean ? urls : []
+            lock.unlock()
+            if shouldClean {
+                for url in toRemove { try? FileManager.default.removeItem(at: url) }
+            }
+        }
+    }
+
+    private func stagedTempURL(ext: String) -> URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("dualcam-stage-\(UUID().uuidString).\(ext)")
+    }
+
+    private func writeStagedJPEG(_ data: Data) -> URL? {
+        autoreleasepool {
+            let url = stagedTempURL(ext: "jpg")
+            return (try? data.write(to: url, options: .atomic)) != nil ? url : nil
+        }
+    }
+
+    private func moveFileOnDisk(from src: URL, to dst: URL) -> Bool {
+        try? FileManager.default.removeItem(at: dst)
+        do {
+            try FileManager.default.moveItem(at: src, to: dst)
+            return true
+        } catch {
+            if (try? FileManager.default.copyItem(at: src, to: dst)) != nil {
+                try? FileManager.default.removeItem(at: src)
+                return true
+            }
+            return false
+        }
+    }
+
+    private func copyFileOnDisk(from src: URL, to dst: URL) -> Bool {
+        try? FileManager.default.removeItem(at: dst)
+        return (try? FileManager.default.copyItem(at: src, to: dst)) != nil
+    }
+
+    private func removeFilesOnDisk(_ urls: [URL]) {
+        for url in Set(urls) { try? FileManager.default.removeItem(at: url) }
+    }
+
+    private func performPhotoChanges(_ changes: @escaping () -> Void, completion: @escaping (Bool, Error?) -> Void) {
+        let current = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+        if current == .authorized || current == .limited {
+            PHPhotoLibrary.shared().performChanges(changes, completionHandler: completion)
+            return
+        }
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+            guard status == .authorized || status == .limited else {
+                DispatchQueue.main.async { completion(false, nil) }
+                return
+            }
+            PHPhotoLibrary.shared().performChanges(changes, completionHandler: completion)
+        }
+    }
+
+    /// Saves JPEG files directly from disk URLs so PHAssetCreationRequest closures hold zero Data.
+    private func saveImageFiles(at urls: [URL], cleanupURLs: [URL] = [], successMessage: String? = nil, cleanupGroup: StagedCleanupGroup? = nil) {
+        if let group = cleanupGroup { group.retain() }
+        guard !urls.isEmpty else {
+            if !cleanupURLs.isEmpty { removeFilesOnDisk(cleanupURLs) }
+            cleanupGroup?.release()
+            return
+        }
+        let firstThumb = makeThumbImage(fileURL: urls[0])
+        performPhotoChanges({
+            for url in urls {
+                let req = PHAssetCreationRequest.forAsset()
+                req.addResource(with: .photo, fileURL: url, options: nil)
+            }
+        }, completionHandler: { [weak self] ok, error in
+            if let group = cleanupGroup {
+                group.release()
+            } else {
+                self?.removeFilesOnDisk(cleanupURLs)
+            }
+            if !ok {
+                if let err = error { NSLog("[DualCam] Save failed: \(err.localizedDescription)") }
+                self?.showToast("保存失败：\(error?.localizedDescription ?? "请在「设置」中允许保存到照片")")
+            } else if let successMessage, !successMessage.isEmpty {
+                self?.showToast(successMessage)
+            }
+        })
+        if let firstThumb { applyThumbImage(firstThumb) }
+    }
+
+    private func archiveSingleStagedFiles(
+        files: [URL?],
+        liveMovieFiles: [URL?] = [],
+        roles: [String] = [],
+        groupID: String? = nil,
+        cleanupFiles: [URL] = [],
+        cleanupGroup: StagedCleanupGroup? = nil
+    ) {
+        if let group = cleanupGroup { group.retain() }
+        guard !files.isEmpty else {
+            if cleanupGroup == nil, !cleanupFiles.isEmpty { removeFilesOnDisk(cleanupFiles) }
+            cleanupGroup?.release()
+            return
+        }
         let directory = gallerySingleArchiveDirectory
         let key = gallerySingleArchiveKey
+        let ownSources = files.compactMap { $0 } + liveMovieFiles.compactMap { $0 } + cleanupFiles
         archiveQueue.async { [weak self] in
+            defer {
+                if let group = cleanupGroup {
+                    group.release()
+                } else {
+                    for url in Set(ownSources) { try? FileManager.default.removeItem(at: url) }
+                }
+            }
             guard let self else { return }
             try? self.prepareArchiveDirectory(directory)
             var names = UserDefaults.standard.stringArray(forKey: key) ?? []
             var newNames: [String] = []
-            for (index, data) in datas.enumerated() {
-                let base = UUID().uuidString
-                let filename = base + ".jpg"
+            for (index, fileOpt) in files.enumerated() {
+                guard let srcFile = fileOpt else { continue }
+                let filename = UUID().uuidString + ".jpg"
                 let dest = directory.appendingPathComponent(filename)
-                guard (try? data.write(to: dest, options: .atomic)) != nil else { continue }
-                if index < liveMovies.count, let movieData = liveMovies[index] {
+                guard self.copyFileOnDisk(from: srcFile, to: dest) else { continue }
+                if index < liveMovieFiles.count, let movieSrc = liveMovieFiles[index] {
+                    let movDest = dest.deletingPathExtension().appendingPathExtension("live.mov")
+                    _ = self.copyFileOnDisk(from: movieSrc, to: movDest)
+                }
+                if let groupID = groupID {
+                    let role = roles.indices.contains(index) ? roles[index] : "main"
+                    self.writeArchiveLink(role: role, kind: "photo", groupID: groupID, for: dest)
+                }
+                newNames.append(filename)
+            }
+            names = newNames + names
+            let limit = Self.maxArchivedPhotos
+            if names.count > limit {
+                let overflow = names.dropFirst(limit)
+                for name in overflow {
+                    let url = directory.appendingPathComponent(name)
+                    try? FileManager.default.removeItem(at: url)
+                    try? FileManager.default.removeItem(at: url.deletingPathExtension().appendingPathExtension("live.mov"))
+                    self.removeArchiveLink(for: url)
+                }
+                names = Array(names.prefix(limit))
+            }
+            UserDefaults.standard.set(names, forKey: key)
+            let urls = names.map { directory.appendingPathComponent($0) }
+            let newestURL = urls.first
+            DispatchQueue.main.async {
+                self.gallerySinglePhotoURLs = urls
+            }
+            if let newestURL, let thumb = self.makeThumbImage(fileURL: newestURL) {
+                self.applyThumbImage(thumb)
+            }
+        }
+    }
+
+    private func archiveCompositeStagedFiles(
+        composites: [URL],
+        primaryFiles: [URL?] = [],
+        secondaryFiles: [URL?] = [],
+        liveMovieFiles: [URL?] = [],
+        config: Config? = nil,
+        groupID: String? = nil,
+        cleanupGroup: StagedCleanupGroup? = nil
+    ) {
+        if let group = cleanupGroup { group.retain() }
+        guard !composites.isEmpty else {
+            cleanupGroup?.release()
+            return
+        }
+        let directory = compositeArchiveDirectory
+        let ownSources: [URL] = composites + primaryFiles.compactMap { $0 } + secondaryFiles.compactMap { $0 } + liveMovieFiles.compactMap { $0 }
+        archiveQueue.async { [weak self] in
+            defer {
+                if let group = cleanupGroup {
+                    group.release()
+                } else {
+                    for url in Set(ownSources) { try? FileManager.default.removeItem(at: url) }
+                }
+            }
+            guard let self else { return }
+            var failed = false
+            var written: [String] = []
+            do {
+                try self.prepareArchiveDirectory(directory)
+                for (index, compFile) in composites.enumerated() {
+                    let photoURL = directory.appendingPathComponent("\(UUID().uuidString).jpg")
+                    guard self.copyFileOnDisk(from: compFile, to: photoURL) else {
+                        failed = true
+                        continue
+                    }
+                    written.append(photoURL.lastPathComponent)
+                    if let config {
+                        let rect = Compositor.pipRectNormalized(cfg: config)
+                        let metadata = ArchivedCompositeLayout(
+                            layout: config.layout.rawValue,
+                            x: config.layout == .pip ? Double(rect.minX) : nil,
+                            y: config.layout == .pip ? Double(rect.minY) : nil,
+                            width: config.layout == .pip ? Double(rect.width) : nil,
+                            height: config.layout == .pip ? Double(rect.height) : nil
+                        )
+                        if let encoded = try? JSONEncoder().encode(metadata) {
+                            try? encoded.write(to: self.archiveLayoutURL(for: photoURL), options: .atomic)
+                        }
+                    }
+                    if primaryFiles.indices.contains(index), let pSrc = primaryFiles[index] {
+                        if !self.copyFileOnDisk(from: pSrc, to: self.archivePrimaryURL(for: photoURL)) {
+                            failed = true
+                        }
+                    }
+                    if secondaryFiles.indices.contains(index), let sSrc = secondaryFiles[index] {
+                        _ = self.copyFileOnDisk(from: sSrc, to: self.archiveSecondaryURL(for: photoURL))
+                    }
+                    if liveMovieFiles.indices.contains(index), let mSrc = liveMovieFiles[index] {
+                        _ = self.copyFileOnDisk(from: mSrc, to: self.archiveLiveMovieURL(for: photoURL))
+                    }
+                    if let groupID = groupID {
+                        self.writeArchiveLink(role: "composite", kind: "photo", groupID: groupID, for: photoURL)
+                    }
+                }
+            } catch {
+                failed = true
+            }
+
+            var names = UserDefaults.standard.stringArray(forKey: self.compositeArchiveKey) ?? []
+            for name in written { names.insert(name, at: 0) }
+            let retained = Array(names.prefix(Self.maxArchivedPhotos))
+            let retainedSet = Set(retained)
+            for name in names where !retainedSet.contains(name) {
+                let oldURL = directory.appendingPathComponent(name)
+                try? FileManager.default.removeItem(at: oldURL)
+                try? FileManager.default.removeItem(at: self.archiveLayoutURL(for: oldURL))
+                try? FileManager.default.removeItem(at: self.archivePrimaryURL(for: oldURL))
+                try? FileManager.default.removeItem(at: self.archiveSecondaryURL(for: oldURL))
+                try? FileManager.default.removeItem(at: self.archiveLiveMovieURL(for: oldURL))
+                self.removeArchiveLink(for: oldURL)
+            }
+            UserDefaults.standard.set(retained, forKey: self.compositeArchiveKey)
+            DispatchQueue.main.async {
+                self.compositePhotoURLs = retained.map { directory.appendingPathComponent($0) }
+            }
+            if let newestName = written.last {
+                let newestURL = directory.appendingPathComponent(newestName)
+                if let thumb = self.makeThumbImage(fileURL: newestURL) { self.applyThumbImage(thumb) }
+            }
+            if failed { self.showToast("照片未能完整归档到 DualCam，请检查可用存储空间") }
+        }
+    }
+
+    private func archiveSinglePhotos(_ datas: [Data], liveMovies: [Data?] = [], roles: [String] = [], groupID: String? = nil) {
+        guard !datas.isEmpty else { return }
+        let directory = gallerySingleArchiveDirectory
+        let key = gallerySingleArchiveKey
+        // ShutterMem v64: persist to staging files on caller queue so queued closures hold URLs only.
+        var stagedPhotos: [URL?] = datas.map { writeStagedJPEG($0) }
+        var stagedMovies: [URL?] = liveMovies.map { movieData in
+            guard let movieData else { return nil }
+            let url = stagedTempURL(ext: "mov")
+            return (try? movieData.write(to: url, options: .atomic)) != nil ? url : nil
+        }
+        let cleanupStaged = stagedPhotos.compactMap { $0 } + stagedMovies.compactMap { $0 }
+        archiveQueue.async { [weak self] in
+            guard let self else { return }
+            defer { self.removeFilesOnDisk(cleanupStaged) }
+            try? self.prepareArchiveDirectory(directory)
+            var names = UserDefaults.standard.stringArray(forKey: key) ?? []
+            var newNames: [String] = []
+            for index in stagedPhotos.indices {
+                guard let srcFile = stagedPhotos[index] else { continue }
+                let filename = UUID().uuidString + ".jpg"
+                let dest = directory.appendingPathComponent(filename)
+                guard self.moveFileOnDisk(from: srcFile, to: dest) else { continue }
+                if index < stagedMovies.count, let movieFile = stagedMovies[index] {
                     let movURL = dest.deletingPathExtension().appendingPathExtension("live.mov")
-                    try? movieData.write(to: movURL, options: .atomic)
+                    _ = self.moveFileOnDisk(from: movieFile, to: movURL)
                 }
                 if let groupID = groupID {
                     let role = roles.indices.contains(index) ? roles[index] : "main"
@@ -4062,23 +4501,24 @@ final class CameraManager: NSObject, ObservableObject {
         // PhotoSpeed v25: the archive is exclusively the dual-camera gallery. Single-camera
         // shots are saved to the system Photos library as ordinary single photos.
         if let config, config.layout == .single { return }
-        // The Live Photo writer deletes its temporary MOV after writing to Photos.
-        // Snapshot each short motion file before queuing archive work to avoid a cleanup race.
-        let liveMovieData: [Data?] = liveMovies.map { url in
-            guard let url else { return nil }
-            return try? Data(contentsOf: url)
-        }
+        // ShutterMem v64: stage JPEGs to disk immediately and pass movie URLs (never read MOV into Data).
+        let stagedImages: [URL?] = images.map { writeStagedJPEG($0) }
+        let stagedPrimary: [URL?] = primaryImages.map { $0.flatMap { writeStagedJPEG($0) } }
+        let stagedSecondary: [URL?] = secondaryImages.map { $0.flatMap { writeStagedJPEG($0) } }
+        let allStaged = stagedImages.compactMap { $0 } + stagedPrimary.compactMap { $0 } + stagedSecondary.compactMap { $0 }
         let directory = compositeArchiveDirectory
         archiveQueue.async { [weak self] in
             guard let self else { return }
+            defer { self.removeFilesOnDisk(allStaged) }
             var failed = false
             var written: [String] = []
             do {
                 try self.prepareArchiveDirectory(directory)
-                for (index, data) in images.enumerated() {
+                for index in stagedImages.indices {
+                    guard let imgSrc = stagedImages[index] else { continue }
                     let name = "\(UUID().uuidString).jpg"
                     let photoURL = directory.appendingPathComponent(name)
-                    try data.write(to: photoURL, options: .atomic)
+                    guard self.moveFileOnDisk(from: imgSrc, to: photoURL) else { continue }
                     written.append(name)
                     if let config {
                         let rect = Compositor.pipRectNormalized(cfg: config)
@@ -4094,36 +4534,28 @@ final class CameraManager: NSObject, ObservableObject {
                         }
                     }
                     if primaryImages.indices.contains(index) {
-                        if let source = primaryImages[index] {
-                            do {
-                                try source.write(to: self.archivePrimaryURL(for: photoURL), options: .atomic)
-                            } catch {
+                        if let pSrc = stagedPrimary[index] {
+                            if !self.copyFileOnDisk(from: pSrc, to: self.archivePrimaryURL(for: photoURL)) {
                                 failed = true
-                                NSLog("[DualCam] Failed to archive main-camera original: %@", error.localizedDescription)
+                                NSLog("[DualCam] Failed to archive main-camera original")
                             }
                         } else {
                             failed = true
-                            NSLog("[DualCam] Composite archive entry has no main-camera original")
                         }
                     }
-                    if secondaryImages.indices.contains(index), let source = secondaryImages[index] {
-                        do {
-                            try source.write(to: self.archiveSecondaryURL(for: photoURL), options: .atomic)
-                        } catch {
+                    if secondaryImages.indices.contains(index), let sSrc = stagedSecondary[index] {
+                        if !self.copyFileOnDisk(from: sSrc, to: self.archiveSecondaryURL(for: photoURL)) {
                             failed = true
-                            NSLog("[DualCam] Failed to archive secondary-camera original: %@", error.localizedDescription)
                         }
                     }
-                    if liveMovieData.indices.contains(index), let motionData = liveMovieData[index] {
-                        try? motionData.write(to: self.archiveLiveMovieURL(for: photoURL), options: .atomic)
+                    if liveMovies.indices.contains(index), let movieURL = liveMovies[index] {
+                        _ = self.copyFileOnDisk(from: movieURL, to: self.archiveLiveMovieURL(for: photoURL))
                     }
                     if let groupID = groupID {
                         self.writeArchiveLink(role: "composite", kind: "photo", groupID: groupID, for: photoURL)
                     }
                 }
             } catch {
-                // e.g. the disk filled up part-way through a burst. Still register everything that
-                // was written, otherwise those files are orphaned and never shown or cleaned up.
                 failed = true
             }
 
@@ -4145,7 +4577,10 @@ final class CameraManager: NSObject, ObservableObject {
             DispatchQueue.main.async {
                 self.compositePhotoURLs = retained.map { directory.appendingPathComponent($0) }
             }
-            if let newest = images.last, !written.isEmpty { self.setThumb(data: newest) }
+            if let newestName = written.last,
+               let thumb = self.makeThumbImage(fileURL: directory.appendingPathComponent(newestName)) {
+                self.applyThumbImage(thumb)
+            }
             if failed { self.showToast("照片未能完整归档到 DualCam，请检查可用存储空间") }
         }
     }
@@ -4190,10 +4625,11 @@ final class CameraManager: NSObject, ObservableObject {
         guard !items.isEmpty else { return }
         // LensGlassDetail v58: one capture session shares one groupID across composite and lens originals.
         let groupID = UUID().uuidString
+        let captureConfigFallback = cfg
         let compositeItems = items.filter { $0.isComposite && $0.captureConfig.layout != .single }
         saveCompositeArchive(
             compositeItems.map { $0.photo },
-            config: compositeItems.first?.captureConfig ?? cfg,
+            config: compositeItems.first?.captureConfig ?? captureConfigFallback,
             primaryImages: compositeItems.map { $0.primaryPreviewData },
             secondaryImages: compositeItems.map { $0.secondaryPreviewData },
             liveMovies: compositeItems.map { $0.movie },
@@ -4201,77 +4637,65 @@ final class CameraManager: NSObject, ObservableObject {
         )
         let singleItems = items.filter { !$0.isComposite || $0.captureConfig.layout == .single }
         if !singleItems.isEmpty {
-            let movieSnapshots: [Data?] = singleItems.map { item in
-                guard let movieURL = item.movie else { return nil }
-                return try? Data(contentsOf: movieURL)
-            }
-            let dualRoles = singleItems.map { item -> String in
+            let singleRoles = singleItems.map { item -> String in
                 guard let slot = item.slot, item.captureConfig.layout != .single else { return "single" }
                 return slot == (item.captureConfig.swapped ? 1 : 0) ? "main" : "sub"
             }
-            let hasDualOriginal = dualRoles.contains { $0 == "main" || $0 == "sub" }
+            let hasDualOriginal = singleRoles.contains { $0 == "main" || $0 == "sub" }
             let singleGroupID: String? = (hasDualOriginal && (!compositeItems.isEmpty || singleItems.count > 1)) ? groupID : nil
-            let singleRoles = singleGroupID != nil ? dualRoles : []
-            archiveSinglePhotos(singleItems.map { $0.photo }, liveMovies: movieSnapshots, roles: singleRoles, groupID: singleGroupID)
+            archiveSingleStagedFiles(
+                files: singleItems.map { writeStagedJPEG($0.photo) },
+                liveMovieFiles: singleItems.map { $0.movie },
+                roles: singleGroupID != nil ? singleRoles : [],
+                groupID: singleGroupID
+            )
         }
-        PHPhotoLibrary.requestAuthorization(for: .addOnly) { [weak self] status in
-            guard let self = self else { return }
-            guard status == .authorized || status == .limited else {
-                for item in items { if let m = item.movie { try? FileManager.default.removeItem(at: m) } }
-                self.showToast("请在「设置」中允许保存到照片")
-                return
+
+        // ShutterMem v64: write paired JPEGs to temp files NOW and capture only URLs afterwards —
+        // neither the permission callback nor performChanges retains multi-megabyte JPEG Data.
+        let movieURLs: [URL?] = items.map { $0.movie }
+        let stagedPhotoURLs: [URL?] = items.map { writeStagedJPEG($0.photo) }
+        let firstStagedThumb = stagedPhotoURLs.compactMap { $0 }.first.flatMap { makeThumbImage(fileURL: $0) }
+        let thumb: UIImage? = firstStagedThumb ?? items.first.flatMap { makeThumbImage(data: $0.photo) }
+        if let thumb { applyThumbImage(thumb) }
+
+        performPhotoChanges({
+            for (i, jpgOpt) in stagedPhotoURLs.enumerated() {
+                guard let jpgURL = jpgOpt else { continue }
+                let req = PHAssetCreationRequest.forAsset()
+                if i < movieURLs.count, let movie = movieURLs[i] {
+                    req.addResource(with: .photo, fileURL: jpgURL, options: nil)
+                    req.addResource(with: .pairedVideo, fileURL: movie, options: nil)
+                } else {
+                    req.addResource(with: .photo, fileURL: jpgURL, options: nil)
+                }
             }
-            // 配对资源必须是文件
-            let photoURLs: [URL?] = items.map { item in
-                guard item.movie != nil else { return nil }
-                let url = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("dualcam-\(UUID().uuidString).jpg")
-                return (try? item.photo.write(to: url)) != nil ? url : nil
+        }, completionHandler: { [weak self] ok, error in
+            self?.removeFilesOnDisk(stagedPhotoURLs.compactMap { $0 } + movieURLs.compactMap { $0 })
+            if !ok {
+                self?.showToast("保存失败：\(error?.localizedDescription ?? "请在「设置」中允许保存到照片")")
             }
-            PHPhotoLibrary.shared().performChanges({
-                for (i, item) in items.enumerated() {
-                    let req = PHAssetCreationRequest.forAsset()
-                    if let movie = item.movie, let jpg = photoURLs[i] {
-                        req.addResource(with: .photo, fileURL: jpg, options: nil)
-                        req.addResource(with: .pairedVideo, fileURL: movie, options: nil)
-                    } else {
-                        req.addResource(with: .photo, data: item.photo, options: nil)
-                    }
-                }
-            }, completionHandler: { ok, error in
-                for (i, item) in items.enumerated() {
-                    if let m = item.movie { try? FileManager.default.removeItem(at: m) }
-                    if let p = photoURLs[i] { try? FileManager.default.removeItem(at: p) }
-                }
-                if !ok {
-                    self.showToast("保存失败：\(error?.localizedDescription ?? "未知错误")")
-                }
-            })
-            if let first = items.first { self.setThumb(data: first.photo) }
-        }
+        })
     }
 
     private func saveImages(_ datas: [Data], successMessage: String? = nil) {
-        PHPhotoLibrary.requestAuthorization(for: .addOnly) { [weak self] status in
-            guard let self = self else { return }
-            guard status == .authorized || status == .limited else {
-                self.showToast("请在「设置」中允许保存到照片")
-                return
-            }
-            PHPhotoLibrary.shared().performChanges({
+        guard !datas.isEmpty else { return }
+        // ShutterMem v64: persist JPEGs to temporary files on the caller queue, then release Data
+        // immediately; Photos adds resources via fileURL with zero in-memory Data retention.
+        let stagedURLs = datas.compactMap { writeStagedJPEG($0) }
+        if stagedURLs.isEmpty {
+            // Fallback only if disk staging failed (e.g. full disk): preserve original data path.
+            performPhotoChanges({
                 for d in datas {
                     let req = PHAssetCreationRequest.forAsset()
                     req.addResource(with: .photo, data: d, options: nil)
                 }
-            }, completionHandler: { ok, error in
-                if !ok {
-                    self.showToast("保存失败：\(error?.localizedDescription ?? "未知错误")")
-                } else if let successMessage = successMessage, !successMessage.isEmpty {
-                    self.showToast(successMessage)
-                }
+            }, completionHandler: { [weak self] ok, error in
+                if !ok { self?.showToast("保存失败：\(error?.localizedDescription ?? "未知错误")") }
             })
-            if let first = datas.first { self.setThumb(data: first) }
+            return
         }
+        saveImageFiles(at: stagedURLs, cleanupURLs: stagedURLs, successMessage: successMessage)
     }
 
     func startRecording() {
@@ -4553,14 +4977,7 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapture
 /// the main thread, so only lightweight references are retained there and fileDataRepresentation()
 /// extraction runs on a concurrent background queue for parallel, main-thread-free JPEG delivery.
 private final class HighResolutionPhotoCaptureDelegate: NSObject, AVCapturePhotoCaptureDelegate {
-    private static let extractionQueue = DispatchQueue(
-        label: "dualcam.photo.data",
-        qos: .userInitiated,
-        attributes: .concurrent
-    )
-    private let stateLock = NSLock()
     private let onFinished: (Int64, Data?, Error?) -> Void
-    private var capturedPhoto: AVCapturePhoto?
 
     init(onFinished: @escaping (Int64, Data?, Error?) -> Void) {
         self.onFinished = onFinished
@@ -4570,23 +4987,22 @@ private final class HighResolutionPhotoCaptureDelegate: NSObject, AVCapturePhoto
     func photoOutput(_ output: AVCapturePhotoOutput,
                      didFinishProcessingPhoto photo: AVCapturePhoto,
                      error: Error?) {
-        stateLock.lock()
-        capturedPhoto = (error == nil) ? photo : nil
-        stateLock.unlock()
+        // ShutterMem v64: extract fileDataRepresentation() right here in didFinishProcessingPhoto
+        // instead of retaining the 48MP AVCapturePhoto until didFinishCaptureFor and encoding it on a
+        // concurrent queue. This releases the image buffer immediately and lets the next shot start
+        // while AVFoundation finishes capture teardown (enables Responsive Capture overlap).
+        let requestID = photo.resolvedSettings.uniqueID
+        let data: Data? = autoreleasepool {
+            guard error == nil else { return nil }
+            return photo.fileDataRepresentation()
+        }
+        onFinished(requestID, data, error)
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput,
                      didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,
                      error: Error?) {
-        stateLock.lock()
-        let photo = capturedPhoto
-        capturedPhoto = nil
-        stateLock.unlock()
-        let requestID = resolvedSettings.uniqueID
-        Self.extractionQueue.async { [onFinished] in
-            let data = (error == nil) ? photo?.fileDataRepresentation() : nil
-            onFinished(requestID, data, error)
-        }
+        // ShutterMem v64: completion already fired from didFinishProcessingPhoto; nothing retained here.
     }
 }
 
