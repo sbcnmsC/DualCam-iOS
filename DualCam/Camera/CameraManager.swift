@@ -1778,7 +1778,7 @@ final class CameraManager: NSObject, ObservableObject {
 
     /// Release commit: lands on exact linear zoom (never snaps arbitrary values back to 0.5/1/2/5).
     /// Crosses physical lens at most once when outside current lens's optical comfort range, never while recording.
-    func commitLinearZoom(linearValue: CGFloat) {
+    func commitLinearZoom(_ linearValue: CGFloat) {
         let range = overallLinearZoomRange()
         let target = min(max(linearValue, range.min), range.max)
         let slot = 0

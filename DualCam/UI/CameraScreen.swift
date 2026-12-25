@@ -2555,8 +2555,8 @@ struct ThumbnailButton: View {
 
 // ZoomScrub v18: liquid lens
 // ZoomScrub v22: direct-follow liquid lens
-/// LinearZoomBar v59: bottom focal bar with real-time linear zoom on drag (keeps exact zoom on release)
-/// and instant preset jump on tap (.5 / 1x / 2 / 5).
+// LinearZoomBar v59: continuous linear zoom on bottom focal bar
+// LinearZoomFix v59b: split view bodies for fast typecheck, unlabeled commitLinearZoom
 private struct LinearZoomLensBackground: View {
     var body: some View {
         if #available(iOS 26.0, *) {
@@ -2589,6 +2589,65 @@ private struct LinearZoomBubbleBackground: View {
     }
 }
 
+private struct LinearZoomLensTrack: View {
+    let count: Int
+    let fallbackIndex: Int
+    let dragX: CGFloat?
+    let isLinearDragging: Bool
+    let dragStretch: CGFloat
+    let slotSize: CGFloat
+    let barPadding: CGFloat
+
+    var body: some View {
+        GeometryReader { geo in
+            let indexPart = CGFloat(min(max(fallbackIndex, 0), max(count - 1, 0)))
+            let restingX = barPadding + slotSize * (indexPart + 0.5)
+            let blobX = dragX ?? restingX
+            let stretch = isLinearDragging ? min(dragStretch, 8) : 0
+            let blobWidth = max(slotSize - 5 + stretch, 8)
+            let blobHeight = max(slotSize - 5 - stretch * 0.42, 8)
+            let posAnim: Animation? = isLinearDragging ? nil : .spring(response: 0.3, dampingFraction: 0.78)
+            let sizeAnim: Animation? = isLinearDragging ? nil : .spring(response: 0.26, dampingFraction: 0.78)
+            LinearZoomLensBackground()
+                .frame(width: blobWidth, height: blobHeight)
+                .position(x: blobX, y: geo.size.height / 2)
+                .animation(posAnim, value: blobX)
+                .animation(sizeAnim, value: blobWidth)
+        }
+    }
+}
+
+private struct LinearZoomBarModifier: ViewModifier {
+    let isEmpty: Bool
+    let currentText: String
+    let onDragChanged: (DragGesture.Value) -> Void
+    let onDragEnded: (DragGesture.Value) -> Void
+    let onAdjust: (Bool) -> Void
+
+    func body(content: Content) -> some View {
+        let stepped = content
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                    .onChanged(onDragChanged)
+                    .onEnded(onDragEnded)
+            )
+            .opacity(isEmpty ? 0 : 1)
+            .allowsHitTesting(!isEmpty)
+        return stepped
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("焦距线性变焦")
+            .accessibilityValue(currentText)
+            .accessibilityHint("左右滑动连续线性变焦，轻点切换预设焦段")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: onAdjust(true)
+                case .decrement: onAdjust(false)
+                @unknown default: return
+                }
+            }
+    }
+}
+
 struct ZoomChips: View {
     @EnvironmentObject private var cam: CameraManager
     @State private var touchedIndex: Int? = nil
@@ -2604,7 +2663,6 @@ struct ZoomChips: View {
     private let slotSize: CGFloat = 48
     private let barPadding: CGFloat = 4
     private let dragThreshold: CGFloat = 7
-    // Linear slope: ~31pt of horizontal finger travel = 1x magnification change (constant everywhere).
     private let linearSensitivity: CGFloat = 0.032
     private let detentRadius: CGFloat = 0.06
 
@@ -2616,83 +2674,81 @@ struct ZoomChips: View {
         let highlighted = isLinearDragging ? active : (touchedIndex ?? active)
 
         return ZStack {
-            HStack(spacing: 0) {
-                ForEach(Array(stops.enumerated()), id: \.element.id) { index, stop in
-                    let selected = index == highlighted
-                    Text(selected ? selectedText(current: shownZoom) : plainText(stop.value))
-                        .font(.system(size: selected ? 14 : 13, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(selected ? Color.yellow : Color.white.opacity(0.88))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                        .frame(width: slotSize, height: slotSize)
-                        .contentShape(Rectangle())
-                }
-            }
-            .padding(barPadding)
-            .background {
-                GeometryReader { geo in
-                    let fallbackIndex = CGFloat(active ?? 0)
-                    let restingX = barPadding + slotSize * (fallbackIndex + 0.5)
-                    let blobX = dragX ?? restingX
-                    let stretch = isLinearDragging ? min(dragStretch, 8) : 0
-                    let blobWidth = slotSize - 5 + stretch
-                    let blobHeight = slotSize - 5 - stretch * 0.42
-                    LinearZoomLensBackground()
-                        .frame(width: blobWidth, height: blobHeight)
-                        .position(x: blobX, y: geo.size.height / 2)
-                        .animation(
-                            isLinearDragging ? nil : Animation.spring(response: 0.3, dampingFraction: 0.78),
-                            value: blobX
-                        )
-                        .animation(
-                            isLinearDragging ? nil : Animation.spring(response: 0.26, dampingFraction: 0.78),
-                            value: blobWidth
-                        )
-                }
-            }
-            .liquidGlassCapsule(prominence: 1.0)
-            .contentShape(Capsule())
-            .highPriorityGesture(
-                DragGesture(minimumDistance: 0, coordinateSpace: .local)
-                    .onChanged { value in handleChanged(value, stops: stops) }
-                    .onEnded { value in handleEnded(value, stops: stops) }
-            )
-            .opacity(stops.isEmpty ? 0 : 1)
-            .allowsHitTesting(!stops.isEmpty)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("焦距线性变焦")
-            .accessibilityValue(selectedText(current: shownZoom))
-            .accessibilityHint("左右滑动连续线性变焦，轻点切换预设焦段")
-            .accessibilityAdjustableAction { direction in
-                guard !stops.isEmpty else { return }
-                let step: CGFloat = 0.2
-                let next: CGFloat
-                switch direction {
-                case .increment: next = current + step
-                case .decrement: next = current - step
-                @unknown default: return
-                }
-                cam.commitLinearZoom(next)
-            }
-
-            if isLinearDragging, let target = liveTargetLinear {
-                Text(selectedText(current: target))
-                    .font(.system(size: 14, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(Color.yellow)
-                    .padding(.horizontal, 14)
-                    .frame(height: 30)
-                    .background {
-                        LinearZoomBubbleBackground()
-                    }
-                    .environment(\.liquidGlassIsNested, false)
-                    .allowsHitTesting(false)
-                    .offset(y: -slotSize - 16)
-                    .transition(.opacity)
-            }
+            barCapsule(stops: stops, shownZoom: shownZoom, active: active, highlighted: highlighted)
+                .modifier(
+                    LinearZoomBarModifier(
+                        isEmpty: stops.isEmpty,
+                        currentText: selectedText(current: shownZoom),
+                        onDragChanged: { value in handleChanged(value, stops: stops) },
+                        onDragEnded: { value in handleEnded(value, stops: stops) },
+                        onAdjust: { inc in
+                            let next = current + (inc ? 0.2 : -0.2)
+                            cam.commitLinearZoom(next)
+                        }
+                    )
+                )
+            bubbleView(target: liveTargetLinear)
         }
         .animation(.easeOut(duration: 0.15), value: isLinearDragging)
+    }
+
+    private func barCapsule(stops: [ZoomStop], shownZoom: CGFloat, active: Int?, highlighted: Int?) -> some View {
+        HStack(spacing: 0) {
+            ForEach(Array(stops.enumerated()), id: \.element.id) { index, stop in
+                chipView(stop: stop, index: index, highlighted: highlighted, shownZoom: shownZoom)
+            }
+        }
+        .padding(barPadding)
+        .background {
+            LinearZoomLensTrack(
+                count: stops.count,
+                fallbackIndex: active ?? 0,
+                dragX: dragX,
+                isLinearDragging: isLinearDragging,
+                dragStretch: dragStretch,
+                slotSize: slotSize,
+                barPadding: barPadding
+            )
+        }
+        .liquidGlassCapsule(prominence: 1.0)
+        .contentShape(Capsule())
+    }
+
+    private func chipView(stop: ZoomStop, index: Int, highlighted: Int?, shownZoom: CGFloat) -> some View {
+        let selected = index == highlighted
+        let text = selected ? selectedText(current: shownZoom) : plainText(stop.value)
+        let fontSize: CGFloat = selected ? 14 : 13
+        let color: Color = selected ? Color.yellow : Color.white.opacity(0.88)
+        let slot = slotSize
+        return Text(text)
+            .font(.system(size: fontSize, weight: .semibold, design: .rounded))
+            .monospacedDigit()
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .frame(width: slot, height: slot)
+            .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private func bubbleView(target: CGFloat?) -> some View {
+        if isLinearDragging, let target {
+            let text = selectedText(current: target)
+            let bubbleHeight = slotSize * 2 + 16
+            Text(text)
+                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(Color.yellow)
+                .padding(.horizontal, 14)
+                .frame(height: 30)
+                .background {
+                    LinearZoomBubbleBackground()
+                }
+                .environment(\.liquidGlassIsNested, false)
+                .allowsHitTesting(false)
+                .offset(y: -bubbleHeight)
+                .transition(.opacity)
+        }
     }
 
     private func index(at point: CGPoint, count: Int) -> Int {
@@ -2727,7 +2783,6 @@ struct ZoomChips: View {
         let travel = abs(value.translation.width)
         if !isLinearDragging, travel > dragThreshold {
             isLinearDragging = true
-            // Re-anchor at exact finger x and current zoom where linear mode begins: zero first-frame jump.
             linearAnchorX = value.location.x
             dragStartLinear = cam.displayZoom(slot: 0)
             activeDetent = nil
@@ -2741,7 +2796,6 @@ struct ZoomChips: View {
         let range = cam.overallLinearZoomRange()
         let raw = min(max(dragStartLinear + (value.location.x - linearAnchorX) * linearSensitivity, range.min), range.max)
 
-        // Gentle magnetic detents at preset focal lengths, pure linear elsewhere.
         var target = (raw * 100).rounded() / 100
         var matchedDetent: CGFloat? = nil
         var bestDistance = CGFloat.greatestFiniteMagnitude
