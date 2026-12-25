@@ -60,6 +60,7 @@ def main():
     apply_cached("p41_*.b64", os.path.join(ROOT, "DualCam", "Streaming", "NetworkMonitorService.swift"), "SpatialGalleryLink v41-fix2: packet label order fix", "41_monitor_packet_order_fix")
     apply_cached("p42_*.b64", CAMERA, "IQMax v42: wide-color P3 stills with EXIF and lossless native passthrough", "42_iqmax_smoothpull_gallery")
     apply_cached("p43_*.b64", os.path.join(ROOT, "DualCam", "UI", "ToolPanel.swift"), "IQFix v43: remove inner scroll bounce and fix concurrency", "43_panel_bounce_and_actor_fix")
+    apply_cached("p44_*.b64", os.path.join(ROOT, "DualCam", "UI", "WirelessMonitorSheet.swift"), "WirelessDirect v44: pure clear glass + QR / IP / nearby multi-path direct pairing", "44_liquid_gallery_spatial_direct")
 
 
 if __name__ == "__main__":
