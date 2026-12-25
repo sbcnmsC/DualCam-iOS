@@ -61,6 +61,7 @@ def main():
     apply_cached("p42_*.b64", CAMERA, "IQMax v42: wide-color P3 stills with EXIF and lossless native passthrough", "42_iqmax_smoothpull_gallery")
     apply_cached("p43_*.b64", os.path.join(ROOT, "DualCam", "UI", "ToolPanel.swift"), "IQFix v43: remove inner scroll bounce and fix concurrency", "43_panel_bounce_and_actor_fix")
     apply_cached("p44_*.b64", os.path.join(ROOT, "DualCam", "UI", "WirelessMonitorSheet.swift"), "WirelessDirect v44: pure clear glass + QR / IP / nearby multi-path direct pairing", "44_liquid_gallery_spatial_direct")
+    apply_cached("p45_*.b64", os.path.join(ROOT, "DualCam", "Spatial", "SpatialLiveCapture.swift"), "SpatialPointAxis v45: LiDAR point cloud strip + bottom scan-stripe axis replaces orbit ring", "45_gallery_flow_pointaxis_tiers")
 
 
 if __name__ == "__main__":
