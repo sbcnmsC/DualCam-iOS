@@ -90,5 +90,7 @@ def main():
 
     apply_cached("p57_*.b64", SCREEN, "CameraUIGlyph v57:", "57_apple_cc_icons_red_glass")
 
+    apply_cached("p58_*.b64", os.path.join(ROOT, "DualCam", "UI", "CreativeGalleryView.swift"), "LensGlassDetail v58:", "58_gallery_lens_live_unified")
+
 if __name__ == "__main__":
     main()
