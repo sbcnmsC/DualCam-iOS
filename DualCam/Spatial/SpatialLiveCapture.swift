@@ -1425,10 +1425,7 @@ struct SpatialLiveCaptureView: View {
         GeometryReader { geometry in
             ZStack {
                 Color.black.ignoresSafeArea()
-                SpatialARPreview(
-                    session: capture.arSession ?? ARSession(),
-                    isObjectMode: scanMode == .object
-                )
+                SpatialARPreview(manager: capture)
                 .ignoresSafeArea()
 
                 VStack {

@@ -5,10 +5,12 @@ import Foundation
 import Metal
 import MetalSplatter
 import Photos
+import SwiftUI
 import UIKit
 import simd
 
 // SpatialGalleryLink v39: offscreen splat cover, camera-move and video export engine.
+// SpatialGalleryLink v40-fix1: swiftui import and r709 color string fix
 
 /// Orbit camera pose shared by the interactive viewer, cinematic camera moves and offscreen renderer.
 struct SplatOrbitPose: Equatable {
@@ -519,9 +521,9 @@ actor SplatOffscreenQueue {
                 AVVideoExpectedSourceFrameRateKey: fps,
                 AVVideoMaxKeyFrameIntervalKey: fps * 2,
                 AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
-                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R709,
-                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R709,
-                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R709
+                AVVideoColorPrimariesKey: "ITU_R_709-5",
+                AVVideoTransferFunctionKey: "ITU_R_709-5",
+                AVVideoYCbCrMatrixKey: "ITU-R-709-5"
             ]
         ]
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
