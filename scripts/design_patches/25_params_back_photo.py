@@ -56,6 +56,7 @@ def main():
     apply_cached("p37_*.b64", os.path.join(ROOT, "DualCam", "UI", "LiquidGlass.swift"), "HardwareLimit v37: Shape stroke fix", "37_liquidglass_shape_stroke_fix")
     apply_cached("p38_*.b64", os.path.join(ROOT, "DualCam", "UI", "ToolPanel.swift"), "HardwareLimit v38: smooth pull container", "38_smooth_pull_container")
     apply_cached("p39_*.b64", os.path.join(ROOT, "DualCam", "Spatial", "SpatialLiveCapture.swift"), "SpatialGalleryLink v39: remy guided 3d capture", "39_spatial_gallery_link")
+    apply_cached("p40_*.b64", os.path.join(ROOT, "DualCam", "Spatial", "SplatOffscreenRenderer.swift"), "SpatialGalleryLink v40-fix1: swiftui import and r709 color string fix", "40_spatial_swiftui_color_fix")
 
 
 if __name__ == "__main__":
