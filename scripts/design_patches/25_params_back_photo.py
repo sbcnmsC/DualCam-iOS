@@ -86,5 +86,7 @@ def main():
 
     apply_cached("p56c_*.b64", CAMERA, "CameraPerfSpec v56c:", "56c_compile_fixes")
 
+    apply_cached("p56d_*.b64", os.path.join(ROOT, "DualCam", "Camera", "VideoRecorder.swift"), "CameraPerfSpec v56d:", "56d_compile_fixes")
+
 if __name__ == "__main__":
     main()
