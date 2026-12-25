@@ -81,7 +81,15 @@ final class CameraManager: NSObject, ObservableObject {
     /// 相机至少成功启动过一次。之后 ready 变回 false 就是「切换中」，用遮罩盖住而不是显示空白图标。
     @Published var hasStarted = false
     @Published var permissionDenied = false
-    @Published var captureMode: CaptureMode = .photo
+    @Published var captureMode: CaptureMode = .photo {
+        didSet {
+            guard captureMode != oldValue else { return }
+            lock.lock()
+            sharedCaptureMode = captureMode
+            lock.unlock()
+            handleCaptureModeChange()
+        }
+    }
     @Published var isRecording = false
     @Published var isCapturingPhoto = false {
         didSet { if !isCapturingPhoto { captureStatus = nil } }
@@ -140,6 +148,16 @@ final class CameraManager: NSObject, ObservableObject {
         return l
     }()
 
+    // CameraPerfSpec v56: Apple native hardware preview layer (AVCaptureVideoPreviewLayer).
+    // Used for `.single` + `.original` filter: zero CI render or sample-buffer queue on idle preview.
+    let nativePreviewLayer: AVCaptureVideoPreviewLayer = {
+        let l = AVCaptureVideoPreviewLayer()
+        l.videoGravity = .resizeAspectFill
+        l.backgroundColor = UIColor.black.cgColor
+        l.isHidden = true
+        return l
+    }()
+
     /// Publishes the already-composited preview buffer to the optional wireless monitor sink.
     /// When no receiver is connected, this source performs no extra rendering or frame copies.
     let compositedFrameSource = CompositedFrameSource()
@@ -184,6 +202,7 @@ final class CameraManager: NSObject, ObservableObject {
         sessionQueue.async {
             self.monitorReceiverSuspendsCamera = suspended
             if suspended {
+                self.applyCameraConnectionMode()
                 if self.session.isRunning { self.session.stopRunning() }
                 DispatchQueue.main.async {
                     self.ready = false
@@ -211,6 +230,7 @@ final class CameraManager: NSObject, ObservableObject {
             if !self.session.isRunning {
                 self.rebuild(resetStates: false)
             }
+            self.applyCameraConnectionMode()
 
             let running = self.session.isRunning
             DispatchQueue.main.async {
@@ -223,7 +243,9 @@ final class CameraManager: NSObject, ObservableObject {
 
     // MARK: - 采集对象
 
-    private let session = AVCaptureMultiCamSession()
+    // CameraPerfSpec v56: AVCaptureMultiCamSession for PiP/split and standard MultiCam modes;
+    // plain AVCaptureSession for 100/120 fps and full-pixel 48MP (Apple photo preset) pipelines.
+    private var session: AVCaptureSession = AVCaptureMultiCamSession()
     private let sessionQueue = DispatchQueue(label: "dualcam.session")
     /// A 路（主渲染）队列：合成、预览、写录都在这里。
     private let videoQueue = DispatchQueue(label: "dualcam.video", qos: .userInteractive)
@@ -265,6 +287,8 @@ final class CameraManager: NSObject, ObservableObject {
     private static let highResolutionCaptureTimeout: TimeInterval = 8
     private let audioOutput = AVCaptureAudioDataOutput()
     private let ciContext = CIContext(options: [.cacheIntermediates: false])
+    /// CameraPerfSpec v56: recording composite render has its own CIContext so preview renders never stall it.
+    private let recordCIContext = CIContext(options: [.cacheIntermediates: false])
     // CameraPerformance v34: pipelined shutter, dedicated render contexts, nonblocking preview
     /// Separate Core Image context for still-photo decode/composition/JPEG encoding so heavy
     /// post-capture encoding never blocks the preview render context's internal serialization.
@@ -281,6 +305,12 @@ final class CameraManager: NSObject, ObservableObject {
     /// Retain the two MultiCam video connections so single-camera mode can disable
     /// the unused sensor without rebuilding the complete capture graph.
     private var videoConnections: [AVCaptureConnection?] = [nil, nil]
+    /// sessionQueue-only: native hardware preview connections per slot.
+    private var nativePreviewConnections: [AVCaptureConnection?] = [nil, nil]
+    /// sessionQueue-only: true while `session` is a single-input AVCaptureSession graph.
+    private var sessionIsSingleCam = false
+    /// sessionQueue-only: false when session failed to start or wireless receiver owns preview.
+    private var nativePreviewAllowed = true
     private var pendingPhotoDelegates: [Int64: HighResolutionPhotoCaptureDelegate] = [:]
     // 高频滑块只保留最新参数，约 30 次/秒锁定一次设备配置。
     private var pendingDeviceUpdateTokens: [String: UUID] = [:]
@@ -310,6 +340,10 @@ final class CameraManager: NSObject, ObservableObject {
     private var sharedCfg = launchSettings?.config ?? Config()
     /// Interface orientation shared with the real-time compositor (guarded by lock).
     private var sharedInterfaceOrientation: UIInterfaceOrientation = .portrait
+    /// Guarded by lock: mirrors `captureMode` for sessionQueue / videoQueue readers.
+    private var sharedCaptureMode: CaptureMode = .photo
+    /// Guarded by lock: true while native hardware preview layer is the visible viewfinder.
+    private var sharedNativePreviewActive = false
     /// While PiP is dragged, omit the secondary image from idle preview rendering.
     private var sharedPiPDragActive = false
     /// Guarded by lock: coalesces rapid video spec changes into one session rebuild.
@@ -324,6 +358,8 @@ final class CameraManager: NSObject, ObservableObject {
     // 只在 videoQueue 上访问：预览像素缓冲池与显示格式缓存
     private var previewPool: CVPixelBufferPool?
     private var previewPoolSize = CGSize.zero
+    /// previewQueue-only: last enqueued preview PTS for monotonic display pacing.
+    private var lastPreviewPTS: CMTime = .invalid
     /// Newest-frame-wins pending slot for idle preview rendering (all accesses under previewPendingLock).
     private let previewPendingLock = NSLock()
     private var pendingPreviewFrame: (image: CIImage, width: Int, height: Int, time: CMTime)? = nil
@@ -482,7 +518,7 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    private func rebuild(attempt: Int = 0, resetStates: Bool = false) {
+    private func rebuild(attempt: Int = 0, resetStates: Bool = false, forceSingleSession: Bool = false) {
         guard let combo = currentCombo else { return }
         cancelNativeBatchIfNeeded()
         // Discard delayed device writes from the previous camera graph.
@@ -492,12 +528,37 @@ final class CameraManager: NSObject, ObservableObject {
         lastDeviceUpdateAt.removeAll()
         if session.isRunning { session.stopRunning() }
 
+        // CameraPerfSpec v56: single-cam AVCaptureSession is required for >60fps non-MultiCam formats
+        // and for `.photo` preset 48MP single-frame stills. Reuse type when unchanged, else instantiate fresh.
+        let cSnap = snapshot()
+        let modeNow = captureModeSnapshot()
+        let useSingle = forceSingleSession || shouldUseSingleCamSession(cSnap)
+        let wantMulti = !useSingle
+        if (session is AVCaptureMultiCamSession) != wantMulti {
+            for conn in session.connections { session.removeConnection(conn) }
+            session = wantMulti ? AVCaptureMultiCamSession() : AVCaptureSession()
+        }
+        sessionIsSingleCam = useSingle
+        nativePreviewAllowed = true
+        nativePreviewLayer.setSessionWithNoConnection(session)
+
         session.beginConfiguration()
+        for conn in session.connections { session.removeConnection(conn) }
         for input in session.inputs { session.removeInput(input) }
         for output in session.outputs { session.removeOutput(output) }
+        if useSingle {
+            // Preset must be configured while input/output lists are clean (Apple AVFoundation contract).
+            let preset: AVCaptureSession.Preset = modeNow == .photo ? .photo : .inputPriority
+            if session.canSetSessionPreset(preset) {
+                session.sessionPreset = preset
+            } else if session.canSetSessionPreset(.inputPriority) {
+                session.sessionPreset = .inputPriority
+            }
+        }
         devices = [nil, nil]
         videoConnections = [nil, nil]
         photoConnections = [nil, nil]
+        nativePreviewConnections = [nil, nil]
         nativeStillDimensions = [nil, nil]
         audioActive = false
 
@@ -506,12 +567,17 @@ final class CameraManager: NSObject, ObservableObject {
         let heights = targetHeights()
         let step = attempt + errorStepDown
         let height = heights[min(step, heights.count - 1)]
-        let wantFPS = snapshot().fps
+        // Photo mode runs viewfinder/sensor stream at <=30 fps so photo formats (48MP / HPS) are eligible.
+        let wantFPS = modeNow == .photo ? min(cSnap.fps, 30) : cSnap.fps
         var usedFPS = wantFPS
+        let primarySlot = cSnap.swapped ? 1 : 0
+        let targetSlots: [Int] = useSingle ? [primarySlot] : [0, 1]
+        let preferFullStills = (modeNow == .photo && cSnap.photoResolution == .ultra)
+        let allowNonMultiCam = useSingle
         var failure: String? = nil
         var infos: [SlotInfo] = [SlotInfo(), SlotInfo()]
 
-        for i in 0..<2 {
+        for i in targetSlots {
             let spec = specs[i]
             guard let dev = AVCaptureDevice.default(spec.deviceType, for: .video, position: spec.position),
                   let input = try? AVCaptureDeviceInput(device: dev),
@@ -520,11 +586,23 @@ final class CameraManager: NSObject, ObservableObject {
                 break
             }
             session.addInputWithNoConnections(input)
-            usedFPS = min(usedFPS, configureFormat(dev, targetHeight: height, fps: wantFPS))
+            // PiP secondary sensor only feeds a small overlay window: 1080p short edge is plenty and halves ISP load.
+            let slotHeight = (!useSingle && cSnap.layout == .pip && i != primarySlot) ? min(height, 1080) : height
+            usedFPS = min(usedFPS, configureFormat(
+                dev,
+                targetHeight: slotHeight,
+                fps: wantFPS,
+                allowNonMultiCam: allowNonMultiCam,
+                preferFullStills: preferFullStills
+            ))
 
             let out = outputs[i]
             out.alwaysDiscardsLateVideoFrames = true
-            out.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+            // CameraPerfSpec v56 / TN3121: native 420v instead of BGRA (1/2.6 memory & conversion bandwidth).
+            let preferredFormat = out.availableVideoPixelFormatTypes.contains {
+                $0.uint32Value == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            } ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange : kCVPixelFormatType_32BGRA
+            out.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: preferredFormat]
             out.setSampleBufferDelegate(self, queue: i == 0 ? videoQueue : videoQueueB)
             guard session.canAddOutput(out) else {
                 failure = "无法创建视频输出"
@@ -554,11 +632,28 @@ final class CameraManager: NSObject, ObservableObject {
                 conn.preferredVideoStabilizationMode = snapshot().stabilization ? .standard : .off
             }
 
+            // CameraPerfSpec v56: dedicated hardware preview connection (disabled unless native preview active).
+            let npConn = AVCaptureConnection(inputPort: port, videoPreviewLayer: nativePreviewLayer)
+            if session.canAddConnection(npConn) {
+                session.addConnection(npConn)
+                npConn.isEnabled = false
+                if npConn.isVideoRotationAngleSupported(rotationAngle) {
+                    npConn.videoRotationAngle = rotationAngle
+                }
+                if npConn.isVideoMirroringSupported {
+                    npConn.automaticallyAdjustsVideoMirroring = false
+                    npConn.isVideoMirrored = (spec == .front && cSnap.mirrorFront)
+                }
+                if npConn.isVideoStabilizationSupported {
+                    npConn.preferredVideoStabilizationMode = cSnap.stabilization ? .standard : .off
+                }
+                nativePreviewConnections[i] = npConn
+            }
+
             // Native still capture embedded in the main session: attach a photo output to the same
             // camera port. If hardware cost or a specific camera combination rejects the connection,
             // skip it gracefully (slot falls back to preview frames) instead of failing the camera.
             let pOut = i == 0 ? photoOutputA : photoOutputB
-            pOut.maxPhotoQualityPrioritization = .quality
             if session.canAddOutput(pOut) {
                 session.addOutputWithNoConnections(pOut)
                 let pConn = AVCaptureConnection(inputPorts: [port], output: pOut)
@@ -583,27 +678,35 @@ final class CameraManager: NSObject, ObservableObject {
         if failure == nil, audioGranted {
             addAudio()
         }
-        // LaunchPerf v46: configure photo output ceiling and prepared settings inside beginConfiguration()
-        // BEFORE commitConfiguration(). Apple docs: setting maxPhotoDimensions outside a configuration
-        // transaction after commit triggers a lengthy pipeline reconfiguration and stalls launch preview.
+        // LaunchPerf v46 / CameraPerfSpec v56: configure photo output ceiling and prepared settings
+        // inside beginConfiguration() BEFORE commitConfiguration() (WWDC26 Session 304).
+        let currentPhotoTier = snapshot().photoResolution
         for i in 0..<2 {
             guard photoConnections[i] != nil, let dev = devices[i] else { continue }
             let pOut = i == 0 ? photoOutputA : photoOutputB
-            if let maxDims = bestPhotoDimensions(in: dev.activeFormat) {
-                pOut.maxPhotoDimensions = maxDims
-            }
-            let preparedAll = PhotoResolutionOption.allCases.compactMap { tier -> AVCapturePhotoSettings? in
-                let d = preferredPhotoDimensions(in: dev.activeFormat, tier: tier)
-                return makeNativePhotoSettings(for: pOut, dimensions: d, prioritization: .quality, flashMode: .off)
-            }
-            nativeStillDimensions[i] = preferredPhotoDimensions(in: dev.activeFormat, tier: snapshot().photoResolution)
-            pOut.setPreparedPhotoSettingsArray(preparedAll, completionHandler: nil)
+            applyPhotoOutputConfiguration(pOut, device: dev, slot: i, tier: currentPhotoTier)
         }
         session.commitConfiguration()
 
         if let failure = failure {
+            nativePreviewAllowed = false
+            applyCameraConnectionMode()
             postStatus(failure)
             return
+        }
+
+        // If user asked for 48MP full-pixel in single layout and the current MultiCam activeFormat only
+        // exposes <=12MP stills while the sensor has 48MP photo formats, switch to single-cam `.photo` session.
+        if !useSingle, modeNow == .photo, cSnap.photoResolution == .ultra, cSnap.layout == .single,
+           !monitorReceiverSuspendsCamera {
+            let ps = cSnap.swapped ? 1 : 0
+            if let dev = devices[ps],
+               maxStillArea(dev.activeFormat) < 44_000_000,
+               dev.formats.contains(where: { maxStillArea($0) >= 44_000_000 }) {
+                errorStepDown = 0
+                rebuild(attempt: 0, resetStates: resetStates, forceSingleSession: true)
+                return
+            }
         }
 
         // IQMax v42: disable the idle sensor connection first in single-camera mode so
@@ -621,8 +724,9 @@ final class CameraManager: NSObject, ObservableObject {
         let nextTargetHeight = heights[min(step + 1, heights.count - 1)]
         // LaunchPerf v46: never rebuild an identical video format graph when hardwareCost spikes;
         // only step down when the next tier can actually select a lower-resolution format.
-        if session.hardwareCost > 1.0, step + 1 < heights.count, nextTargetHeight < chosenShortEdgeNow {
-            rebuild(attempt: attempt + 1, resetStates: resetStates)
+        let multiCost = (session as? AVCaptureMultiCamSession)?.hardwareCost ?? 0
+        if multiCost > 1.0, step + 1 < heights.count, nextTargetHeight < chosenShortEdgeNow {
+            rebuild(attempt: attempt + 1, resetStates: resetStates, forceSingleSession: forceSingleSession)
             return
         }
 
@@ -654,12 +758,16 @@ final class CameraManager: NSObject, ObservableObject {
         applyNightAssistTorchOnSessionQueue()
         restartCount = 0
         let running = session.isRunning
+        if !running {
+            nativePreviewAllowed = false
+            applyCameraConnectionMode()
+        }
         let activeFormatForHeight = devices[0]?.activeFormat ?? devices[1]?.activeFormat
         let activeShortEdge = activeFormatForHeight.map {
             let d = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
             return Int(min(d.width, d.height))
         } ?? height
-        let fpsRates = supportedMultiCamFPSRates(targetHeight: activeShortEdge)
+        let fpsRates = supportedMultiCamFPSRates(targetHeight: height)
         var fpsByResolution: [String: [Int]] = [:]
         for option in ResolutionOption.allCases {
             fpsByResolution[option.rawValue] = supportedMultiCamFPSRates(for: option)
@@ -709,8 +817,14 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    /// 选择多摄支持的格式和帧率，返回实际生效的帧率（贴向硬件上限）。
-    private func configureFormat(_ dev: AVCaptureDevice, targetHeight: Int, fps: Int) -> Int {
+    /// 选择多摄或单摄支持的格式和帧率，返回实际生效的帧率（贴向硬件上限）。
+    private func configureFormat(
+        _ dev: AVCaptureDevice,
+        targetHeight: Int,
+        fps: Int,
+        allowNonMultiCam: Bool = false,
+        preferFullStills: Bool = false
+    ) -> Int {
         func supports(_ f: AVCaptureDevice.Format, _ rate: Int) -> Bool {
             return f.videoSupportedFrameRateRanges.contains {
                 $0.minFrameRate <= Double(rate) && Double(rate) <= $0.maxFrameRate
@@ -724,24 +838,40 @@ final class CameraManager: NSObject, ObservableObject {
             let h = Int(min(d.width, d.height))
             let w = Int(max(d.width, d.height))
             let is169 = abs(Double(w) / Double(max(h, 1)) - 16.0 / 9.0) < 0.02
-            // Same target height: prefer native 16:9 FOV, frame-rate headroom, and formats
-            // whose supportedMaxPhotoDimensions also allow full-resolution native stills
-            // (some 1080p video formats cap stills near 1080p — IQMax v42 avoids those).
             let rateBonus = maxRate(f) >= 120 ? 0 : (maxRate(f) >= 60 ? 1 : 4)
-            let maxStillW = f.supportedMaxPhotoDimensions.map { Int($0.width) }.max() ?? 0
-            let stillPenalty = maxStillW >= 4000 ? 0 : (maxStillW >= 3000 ? 40 : (maxStillW >= 2000 ? 110 : 220))
-            return abs(h - targetHeight) * 100 + (is169 ? 0 : 40) + rateBonus + stillPenalty
+            // CameraPerfSpec v56: score by real pixel AREA from supportedMaxPhotoDimensions
+            // (4032x3024 = 12.1MP was previously mistaken for 48MP by checking width >= 4000!).
+            let area = f.supportedMaxPhotoDimensions.map { Int64($0.width) * Int64($0.height) }.max() ?? 0
+            let stillPenalty: Int
+            if preferFullStills {
+                stillPenalty = area >= 44_000_000 ? 0 : (area >= 20_000_000 ? 300 : 800)
+            } else {
+                stillPenalty = area >= 44_000_000 ? 0 : (area >= 20_000_000 ? 12 : (area >= 10_500_000 ? 28 : (area >= 8_000_000 ? 80 : 160)))
+            }
+            // When hunting for 48MP photo formats, 4:3 native sensor formats must not be penalized
+            // away behind 16:9 12MP-only video formats — pool is already filtered to 48MP-capable formats.
+            let ratioWeight = preferFullStills ? 10 : 40
+            let heightWeight = preferFullStills ? 2 : 100
+            return abs(h - targetHeight) * heightWeight + (is169 ? 0 : ratioWeight) + rateBonus + stillPenalty
         }
 
-        let multi = dev.formats.filter { $0.isMultiCamSupported }
+        var multi = allowNonMultiCam ? dev.formats : dev.formats.filter { $0.isMultiCamSupported }
+        if multi.isEmpty { multi = dev.formats }
         guard !multi.isEmpty else { return fps }
 
-        // Never silently drop a 60/120 fps request down to 30 when hardware supports higher rates;
-        // step down only through supported tiers (120 -> 60 -> 30, or 60 -> 30).
-        // ResolutionTier v45: 4K tier locks true UHD formats (short edge >= 2000) first; if the
-        // requested frame rate has no UHD format in MultiCam, step frame rate down (60 -> 30) rather
-        // than silently recording 1080p/720p under a 4K label.
-        let tiers: [Int] = fps >= 120 ? [120, 60, 30, 24] : (fps >= 60 ? [60, 30, 24] : [fps, 30, 24])
+        // Never silently drop high frame rates when hardware supports them; step down 120 -> 100 -> 60 -> 30.
+        let tiers: [Int]
+        if fps >= 120 {
+            tiers = [120, 100, 60, 30, 24]
+        } else if fps >= 100 {
+            tiers = [100, 60, 30, 25, 24]
+        } else if fps >= 60 {
+            tiers = [60, 30, 25, 24]
+        } else {
+            var list: [Int] = []
+            for v in [fps, 30, 25, 24] where !list.contains(v) { list.append(v) }
+            tiers = list
+        }
         let wantUHD = targetHeight >= 2160
         var chosenFPS = fps
         var pool: [AVCaptureDevice.Format] = []
@@ -750,6 +880,22 @@ final class CameraManager: NSObject, ObservableObject {
             let candidates = multi.filter { supports($0, tier) }
             guard !candidates.isEmpty else { continue }
             if nonUHDFallback == nil { nonUHDFallback = (tier, candidates) }
+            if preferFullStills {
+                // Prefer dedicated photo formats (isHighestPhotoQualitySupported) exposing >=44MP stills
+                // at <=30 fps; they also feed screen-resolution preview buffers with minimal overhead.
+                let still48 = candidates.filter { maxStillArea($0) >= 44_000_000 }
+                let photoStill48 = still48.filter { $0.isHighestPhotoQualitySupported }
+                if !photoStill48.isEmpty {
+                    chosenFPS = tier
+                    pool = photoStill48
+                    break
+                }
+                if !still48.isEmpty {
+                    chosenFPS = tier
+                    pool = still48
+                    break
+                }
+            }
             if wantUHD {
                 let uhd = candidates.filter {
                     let d = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
@@ -849,6 +995,9 @@ final class CameraManager: NSObject, ObservableObject {
                 conn.preferredVideoStabilizationMode = c.stabilization ? .standard : .off
             }
         }
+        for np in nativePreviewConnections.compactMap({ $0 }) where np.isVideoStabilizationSupported {
+            np.preferredVideoStabilizationMode = c.stabilization ? .standard : .off
+        }
     }
 
     // MARK: - 共享快照
@@ -929,14 +1078,63 @@ final class CameraManager: NSObject, ObservableObject {
                 self.rebuild()
             }
         }
+        if new.fps > 60 && new.layout != .single {
+            if old.layout != new.layout {
+                // User switched to PiP / split while 100/120 fps was active: keep layout, clamp fps to 60.
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.cfg.layout != .single, self.cfg.fps > 60 else { return }
+                    self.showToast("画中画/分屏最高支持 60 fps，已自动调整帧率")
+                    self.cfg.fps = 60
+                }
+                return
+            } else {
+                // User explicitly picked 100/120 fps while in PiP / split: switch to single-cam viewfinder.
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.cfg.layout != .single else { return }
+                    self.showToast("高帧率录像需使用单摄模式，已切换为单摄")
+                    self.cfg.layout = .single
+                }
+                return
+            }
+        }
+
         if old.photoResolution != new.photoResolution {
-            sessionQueue.async { self.refreshStillPreparation() }
+            let needsFormatSwap = (old.photoResolution == .ultra || new.photoResolution == .ultra) && new.layout == .single
+            if needsFormatSwap && !isRecording {
+                lock.lock()
+                specRebuildGeneration &+= 1
+                let gen = specRebuildGeneration
+                lock.unlock()
+                sessionQueue.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                    guard let self else { return }
+                    self.lock.lock()
+                    let latestGen = self.specRebuildGeneration == gen
+                    self.lock.unlock()
+                    guard latestGen, self.activeNativeBatch == nil, !self.isRecording else { return }
+                    self.rebuild()
+                }
+            } else {
+                sessionQueue.async { self.refreshStillPreparation() }
+            }
         }
         if old.lowLight != new.lowLight || old.stabilization != new.stabilization {
             sessionQueue.async { self.applyCaptureFlags() }
         }
-        if old.layout != new.layout || old.swapped != new.swapped {
-            sessionQueue.async { self.applyCameraConnectionMode() }
+        if old.layout != new.layout || old.swapped != new.swapped || old.filter != new.filter || old.mirrorFront != new.mirrorFront {
+            sessionQueue.async { [weak self] in
+                guard let self, !self.isRecording else { return }
+                // Single-cam session only has one physical input attached; if the active slot changed
+                // (swap lens while in single-cam session) or session topology requirement changed, rebuild.
+                let wantSingleNow = self.sessionIsSingleCam || self.shouldUseSingleCamSession(self.snapshot())
+                if self.sessionIsSingleCam != self.shouldUseSingleCamSession(self.snapshot()) ||
+                   (self.sessionIsSingleCam && old.swapped != new.swapped) {
+                    self.rebuild()
+                } else if wantSingleNow && old.layout != new.layout {
+                    self.applyCameraConnectionMode()
+                } else {
+                    self.applyCameraConnectionMode()
+                }
+            }
         }
     }
 
@@ -948,11 +1146,34 @@ final class CameraManager: NSObject, ObservableObject {
         let currentConfig = sharedCfg
         lock.unlock()
         let selectedSlot = currentConfig.swapped ? 1 : 0
+        let hasPreviewSlot = selectedSlot >= 0 && selectedSlot < nativePreviewConnections.count
+            && nativePreviewConnections[selectedSlot] != nil
+        let nativeOn = hasPreviewSlot
+            && nativePreviewAllowed
+            && !monitorReceiverSuspendsCamera
+            && session.isRunning
+            && currentConfig.layout == .single
+            && currentConfig.filter == .original
         for slot in 0..<2 {
             videoConnections[slot]?.isEnabled =
                 currentConfig.layout != .single || slot == selectedSlot
             photoConnections[slot]?.isEnabled =
                 currentConfig.layout != .single || slot == selectedSlot
+            if let np = nativePreviewConnections[slot] {
+                let shouldEnable = (slot == selectedSlot) && nativeOn
+                if np.isEnabled != shouldEnable { np.isEnabled = shouldEnable }
+                if shouldEnable {
+                    if np.isVideoMirroringSupported {
+                        np.automaticallyAdjustsVideoMirroring = false
+                        np.isVideoMirrored = (devices[slot]?.position == .front) && currentConfig.mirrorFront
+                    }
+                    let angle = Self.rotationAngle(for: interfaceOrientationSnapshot())
+                    if np.isVideoRotationAngleSupported(angle) { np.videoRotationAngle = angle }
+                    if np.isVideoStabilizationSupported {
+                        np.preferredVideoStabilizationMode = currentConfig.stabilization ? .standard : .off
+                    }
+                }
+            }
         }
         if currentConfig.layout == .single {
             let unusedSlot = 1 - selectedSlot
@@ -960,6 +1181,35 @@ final class CameraManager: NSObject, ObservableObject {
             latest[unusedSlot] = nil
             bufferSizes[unusedSlot] = .zero
             lock.unlock()
+        }
+        lock.lock()
+        sharedNativePreviewActive = nativeOn
+        lock.unlock()
+        if nativeOn {
+            previewQueue.async { [weak self] in
+                guard let self else { return }
+                self.displayLayer.flush()
+                self.lastPreviewPTS = .invalid
+            }
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.nativePreviewLayer.isHidden = !nativeOn
+            self.displayLayer.isHidden = nativeOn
+        }
+
+        // Refresh published fps & MP labels when layout/lens state changes without a full rebuild.
+        let targetH: Int = currentConfig.resolution == .maximum ? 2160 : (currentConfig.resolution == .p1080 ? 1080 : 720)
+        let fpsRates = supportedMultiCamFPSRates(targetHeight: targetH)
+        var fpsByResolution: [String: [Int]] = [:]
+        for option in ResolutionOption.allCases {
+            fpsByResolution[option.rawValue] = supportedMultiCamFPSRates(for: option)
+        }
+        let tierLabels = makePhotoTierLabels()
+        DispatchQueue.main.async {
+            self.supportedFPSRates = fpsRates
+            self.supportedFPSRatesByResolution = fpsByResolution
+            self.photoTierLabels = tierLabels
         }
     }
 
@@ -988,24 +1238,32 @@ final class CameraManager: NSObject, ObservableObject {
 
     private func observeNotifications() {
         let nc = NotificationCenter.default
-        nc.addObserver(forName: .AVCaptureSessionRuntimeError, object: session, queue: nil) { [weak self] _ in
+        nc.addObserver(forName: .AVCaptureSessionRuntimeError, object: nil, queue: nil) { [weak self] note in
             guard let self = self else { return }
             self.sessionQueue.async {
+                guard note.object as? AVCaptureSession === self.session else { return }
                 guard self.restartCount < 3 else { return }
                 self.restartCount += 1
                 self.errorStepDown = min(self.errorStepDown + 1, max(self.targetHeights().count - 1, 0))
                 self.sessionQueue.asyncAfter(deadline: .now() + 0.5) { self.rebuild() }
             }
         }
-        nc.addObserver(forName: .AVCaptureSessionWasInterrupted, object: session, queue: nil) { [weak self] _ in
+        nc.addObserver(forName: .AVCaptureSessionWasInterrupted, object: nil, queue: nil) { [weak self] note in
             guard let self = self else { return }
-            DispatchQueue.main.async {
-                self.statusText = "相机被系统打断"
-                if self.isRecording { self.stopRecording() }
+            self.sessionQueue.async {
+                guard note.object as? AVCaptureSession === self.session else { return }
+                DispatchQueue.main.async {
+                    self.statusText = "相机被系统打断"
+                    if self.isRecording { self.stopRecording() }
+                }
             }
         }
-        nc.addObserver(forName: .AVCaptureSessionInterruptionEnded, object: session, queue: nil) { [weak self] _ in
-            self?.postStatus("双摄已启动")
+        nc.addObserver(forName: .AVCaptureSessionInterruptionEnded, object: nil, queue: nil) { [weak self] note in
+            guard let self = self else { return }
+            self.sessionQueue.async {
+                guard note.object as? AVCaptureSession === self.session else { return }
+                self.postStatus("相机已恢复运行")
+            }
         }
         nc.addObserver(forName: .AVCaptureDeviceSubjectAreaDidChange, object: nil, queue: nil) { [weak self] _ in
             self?.subjectAreaChanged()
@@ -1021,6 +1279,7 @@ final class CameraManager: NSObject, ObservableObject {
                 // restarting it here would fight the single-camera session for the hardware.
                 if self.currentCombo != nil, !self.session.isRunning, !self.highResolutionBatchActive {
                     self.session.startRunning()
+                    self.applyCameraConnectionMode()
                 }
             }
         }
@@ -1058,6 +1317,9 @@ final class CameraManager: NSObject, ObservableObject {
                     connection.videoRotationAngle = angle
                 }
             }
+            for np in self.nativePreviewConnections.compactMap({ $0 }) where np.isVideoRotationAngleSupported(angle) {
+                np.videoRotationAngle = angle
+            }
 
             self.lock.lock()
             self.sharedInterfaceOrientation = target
@@ -1067,6 +1329,7 @@ final class CameraManager: NSObject, ObservableObject {
             // at the new aspect and avoid a stale portrait frame flashing into landscape.
             self.previewQueue.async {
                 self.displayLayer.flush()
+                self.lastPreviewPTS = .invalid
                 self.displayFormat = nil
                 self.displayFormatSize = .zero
                 self.previewPool = nil
@@ -1108,7 +1371,41 @@ final class CameraManager: NSObject, ObservableObject {
         let front = slotFront
         let orientation = sharedInterfaceOrientation
         let targetPreviewPx = previewDisplayPixelSize
+        let nativePreviewOn = sharedNativePreviewActive
         lock.unlock()
+
+        // Fast path for original single-camera idle preview: native hardware preview layer already
+        // renders straight from ISP. If no recording / wireless / thumbnail work is needed, do zero
+        // Core Image composition and zero GPU pixel rendering on the capture queue.
+        if nativePreviewOn {
+            recLock.lock()
+            let busyRecording = recorder != nil || liveComposite != nil
+            recLock.unlock()
+            if !busyRecording && !compositedFrameSource.hasSink {
+                if beginThumbs() {
+                    if let buf = (c.swapped ? b : a) {
+                        var image = orient(CIImage(cvPixelBuffer: buf), for: orientation)
+                        if (c.swapped ? front[1] : front[0]) && c.mirrorFront { image = image.oriented(.upMirrored) }
+                        let ext = image.extent
+                        let scale = 960 / max(max(ext.width, ext.height), 1)
+                        let tCanvas = CGSize(
+                            width: max(2, (ext.width * scale / 2).rounded() * 2),
+                            height: max(2, (ext.height * scale / 2).rounded() * 2)
+                        )
+                        let composedThumb = Compositor.compose(main: image, sub: nil, cfg: c, canvas: tCanvas, realtime: true)
+                        thumbQueue.async { [weak self] in
+                            guard let self = self else { return }
+                            self.makeThumbnails(from: composedThumb, canvas: tCanvas)
+                            self.endThumbs()
+                        }
+                    } else {
+                        endThumbs()
+                    }
+                }
+                return
+            }
+        }
+
         let imgA: CIImage? = a.map { buffer in
             var image = orient(CIImage(cvPixelBuffer: buffer), for: orientation)
             if front[0] && c.mirrorFront { image = image.oriented(.upMirrored) }
@@ -1125,8 +1422,6 @@ final class CameraManager: NSObject, ObservableObject {
             ? nil
             : (c.swapped ? imgA : imgB)
 
-        // The capture canvas remains full resolution. Only downscale the idle preview render graph.
-        // Composite video and Live Photo motion still use the full-resolution canvas.
         let proposedCanvas = Compositor.canvasSize(aspect: c.aspect, resolution: c.resolution,
                                                    sourceWidth: mainImage.extent.width, aspectRatio: c.aspectRatio,
                                                    sourceHeight: mainImage.extent.height)
@@ -1135,11 +1430,8 @@ final class CameraManager: NSObject, ObservableObject {
         let live = liveComposite
         let lockedRecordingCanvas = recordingCanvasSize
         recLock.unlock()
-        // Keep the movie writer's input dimensions stable when the user swaps the main camera.
         let canvas = lockedRecordingCanvas ?? proposedCanvas
         let needsFullResolution = rec != nil || live != nil || lockedRecordingCanvas != nil
-        // LaunchPerf v46: render preview only at the viewfinder's real physical pixel size (clamped 1080...1920)
-        // instead of up to 2560 (~4.8 MP per frame) so Core Image GPU rendering sustains 30/60 fps without drops.
         let measuredPreviewLongEdge = max(targetPreviewPx.width, targetPreviewPx.height)
         let previewLongEdgeCap: CGFloat = measuredPreviewLongEdge >= 500 ? min(1920, max(1080, measuredPreviewLongEdge)) : 1440
         let renderCanvas: CGSize
@@ -1153,24 +1445,25 @@ final class CameraManager: NSObject, ObservableObject {
             )
         }
         let renderBounds = CGRect(origin: .zero, size: renderCanvas)
-        // GlobalPerf v48: keep the PiP sub-image visible while dragging (no pop-out flash) and run the
-        // preview/record composite with realtime bilinear scaling instead of 64-tap Lanczos per frame.
-        let previewSubImage = subImage
-        let composed = Compositor.compose(main: mainImage, sub: previewSubImage, cfg: c, canvas: renderCanvas, realtime: true)
-        let finalImage = c.filter.apply(to: composed, intensity: c.filterIntensity).cropped(to: renderBounds)
 
         lock.lock()
         let canvasChanged = canvas != lastCanvas
         if canvasChanged { lastCanvas = canvas }
         lock.unlock()
         if canvasChanged {
-            // Report the actual still/video output dimensions, not the smaller idle-preview render.
             let label = "\(Int(canvas.width))×\(Int(canvas.height))"
             DispatchQueue.main.async { self.outputLabel = label }
         }
 
-        // Do expensive full-resolution writer rendering on a separate bounded queue.
-        // If the encoder is behind, skip a recording frame rather than stalling live preview.
+        let monitorActive = compositedFrameSource.hasSink
+        let needPreviewRender = !nativePreviewOn || monitorActive
+        let doThumbs = beginThumbs()
+        guard rec != nil || live != nil || needPreviewRender || doThumbs else { return }
+
+        let composed = Compositor.compose(main: mainImage, sub: subImage, cfg: c, canvas: renderCanvas, realtime: true)
+        let finalImage = c.filter.apply(to: composed, intensity: c.filterIntensity).cropped(to: renderBounds)
+
+        // Full-resolution writer rendering stays on compositeRenderQueue with its own CIContext.
         if let rec {
             enqueueCompositeFrame(finalImage, recorder: rec, time: pts)
         }
@@ -1178,31 +1471,26 @@ final class CameraManager: NSObject, ObservableObject {
             enqueueCompositeFrame(finalImage, recorder: live, time: pts)
         }
 
-        // ProjectPolish v29: idle preview was rendered at <=1920 then upscaled back to 2560,
-        // which added a full extra resampling pass and blurred the image. Render the already
-        // composed image once at native preview canvas size; only recording / live-motion
-        // sessions use the larger <=2560 preview canvas for external monitor fidelity.
-        let previewScale = needsFullResolution ? min(1, previewLongEdgeCap / max(renderCanvas.width, renderCanvas.height)) : 1
-        let pw = max(2, (renderCanvas.width * previewScale / 2).rounded() * 2)
-        let ph = max(2, (renderCanvas.height * previewScale / 2).rounded() * 2)
-        let previewImage = (abs(pw - renderCanvas.width) < 0.5 && abs(ph - renderCanvas.height) < 0.5)
-            ? finalImage
-            : finalImage.transformed(by: CGAffineTransform(
-                scaleX: pw / renderCanvas.width,
-                y: ph / renderCanvas.height
-            ))
-        // GPU render and display enqueue run on previewQueue. Idle preview keeps only the newest
-        // pending frame so camera capture callbacks never block on GPU work or build latency.
-        enqueuePreviewRender(
-            previewImage,
-            width: Int(pw),
-            height: Int(ph),
-            immediate: needsFullResolution,
-            time: pts
-        )
+        if needPreviewRender {
+            let previewScale = needsFullResolution ? min(1, previewLongEdgeCap / max(renderCanvas.width, renderCanvas.height)) : 1
+            let pw = max(2, (renderCanvas.width * previewScale / 2).rounded() * 2)
+            let ph = max(2, (renderCanvas.height * previewScale / 2).rounded() * 2)
+            let previewImage = (abs(pw - renderCanvas.width) < 0.5 && abs(ph - renderCanvas.height) < 0.5)
+                ? finalImage
+                : finalImage.transformed(by: CGAffineTransform(
+                    scaleX: pw / renderCanvas.width,
+                    y: ph / renderCanvas.height
+                ))
+            enqueuePreviewRender(
+                previewImage,
+                width: Int(pw),
+                height: Int(ph),
+                immediate: false,
+                time: pts
+            )
+        }
 
-        // Filter thumbnails are generated once per panel opening, on a separate low-priority queue.
-        if beginThumbs() {
+        if doThumbs {
             thumbQueue.async { [weak self] in
                 guard let self = self else { return }
                 self.makeThumbnails(from: composed, canvas: renderCanvas)
@@ -1210,6 +1498,7 @@ final class CameraManager: NSObject, ObservableObject {
             }
         }
     }
+
 
     /// 实况动态片段取自单颗镜头时的逐帧处理：方向、前置镜像、滤镜都和预览一致，
     /// 再按「填满」方式裁成静态图的画幅 —— 动态片段和静态图画幅不同，系统相册播放时会变形或跳变。
@@ -1247,7 +1536,7 @@ final class CameraManager: NSObject, ObservableObject {
         guard compositeRenderSlots.wait(timeout: .now()) == .success else { return }
         compositeRenderQueue.async { [self] in
             defer { compositeRenderSlots.signal() }
-            recorder.appendComposite(image, context: ciContext, time: time)
+            recorder.appendComposite(image, context: recordCIContext, time: time)
         }
     }
 
@@ -1282,14 +1571,9 @@ final class CameraManager: NSObject, ObservableObject {
         immediate: Bool,
         time: CMTime
     ) {
-        if immediate {
-            // Recording and Live Photo motion previews keep synchronous per-frame ordering.
-            previewQueue.sync {
-                self.renderAndPresentPreview(image, width: width, height: height, time: time)
-            }
-            return
-        }
-
+        // CameraPerfSpec v56: NEVER block capture queues with previewQueue.sync.
+        // Coalesce into the newest-frame-wins pending slot so capture never experiences back-pressure.
+        _ = immediate
         previewPendingLock.lock()
         pendingPreviewFrame = (image: image, width: width, height: height, time: time)
         let shouldSchedule = !previewRenderScheduled
@@ -1317,7 +1601,10 @@ final class CameraManager: NSObject, ObservableObject {
     private func renderAndPresentPreview(_ image: CIImage, width: Int, height: Int, time: CMTime) {
         guard let buffer = renderPreviewBuffer(image, width: width, height: height) else { return }
         compositedFrameSource.publish(buffer, presentationTime: time)
-        display(buffer)
+        lock.lock()
+        let nativeOn = sharedNativePreviewActive
+        lock.unlock()
+        if !nativeOn { display(buffer) }
     }
 
     private func renderPreviewBuffer(_ image: CIImage, width: Int, height: Int) -> CVPixelBuffer? {
@@ -1353,21 +1640,22 @@ final class CameraManager: NSObject, ObservableObject {
         }
         guard let format = displayFormat else { return }
 
+        // CameraPerfSpec v56: pace samples monotonically on host clock without DisplayImmediately
+        // so AVSampleBufferDisplayLayer presents on display refresh cadence instead of uneven arrivals.
+        let hostNow = CMClockGetTime(CMClockGetHostTimeClock())
+        var pts = CMTimeAdd(hostNow, CMTime(value: 1, timescale: 120))
+        if lastPreviewPTS.isValid && pts <= lastPreviewPTS {
+            pts = CMTimeAdd(lastPreviewPTS, CMTime(value: 1, timescale: 240))
+        }
+        lastPreviewPTS = pts
         var timing = CMSampleTimingInfo(duration: .invalid,
-                                        presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()),
+                                        presentationTimeStamp: pts,
                                         decodeTimeStamp: .invalid)
         var sample: CMSampleBuffer?
         CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pixelBuffer,
                                                  formatDescription: format, sampleTiming: &timing,
                                                  sampleBufferOut: &sample)
         guard let sample = sample else { return }
-        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true),
-           CFArrayGetCount(attachments) > 0 {
-            let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
-            CFDictionarySetValue(dict,
-                                 Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
-                                 Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
-        }
         displayLayer.enqueue(sample)
     }
 
@@ -2240,7 +2528,9 @@ final class CameraManager: NSObject, ObservableObject {
                                 ? "已保存兼容分辨率双摄照片"
                                 : "已保存兼容分辨率原片"
                         }
-                        let dimNote = Self.pixelSizeText(datas.first).map { " · \($0)" } ?? ""
+                        // CameraPerfSpec v56: report the actual delivered native still pixels (e.g. 8064×6048).
+                        let primaryPixels = highResolutionPhotos[primarySlot] ?? datas.first
+                        let dimNote = Self.pixelSizeText(primaryPixels).map { " · \($0)" } ?? ""
                         self.saveImages(datas, successMessage: message + dimNote)
                         self.isCapturingPhoto = false
                     }
@@ -2465,6 +2755,72 @@ final class CameraManager: NSObject, ObservableObject {
         return frames
     }
 
+    // MARK: - CameraPerfSpec v56 单摄高帧率 / 48MP 配置辅助
+
+    private func captureModeSnapshot() -> CaptureMode {
+        lock.lock()
+        defer { lock.unlock() }
+        return sharedCaptureMode
+    }
+
+    /// sessionQueue-only. High frame rates (>60 fps) use single-cam AVCaptureSession so non-MultiCam
+    /// formats are eligible. 48MP `.photo` mode uses it directly via forceSingleSession escalation.
+    private func shouldUseSingleCamSession(_ c: Config) -> Bool {
+        if monitorReceiverSuspendsCamera { return false }
+        return captureModeSnapshot() == .video && c.fps > 60 && c.layout == .single
+    }
+
+    /// Main-thread callback from captureMode.didSet: photo mode and video mode need different format pools.
+    private func handleCaptureModeChange() {
+        guard !isRecording else { return }
+        if !combos.isEmpty { ready = false }
+        lock.lock()
+        specRebuildGeneration &+= 1
+        let gen = specRebuildGeneration
+        lock.unlock()
+        sessionQueue.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let isLatest = self.specRebuildGeneration == gen
+            self.lock.unlock()
+            guard isLatest, !self.isRecording else { return }
+            self.errorStepDown = 0
+            self.rebuild()
+        }
+    }
+
+    private func maxStillArea(_ format: AVCaptureDevice.Format) -> Int64 {
+        return format.supportedMaxPhotoDimensions.map { Int64($0.width) * Int64($0.height) }.max() ?? 0
+    }
+
+    private static func prioritization(for tier: PhotoResolutionOption) -> AVCapturePhotoOutput.QualityPrioritization {
+        // WWDC26 Session 304: 48MP is single-frame and available with .balanced (avoids Deep Fusion preview drops);
+        // 24MP (and multi-frame .high) requires .quality; standard 12MP uses .balanced.
+        return tier == .high ? .quality : .balanced
+    }
+
+    /// Must be called inside session.beginConfiguration() before commitConfiguration().
+    private func applyPhotoOutputConfiguration(
+        _ pOut: AVCapturePhotoOutput,
+        device dev: AVCaptureDevice,
+        slot: Int,
+        tier: PhotoResolutionOption
+    ) {
+        let prio = Self.prioritization(for: tier)
+        pOut.maxPhotoQualityPrioritization = prio
+        let dims = preferredPhotoDimensions(in: dev.activeFormat, tier: tier) ?? bestPhotoDimensions(in: dev.activeFormat)
+        if let dims { pOut.maxPhotoDimensions = dims }
+        nativeStillDimensions[slot] = dims
+        var prepared: [AVCapturePhotoSettings] = []
+        for fm in [AVCaptureDevice.FlashMode.off, AVCaptureDevice.FlashMode.on] where pOut.supportedFlashModes.contains(fm) {
+            prepared.append(makeNativePhotoSettings(for: pOut, dimensions: dims, prioritization: prio, flashMode: fm))
+        }
+        if prepared.isEmpty {
+            prepared.append(makeNativePhotoSettings(for: pOut, dimensions: dims, prioritization: prio, flashMode: nil))
+        }
+        pOut.setPreparedPhotoSettingsArray(prepared, completionHandler: nil)
+    }
+
     // MARK: - 主会话原生静态拍照引擎（直接嵌入相机，不切换会话）
 
     private func nativePhotoOutput(for slot: Int) -> AVCapturePhotoOutput? {
@@ -2502,10 +2858,30 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     private func makePhotoTierLabels() -> [String] {
-        let formats = devices.compactMap { $0?.activeFormat }
+        let snap = snapshot()
+        let relevantDevices: [AVCaptureDevice]
+        if snap.layout == .single {
+            let ps = snap.swapped ? 1 : 0
+            if ps >= 0, ps < devices.count, let d = devices[ps] {
+                relevantDevices = [d]
+            } else {
+                relevantDevices = Array(devices.compactMap { $0 }.prefix(1))
+            }
+        } else {
+            relevantDevices = devices.compactMap { $0 }
+        }
+        let formats = relevantDevices.map { $0.activeFormat }
+        func area(_ d: CMVideoDimensions) -> Int64 { Int64(d.width) * Int64(d.height) }
         func resolved(_ tier: PhotoResolutionOption) -> CMVideoDimensions? {
-            formats.compactMap { preferredPhotoDimensions(in: $0, tier: tier) }.min {
-                Int64($0.width) * Int64($0.height) < Int64($1.width) * Int64($1.height)
+            if tier == .ultra {
+                // Full-pixel capability of the relevant sensors (selecting .ultra switches format if needed);
+                // in dual layouts take the minimum across both sensors so labels never overstate either lens.
+                return relevantDevices.compactMap { dev -> CMVideoDimensions? in
+                    dev.formats.compactMap { preferredPhotoDimensions(in: $0, tier: .ultra) }.max { area($0) < area($1) }
+                }.min { area($0) < area($1) }
+            }
+            return formats.compactMap { preferredPhotoDimensions(in: $0, tier: tier) }.min {
+                area($0) < area($1)
             }
         }
         func mpText(_ d: CMVideoDimensions?) -> String {
@@ -2524,17 +2900,15 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     private func refreshStillPreparation() {
+        // sessionQueue-only. Skip while a native still batch is actively capturing.
+        guard activeNativeBatch == nil else { return }
         let tier = snapshot().photoResolution
+        session.beginConfiguration()
         for i in 0..<2 {
-            guard let dev = devices[i], let pOut = nativePhotoOutput(for: i),
-                  let dims = preferredPhotoDimensions(in: dev.activeFormat, tier: tier) else { continue }
-            nativeStillDimensions[i] = dims
-            let preparedAll = PhotoResolutionOption.allCases.compactMap { option -> AVCapturePhotoSettings? in
-                let d = preferredPhotoDimensions(in: dev.activeFormat, tier: option)
-                return makeNativePhotoSettings(for: pOut, dimensions: d, prioritization: .quality, flashMode: .off)
-            }
-            pOut.setPreparedPhotoSettingsArray(preparedAll, completionHandler: nil)
+            guard let dev = devices[i], let pOut = nativePhotoOutput(for: i) else { continue }
+            applyPhotoOutputConfiguration(pOut, device: dev, slot: i, tier: tier)
         }
+        session.commitConfiguration()
         let labels = makePhotoTierLabels()
         DispatchQueue.main.async { self.photoTierLabels = labels }
     }
@@ -2542,19 +2916,22 @@ final class CameraManager: NSObject, ObservableObject {
     /// Mirrors configureFormat's fps pool availability so UI frame-rate options never offer an impossible combination.
     private func supportedMultiCamFPSRates(targetHeight: Int) -> [Int] {
         let activeDevices = devices.compactMap { $0 }
-        // Native Camera standard video frame rates: 24 / 25 / 30 / 60 (120/240 belong to Slo-Mo, not normal video).
-        let rates = [24, 25, 30, 60]
+        let rates = [24, 25, 30, 60, 100, 120]
+        let layoutSingle = snapshot().layout == .single
+        let sessionSingle = sessionIsSingleCam
         guard !activeDevices.isEmpty else { return [30] }
         let wantUHD = targetHeight >= 2160
         let supportedSets: [Set<Int>] = activeDevices.map { dev in
             let multi = dev.formats.filter { $0.isMultiCamSupported }
-            let anyUHD = multi.contains {
-                let d = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
-                return Int(min(d.width, d.height)) >= 2000
-            }
             var ok = Set<Int>()
             for rate in rates {
-                let cand = multi.filter { f in
+                if rate > 60 && !layoutSingle && !sessionSingle { continue }
+                let source = (rate > 60 || sessionSingle) ? dev.formats : multi
+                let anyUHD = source.contains {
+                    let d = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+                    return Int(min(d.width, d.height)) >= 2000
+                }
+                let cand = source.filter { f in
                     f.videoSupportedFrameRateRanges.contains {
                         $0.minFrameRate <= Double(rate) && Double(rate) <= $0.maxFrameRate
                     }
@@ -2580,32 +2957,37 @@ final class CameraManager: NSObject, ObservableObject {
     /// sessionQueue-only. Per-tier native fps pool for the 录像 spec UI (mirrors MultiCam format families).
     private func supportedMultiCamFPSRates(for tier: ResolutionOption) -> [Int] {
         let activeDevices = devices.compactMap { $0 }
-        let rates = [24, 25, 30, 60]
+        let rates = [24, 25, 30, 60, 100, 120]
+        let layoutSingle = snapshot().layout == .single
+        let sessionSingle = sessionIsSingleCam
         guard !activeDevices.isEmpty else { return [30] }
         func shortEdge(_ f: AVCaptureDevice.Format) -> Int {
             let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
             return Int(min(d.width, d.height))
         }
-        func pool(_ dev: AVCaptureDevice, tier: ResolutionOption) -> [AVCaptureDevice.Format] {
-            let multi = dev.formats.filter { $0.isMultiCamSupported }
+        func pool(_ dev: AVCaptureDevice, tier: ResolutionOption, highRate: Bool) -> [AVCaptureDevice.Format] {
+            let base = (highRate || sessionSingle) ? dev.formats : dev.formats.filter { $0.isMultiCamSupported }
             switch tier {
             case .p720:
-                let p = multi.filter { (640...880).contains(shortEdge($0)) }
-                return p.isEmpty ? multi : p
+                let p = base.filter { (640...880).contains(shortEdge($0)) }
+                return p.isEmpty ? base : p
             case .p1080:
-                let p = multi.filter { (950...1360).contains(shortEdge($0)) }
-                return p.isEmpty ? multi.filter { shortEdge($0) < 1900 } : p
+                let p = base.filter { (950...1360).contains(shortEdge($0)) }
+                return p.isEmpty ? base.filter { shortEdge($0) < 1900 } : p
             case .maximum:
-                let uhd = multi.filter { shortEdge($0) >= 2000 }
-                return uhd.isEmpty ? multi : uhd
+                let uhd = base.filter { shortEdge($0) >= 2000 }
+                return uhd.isEmpty ? base : uhd
             }
         }
         var supportedSets: [Set<Int>] = []
         for dev in activeDevices {
-            let p = pool(dev, tier: tier)
-            guard !p.isEmpty else { continue }
+            let stdPool = pool(dev, tier: tier, highRate: false)
+            let allPool = pool(dev, tier: tier, highRate: true)
+            guard !stdPool.isEmpty || !allPool.isEmpty else { continue }
             var ok = Set<Int>()
             for rate in rates {
+                if rate > 60 && !layoutSingle && !sessionSingle { continue }
+                let p = (rate > 60 || sessionSingle) ? allPool : stdPool
                 let found = p.contains { f in
                     f.videoSupportedFrameRateRanges.contains {
                         $0.minFrameRate <= Double(rate) && Double(rate) <= $0.maxFrameRate
@@ -2729,7 +3111,7 @@ final class CameraManager: NSObject, ObservableObject {
         let settings = makeNativePhotoSettings(
             for: output,
             dimensions: dims,
-            prioritization: .quality,
+            prioritization: Self.prioritization(for: tier),
             flashMode: flashMode
         )
 
@@ -3653,6 +4035,8 @@ final class CameraManager: NSObject, ObservableObject {
             }, completionHandler: { ok, error in
                 if !ok {
                     self.showToast("保存失败：\(error?.localizedDescription ?? "未知错误")")
+                } else if let successMessage = successMessage, !successMessage.isEmpty {
+                    self.showToast(successMessage)
                 }
             })
             if let first = datas.first { self.setThumb(data: first) }
@@ -4012,15 +4396,24 @@ private final class NativeStillBatch {
 
 // PiPLiveDrag v50: real composited PiP follows finger; native Camera video spec helpers.
 extension CameraManager {
-    /// Main-thread safe: native 24/25/30/60 fps options supported by current MultiCam hardware for a video tier.
+    /// Main-thread safe: native 24/25/30/60 (and 100/120 in single-camera mode) fps options for a video tier.
     func nativeFPSOptions(for resolution: ResolutionOption) -> [Int] {
         let raw = supportedFPSRatesByResolution[resolution.rawValue] ?? supportedFPSRates
-        let native = [24, 25, 30, 60].filter { raw.contains($0) }
+        let native = [24, 25, 30, 60, 100, 120].filter { raw.contains($0) }
         return native.isEmpty ? [30] : native
     }
 
     /// Apply resolution and fps in one Config assignment so only one rebuild cycle runs.
     func applyVideoSpec(resolution: ResolutionOption, fps: Int) {
+        if fps > 60 && cfg.layout != .single {
+            var next = cfg
+            next.layout = .single
+            next.resolution = resolution
+            next.fps = fps
+            showToast("高帧率录像需使用单摄模式，已切换为单摄")
+            cfg = next
+            return
+        }
         guard resolution != cfg.resolution || fps != cfg.fps else { return }
         var next = cfg
         next.resolution = resolution

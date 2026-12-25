@@ -24,6 +24,13 @@ final class CompositedFrameSource {
         lock.unlock()
     }
 
+    /// True only when a wireless monitor / external consumer currently needs published frames.
+    var hasSink: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return sink != nil
+    }
+
     func publish(_ pixelBuffer: CVPixelBuffer, presentationTime: CMTime) {
         lock.lock()
         let currentSink = sink

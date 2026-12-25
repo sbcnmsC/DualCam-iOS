@@ -18,10 +18,11 @@ final class VideoRecorder {
     private let outputColorSpace = CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
     // Bound the number of video buffers in flight. Under encoder pressure, dropping a
-    // late frame is preferable to retaining an unbounded queue of large BGRA buffers.
+    // late frame is preferable to retaining an unbounded queue of large buffers.
+    // CameraPerfSpec v56: 100/120 fps needs a wider cushion (~160 ms) to absorb UI/GPU spikes.
     private let pendingVideoLock = NSLock()
     private var pendingVideoFrames = 0
-    private let maxPendingVideoFrames = 6
+    private let maxPendingVideoFrames: Int
 
     // 以下仅在 queue 上访问
     private var sessionStarted = false
@@ -31,6 +32,7 @@ final class VideoRecorder {
     init(width: Int, height: Int, fps: Int, audioSettings: [String: Any]?, liveID: String? = nil) throws {
         self.width = width
         self.height = height
+        self.maxPendingVideoFrames = fps >= 100 ? 20 : (fps >= 60 ? 12 : 6)
         let fileURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("dualcam-\(UUID().uuidString).mov")
         let w = try AVAssetWriter(outputURL: fileURL, fileType: .mov)
@@ -48,8 +50,16 @@ final class VideoRecorder {
             bitrate = min(80_000_000, max(24_000_000, Int(px * 0.20)))
         } else {
             let minDim = min(width, height)
-            let floorBitrate = minDim >= 2000 ? 55_000_000 : (minDim >= 1080 ? 28_000_000 : 12_000_000)
-            bitrate = min(110_000_000, max(floorBitrate, Int(px * rate * 0.20)))
+            // CameraPerfSpec v56: allow full HEVC bitrate for 4K60 (~110 Mbps) and 4K120 (~170-200 Mbps).
+            let floorBitrate: Int
+            if minDim >= 2000 {
+                floorBitrate = rate >= 100 ? 110_000_000 : (rate >= 50 ? 60_000_000 : 50_000_000)
+            } else if minDim >= 1080 {
+                floorBitrate = rate >= 100 ? 40_000_000 : 28_000_000
+            } else {
+                floorBitrate = 12_000_000
+            }
+            bitrate = min(240_000_000, max(floorBitrate, Int(px * rate * 0.20)))
         }
         var compression: [String: Any] = [
             AVVideoAverageBitRateKey: bitrate,
@@ -86,7 +96,9 @@ final class VideoRecorder {
         adaptor = AVAssetWriterInputPixelBufferAdaptor(
             assetWriterInput: vInput,
             sourcePixelBufferAttributes: [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                // CameraPerfSpec v56: native camera 420v bi-planar format (matches capture output).
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                kCVPixelBufferMetalCompatibilityKey as String: true,
                 kCVPixelBufferWidthKey as String: width,
                 kCVPixelBufferHeightKey as String: height,
                 kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()
@@ -186,9 +198,20 @@ final class VideoRecorder {
             releaseVideoFrame()
             return
         }
+        tagRec709(buffer)
         context.render(image, to: buffer, bounds: CGRect(x: 0, y: 0, width: width, height: height),
                        colorSpace: outputColorSpace)
         enqueueReservedBuffer(buffer, time: time)
+    }
+
+    /// Explicit BT.709 tags on 420v targets so Core Image RGB->YUV conversion and HEVC stream tags agree.
+    private func tagRec709(_ buffer: CVPixelBuffer) {
+        let attachments: [String: Any] = [
+            kCVImageBufferYCbCrMatrixKey as String: kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String,
+            kCVImageBufferColorPrimariesKey as String: kCVImageBufferColorPrimaries_ITU_R_709_2 as String,
+            kCVImageBufferTransferFunctionKey as String: kCVImageBufferTransferFunction_ITU_R_709_2 as String
+        ]
+        CVBufferSetAttachments(buffer, attachments as CFDictionary, kCVAttachmentMode_ShouldPropagate)
     }
 
     /// Raw camera frames use the same bounded admission policy, avoiding a growing queue

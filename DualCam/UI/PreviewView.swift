@@ -2,11 +2,12 @@ import AVFoundation
 import SwiftUI
 import UIKit
 
-/// 预览画面：把 CameraManager 的 AVSampleBufferDisplayLayer 放进 SwiftUI。
-/// 合成帧由 GPU 渲染后直接送显示层（DisplayImmediately），不经过 SwiftUI 刷新，也不做 CPU 回读，
-/// 所以延迟只有「相机出帧 → 一次 GPU 合成」。
+/// 预览画面：默认单摄原色场景由原生硬件 AVCaptureVideoPreviewLayer 直接上屏（零 CI 拷贝）；
+/// 双摄画中画 / 分屏 / 滤镜合成时回落到 CameraManager 的 AVSampleBufferDisplayLayer。
+/// 两层叠放在同一 bounds 内通过 isHidden 原子切换，SwiftUI 网格/小窗/液态玻璃始终在上层。
 final class PreviewUIView: UIView {
     private var hosted: CALayer?
+    private var nativeHosted: CALayer?
     weak var camera: CameraManager?
 
     override init(frame: CGRect) {
@@ -30,11 +31,26 @@ final class PreviewUIView: UIView {
         setNeedsLayout()
     }
 
+    func attachNative(_ l: CALayer) {
+        if nativeHosted !== l {
+            l.contentsScale = traitCollection.displayScale
+            l.removeFromSuperlayer()
+            if let h = hosted {
+                layer.insertSublayer(l, above: h)
+            } else {
+                layer.addSublayer(l)
+            }
+            nativeHosted = l
+        }
+        setNeedsLayout()
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         hosted?.frame = bounds
+        nativeHosted?.frame = bounds
         CATransaction.commit()
         // LaunchPerf v46: feed exact on-screen physical pixel size to preview renderer.
         let scale = window?.screen.nativeScale ?? traitCollection.displayScale
@@ -49,11 +65,13 @@ struct PreviewRepresentable: UIViewRepresentable {
         let view = PreviewUIView()
         view.camera = cam
         view.attach(cam.displayLayer)
+        view.attachNative(cam.nativePreviewLayer)
         return view
     }
 
     func updateUIView(_ uiView: PreviewUIView, context: Context) {
         uiView.camera = cam
         uiView.attach(cam.displayLayer)
+        uiView.attachNative(cam.nativePreviewLayer)
     }
 }

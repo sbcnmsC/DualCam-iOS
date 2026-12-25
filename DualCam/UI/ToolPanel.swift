@@ -1498,9 +1498,28 @@ private struct SettingsCapturePage: View {
         cam.nativeFPSOptions(for: cam.cfg.resolution).map { (value: $0, label: "\($0)") }
     }
 
+    // CameraPerfSpec v56: native Settings-style explanatory footer, concise and hardware-accurate.
+    private var photoSpecFooter: String? {
+        switch cam.cfg.photoResolution {
+        case .ultra:
+            return "满像素为传感器单帧直出（主摄 / 超广角最高 48MP，5× 长焦原生 12MP），保存后提示显示真实像素尺寸。"
+        case .high:
+            return "高清档由系统多帧融合，部分场景系统会回退至 12MP 输出；最高像素请选择「满像素」。"
+        case .standard:
+            return nil
+        }
+    }
+
+    private var videoSpecFooter: String? {
+        if cam.cfg.fps > 60 {
+            return "100 / 120 fps 采用单摄全像素采集；画中画或分屏最高 60 fps，切至不支持高帧率的镜头会自动回退。"
+        }
+        return nil
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            NativeSettingsSection("拍照") {
+            NativeSettingsSection("拍照", footer: photoSpecFooter) {
                 SpecPillRow(
                     title: "分辨率",
                     options: photoMPSpecOptions(cam),
@@ -1542,7 +1561,7 @@ private struct SettingsCapturePage: View {
                 )
             }
 
-            NativeSettingsSection("录像") {
+            NativeSettingsSection("录像", footer: videoSpecFooter) {
                 SpecVideoComboRow()
                 SpecPillRow(
                     title: "分辨率",
