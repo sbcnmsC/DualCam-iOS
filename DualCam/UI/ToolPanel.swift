@@ -1253,6 +1253,46 @@ private struct SettingsHubPage: View {
         .buttonStyle(.plain)
     }
 }
+// NativeSpecTypeCheck v51: precomputed pill colors split bodies for fast typecheck
+private struct SpecPillCapsule: View {
+    let label: String
+    let selected: Bool
+    let action: () -> Void
+
+    private var textColor: Color {
+        selected ? Color.yellow : Color.white.opacity(0.84)
+    }
+
+    private var fillColor: Color {
+        selected ? Color.white.opacity(0.16) : Color.white.opacity(0.07)
+    }
+
+    private var borderColor: Color {
+        selected ? Color.yellow.opacity(0.42) : Color.white.opacity(0.10)
+    }
+
+    private var labelWeight: Font.Weight {
+        selected ? Font.Weight.semibold : Font.Weight.medium
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 13, weight: labelWeight))
+                .monospacedDigit()
+                .foregroundStyle(textColor)
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
+                .frame(maxWidth: .infinity)
+                .frame(height: 38)
+                .background(Capsule(style: .continuous).fill(fillColor))
+                .overlay(Capsule(style: .continuous).strokeBorder(borderColor, lineWidth: 0.5))
+                .contentShape(Capsule(style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 /// 统一的苹果风规格选择胶囊组：等宽胶囊、选中项原相机黄字高亮、统一标题列宽与分隔线。
 private struct SpecPillRow<Value: Hashable>: View {
     let title: String?
@@ -1269,84 +1309,78 @@ private struct SpecPillRow<Value: Hashable>: View {
     var body: some View {
         Group {
             if options.count > 4 {
-                VStack(alignment: .leading, spacing: 10) {
-                    if let title {
-                        Text(title)
-                            .font(.system(size: 15))
-                            .foregroundStyle(Color(uiColor: .label))
-                    }
-                    LazyVGrid(columns: columns, spacing: 8) {
-                        ForEach(options.indices, id: \.self) { index in
-                            pill(label: options[index].label, selected: options[index].value == selection) {
-                                choose(options[index].value)
-                            }
-                        }
-                    }
-                }
-                .padding(.horizontal, inCard ? 16 : 0)
-                .padding(.vertical, inCard ? 12 : 2)
+                gridBody
             } else {
-                HStack(spacing: 12) {
-                    if let title {
-                        Text(title)
-                            .font(.system(size: 15))
-                            .foregroundStyle(Color(uiColor: .label))
-                            .lineLimit(1)
-                            .frame(width: 52, alignment: .leading)
-                    }
-                    HStack(spacing: 6) {
-                        ForEach(options.indices, id: \.self) { index in
-                            pill(label: options[index].label, selected: options[index].value == selection) {
-                                choose(options[index].value)
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .padding(.horizontal, inCard ? 16 : 0)
-                .frame(minHeight: inCard ? 50 : 44)
+                rowBody
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .disabled(disabled)
-        .opacity(disabled ? 0.45 : 1)
+        .opacity(disabled ? 0.45 : 1.0)
         .overlay(alignment: .bottom) {
-            if showsDivider {
-                Rectangle()
-                    .fill(Color.white.opacity(0.08))
-                    .frame(height: 0.5)
-                    .padding(.leading, 16)
+            dividerOverlay
+        }
+    }
+
+    @ViewBuilder
+    private var dividerOverlay: some View {
+        if showsDivider {
+            Rectangle()
+                .fill(Color.white.opacity(0.08))
+                .frame(height: 0.5)
+                .padding(.leading, 16)
+        }
+    }
+
+    private var gridBody: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let titleText = title {
+                Text(titleText)
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color(uiColor: .label))
+            }
+            LazyVGrid(columns: columns, spacing: 8) {
+                ForEach(options.indices, id: \.self) { index in
+                    SpecPillCapsule(
+                        label: options[index].label,
+                        selected: options[index].value == selection,
+                        action: { choose(options[index].value) }
+                    )
+                }
             }
         }
+        .padding(.horizontal, inCard ? 16 : 0)
+        .padding(.vertical, inCard ? 12 : 2)
+    }
+
+    private var rowBody: some View {
+        HStack(spacing: 12) {
+            if let titleText = title {
+                Text(titleText)
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color(uiColor: .label))
+                    .lineLimit(1)
+                    .frame(width: 52, alignment: .leading)
+            }
+            HStack(spacing: 6) {
+                ForEach(options.indices, id: \.self) { index in
+                    SpecPillCapsule(
+                        label: options[index].label,
+                        selected: options[index].value == selection,
+                        action: { choose(options[index].value) }
+                    )
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .padding(.horizontal, inCard ? 16 : 0)
+        .frame(minHeight: inCard ? 50 : 44)
     }
 
     private func choose(_ value: Value) {
         guard !disabled, value != selection else { return }
         HapticFeedback.play(.selection)
         selection = value
-    }
-
-    private func pill(label: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(label)
-                .font(.system(size: 13, weight: selected ? .semibold : .medium))
-                .monospacedDigit()
-                .foregroundStyle(selected ? Color.yellow : Color.white.opacity(0.84))
-                .lineLimit(1)
-                .minimumScaleFactor(0.82)
-                .frame(maxWidth: .infinity)
-                .frame(height: 38)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(selected ? Color.white.opacity(0.16) : Color.white.opacity(0.07))
-                )
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(selected ? Color.yellow.opacity(0.42) : Color.white.opacity(0.10), lineWidth: 0.5)
-                )
-                .contentShape(Capsule(style: .continuous))
-        }
-        .buttonStyle(.plain)
     }
 }
 
@@ -1357,49 +1391,65 @@ private struct SpecVideoComboRow: View {
 
     private let menuTiers: [ResolutionOption] = [.maximum, .p1080, .p720]
 
+    private var summaryText: String {
+        "\(cam.cfg.resolution.displayTitle) · \(cam.cfg.fps) fps"
+    }
+
     var body: some View {
         NativeSettingsRow(showsDivider: showsDivider) {
             Menu {
-                ForEach(menuTiers) { tier in
-                    Section(tier.displayTitle) {
-                        ForEach(cam.nativeFPSOptions(for: tier), id: \.self) { fps in
-                            Button {
-                                guard !cam.isRecording else { return }
-                                HapticFeedback.play(.selection)
-                                cam.applyVideoSpec(resolution: tier, fps: fps)
-                            } label: {
-                                if cam.cfg.resolution == tier && cam.cfg.fps == fps {
-                                    Label("\(fps) fps", systemImage: "checkmark")
-                                } else {
-                                    Text("\(fps) fps")
-                                }
-                            }
-                        }
-                    }
-                }
+                menuContent
             } label: {
-                HStack(spacing: 8) {
-                    Text("录像规格")
-                        .font(.system(size: 15))
-                        .foregroundStyle(Color(uiColor: .label))
-                    Spacer(minLength: 4)
-                    Text("\(cam.cfg.resolution.displayTitle) · \(cam.cfg.fps) fps")
-                        .font(.system(size: 15, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(Color.yellow)
-                        .lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Color(uiColor: .tertiaryLabel))
-                }
-                .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
-                .contentShape(Rectangle())
+                rowLabel
             }
             .buttonStyle(.plain)
             .disabled(cam.isRecording)
-            .opacity(cam.isRecording ? 0.45 : 1)
-            .accessibilityLabel("录像规格，\(cam.cfg.resolution.displayTitle) \(cam.cfg.fps) fps")
+            .opacity(cam.isRecording ? 0.45 : 1.0)
         }
+    }
+
+    @ViewBuilder
+    private var menuContent: some View {
+        ForEach(menuTiers) { tier in
+            Section(tier.displayTitle) {
+                ForEach(cam.nativeFPSOptions(for: tier), id: \.self) { fps in
+                    Button {
+                        select(tier: tier, fps: fps)
+                    } label: {
+                        if cam.cfg.resolution == tier && cam.cfg.fps == fps {
+                            Label("\(fps) fps", systemImage: "checkmark")
+                        } else {
+                            Text("\(fps) fps")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var rowLabel: some View {
+        HStack(spacing: 8) {
+            Text("录像规格")
+                .font(.system(size: 15))
+                .foregroundStyle(Color(uiColor: .label))
+            Spacer(minLength: 4)
+            Text(summaryText)
+                .font(.system(size: 15, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(Color.yellow)
+                .lineLimit(1)
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Color(uiColor: .tertiaryLabel))
+        }
+        .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    private func select(tier: ResolutionOption, fps: Int) {
+        guard !cam.isRecording else { return }
+        HapticFeedback.play(.selection)
+        cam.applyVideoSpec(resolution: tier, fps: fps)
     }
 }
 
