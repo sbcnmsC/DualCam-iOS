@@ -199,24 +199,10 @@ final class VideoRecorder {
             releaseVideoFrame()
             return
         }
-        tagRec709(buffer)
+        // CameraPerfSpec v56d: CIContext.render(colorSpace: itur_709) tags the 420v target natively; no manual CVBufferSetAttachments.
         context.render(image, to: buffer, bounds: CGRect(x: 0, y: 0, width: width, height: height),
                        colorSpace: outputColorSpace)
         enqueueReservedBuffer(buffer, time: time)
-    }
-
-    /// Explicit BT.709 tags on 420v targets so Core Image RGB->YUV conversion and HEVC stream tags agree.
-    private func tagRec709(_ buffer: CVPixelBuffer) {
-        let attachments: [String: Any] = [
-            kCVImageBufferYCbCrMatrixKey as String: kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String,
-            kCVImageBufferColorPrimariesKey as String: kCVImageBufferColorPrimaries_ITU_R_709_2 as String,
-            kCVImageBufferTransferFunctionKey as String: kCVImageBufferTransferFunction_ITU_R_709_2 as String
-        ]
-        // CameraPerfSpec v56c: CVAttachmentMode is a typed CFString-backed struct in SDK 26; wrap via rawValue.
-        let propagateMode: CVAttachmentMode? = CVAttachmentMode(rawValue: "ShouldPropagate" as CFString)
-        if let propagateMode {
-            CVBufferSetAttachments(buffer, attachments as CFDictionary, propagateMode)
-        }
     }
 
     /// Raw camera frames use the same bounded admission policy, avoiding a growing queue
