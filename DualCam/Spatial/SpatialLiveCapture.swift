@@ -22,6 +22,7 @@ enum SpatialScanMode: String, Identifiable {
 /// primitives in ARKit world space; it is deliberately labelled as an initialisation
 /// rather than a trained/optimised 3DGS reconstruction.
 // SpatialGalleryLink v39: remy guided 3d capture
+// SpatialPointAxis v45: LiDAR point cloud strip + bottom scan-stripe axis replaces orbit ring
 final class SpatialLiveCaptureManager: NSObject, ObservableObject {
     @Published private(set) var isSupported = false
     @Published private(set) var isCapturing = false
@@ -70,6 +71,10 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
     @Published private(set) var orbitSectorIndex = 0
     @Published private(set) var orbitCoverage = 0.0
     @Published private(set) var guidanceHint = "对准主体"
+    @Published private(set) var cloudPoints: [SIMD3<Float>] = []
+    private var cloudBaseAzimuth: Double? = nil
+    private var cloudSmoothedRadius: Float = 1.0
+    private var lastCloudPublishTimestamp: TimeInterval = 0
     private var orbitGuide = SpatialOrbitGuide()
     private var orbitAnchor: SIMD3<Float>?
     private var lastOrbitPublishTimestamp: TimeInterval = 0
@@ -288,6 +293,9 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
                 self.focusTargetWorldPosition = nil
                 self.orbitGuide.reset()
                 self.orbitAnchor = nil
+                self.cloudBaseAzimuth = nil
+                self.cloudSmoothedRadius = 1.0
+                self.lastCloudPublishTimestamp = 0
                 self.nextFrameIndex = 0
                 self.rawGaussianObservations = 0
                 self.isCapturingOnQueue = true
@@ -303,6 +311,7 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
                     self.orbitBands = [0, 0, 0]
                     self.orbitCoverage = 0
                     self.orbitSectorIndex = 0
+                    self.cloudPoints = []
                     self.guidanceHint = "向右环绕"
                     self.status = "正在采集彩色帧、深度与相机位姿…"
                 }
@@ -357,6 +366,9 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
             self.focusTargetWorldPosition = nil
             self.orbitGuide.reset()
             self.orbitAnchor = nil
+            self.cloudBaseAzimuth = nil
+            self.cloudSmoothedRadius = 1.0
+            self.lastCloudPublishTimestamp = 0
             self.nextFrameIndex = 0
             self.rawGaussianObservations = 0
             self.startFramePollingIfNeeded()
@@ -373,6 +385,7 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
                 self.orbitBands = [0, 0, 0]
                 self.orbitSectorIndex = 0
                 self.orbitCoverage = 0
+                self.cloudPoints = []
                 self.guidanceHint = "对准主体"
                 self.status = "准备就绪"
             }
@@ -414,6 +427,9 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
         )
 
         let shouldPublishOrbit = frame.timestamp - lastOrbitPublishTimestamp >= 0.12
+        let shouldPublishCloud = frame.timestamp - lastCloudPublishTimestamp >= 0.2
+        let nextCloud: [SIMD3<Float>]? = shouldPublishCloud ? makeProjectedCloud(frame: frame, anchor: anchor) : nil
+        if shouldPublishCloud { lastCloudPublishTimestamp = frame.timestamp }
         if shouldPublishOrbit {
             lastOrbitPublishTimestamp = frame.timestamp
             let sectors = orbitGuide.sectorCovered
@@ -428,6 +444,11 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
                 self.orbitCoverage = coverage
                 self.orbitSectorIndex = sectorIndex
                 self.guidanceHint = hint
+                if let nextCloud { self.cloudPoints = nextCloud }
+            }
+        } else if let nextCloud {
+            DispatchQueue.main.async {
+                self.cloudPoints = nextCloud
             }
         }
 
@@ -549,6 +570,57 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
     /// Fuse RGB-coloured ARKit scene-mesh vertices into the LiDAR point-cloud prior.
     /// A mesh vertex is accepted only if it projects into the current RGB frame and its
     /// metric range agrees with the current LiDAR depth map, rejecting hidden/ghost surfaces.
+    /// Projects real fused LiDAR mesh vertices into a compact rotating point cloud for the UI strip.
+    /// x/y are view-plane offsets (~[-1, 1]); z is a relative depth factor in [0, 1] for dot size/alpha.
+    /// Runs on captureQueue; sampling & smoothing keep it cheap (<0.2 ms per publish).
+    private func makeProjectedCloud(frame: ARFrame, anchor: SIMD3<Float>) -> [SIMD3<Float>] {
+        let count = meshPointSeeds.count
+        guard count >= 12 else { return [] }
+
+        let t = frame.camera.transform.columns.3
+        let camPos = SIMD3<Float>(t.x, t.y, t.z)
+        let center = focusTargetWorldPosition ?? orbitAnchor ?? anchor
+        let az = atan2(Double(camPos.x - center.x), Double(camPos.z - center.z))
+        if cloudBaseAzimuth == nil { cloudBaseAzimuth = az }
+        let relAz = Float(az - (cloudBaseAzimuth ?? az))
+        let cosA = cosf(relAz)
+        let sinA = sinf(relAz)
+
+        let sampleCount = min(count, 460)
+        var local: [(x: Float, y: Float, z: Float)] = []
+        local.reserveCapacity(sampleCount)
+        var meanRadiusSum: Float = 0
+        var meanZSum: Float = 0
+
+        for k in 0..<sampleCount {
+            let idx = (k * count) / sampleCount
+            let p = meshPointSeeds[idx].position
+            let d = p - center
+            let rx = d.x * cosA + d.z * sinA
+            let rz = -d.x * sinA + d.z * cosA
+            let ry = d.y
+            local.append((rx, ry, rz))
+            meanRadiusSum += sqrtf(rx * rx + ry * ry)
+            meanZSum += rz
+        }
+
+        let meanR = max(meanRadiusSum / Float(local.count), 0.0005)
+        let targetRadius = min(max(0.82 / meanR, 0.25), 6.0)
+        cloudSmoothedRadius = cloudSmoothedRadius * 0.78 + targetRadius * 0.22
+        let scale = cloudSmoothedRadius
+        let meanZ = meanZSum / Float(local.count)
+
+        var result: [SIMD3<Float>] = []
+        result.reserveCapacity(local.count)
+        for item in local {
+            let px = min(max(item.x * scale, -1.2), 1.2)
+            let py = min(max(-item.y * scale, -1.1), 1.1)
+            let depthNorm = min(max((item.z - meanZ) * scale * 0.7 + 0.5, 0), 1)
+            result.append(SIMD3<Float>(px, py, depthNorm))
+        }
+        return result
+    }
+
     private func fuseVisibleARMeshPoints(
         frame: ARFrame,
         intrinsics: simd_float3x3,
@@ -1534,37 +1606,42 @@ struct SpatialLiveCaptureView: View {
     }
 
     private var bottomControls: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 11) {
             if capture.isFinalizingDataset {
-                VStack(spacing: 14) {
+                HStack(spacing: 10) {
                     ProgressView()
                         .tint(.white)
-                        .frame(width: 56, height: 56)
-                        .liquidGlassCircle(prominence: 1)
-                    Text(statusHint)
-                        .font(.system(size: 12, weight: .medium))
+                        .controlSize(.small)
+                    Text("整理中")
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .frame(height: 30)
-                        .liquidGlassCapsule(prominence: 1)
                 }
+                .padding(.horizontal, 20)
+                .frame(height: 42)
+                .liquidGlassCapsule(prominence: 1)
+                .padding(.bottom, 40)
             } else {
-                RemyOrbitRingView(
+                SpatialPointCloudStrip(points: capture.cloudPoints)
+                    .frame(width: 248, height: 92)
+                    .allowsHitTesting(false)
+
+                Text(statusHint)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .padding(.horizontal, 13)
+                    .frame(height: 28)
+                    .liquidGlassCapsule(prominence: 0.9)
+                    .animation(.easeOut(duration: 0.2), value: statusHint)
+
+                SpatialScanStripeAxisView(
                     sectors: capture.orbitSectors,
                     currentSector: capture.orbitSectorIndex,
                     bandCoverage: capture.orbitBands,
                     coverage: capture.orbitCoverage,
                     isCapturing: capture.isCapturing
                 )
-                .frame(width: 164, height: 164)
-
-                Text(statusHint)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .frame(height: 30)
-                    .liquidGlassCapsule(prominence: 1)
-                    .animation(.easeOut(duration: 0.2), value: statusHint)
+                .frame(width: 286, height: 48)
+                .allowsHitTesting(false)
 
                 HStack(spacing: 0) {
                     ZStack {
@@ -1656,8 +1733,68 @@ struct SpatialLiveCaptureView: View {
     }
 }
 
-/// Remy-inspired trajectory coverage ring rendered as hairline monochrome arcs and fine ticks.
-private struct RemyOrbitRingView: View {
+/// Live LiDAR point-cloud preview strip: pure Canvas dots with depth-driven size & brightness.
+/// Monochrome (white/gray on camera feed), no circles, no boxes, zero per-point SwiftUI views.
+private struct SpatialPointCloudStrip: View {
+    let points: [SIMD3<Float>]
+
+    var body: some View {
+        let pts = points
+        return Canvas { context, size in
+            let w = size.width
+            let h = size.height
+            if pts.isEmpty {
+                // Ultra-subtle LiDAR calibration lattice while mesh seeds accumulate.
+                let cols = 23
+                let rows = 5
+                for r in 0..<rows {
+                    for c in 0..<cols {
+                        let fx = (Double(c) / Double(cols - 1)) * 2 - 1
+                        let fy = (Double(r) / Double(rows - 1)) * 2 - 1
+                        let falloff = max(0, 1 - sqrt(fx * fx * 0.8 + fy * fy * 1.4))
+                        let alpha = 0.04 + falloff * 0.14
+                        let px = w * 0.5 + CGFloat(fx) * w * 0.42
+                        let py = h * 0.5 + CGFloat(fy) * h * 0.34
+                        let rect = CGRect(x: px - 0.75, y: py - 0.75, width: 1.5, height: 1.5)
+                        context.fill(Path(ellipseIn: rect), with: .color(.white.opacity(alpha)))
+                    }
+                }
+            } else {
+                for p in pts {
+                    let depth = CGFloat(min(max(Double(p.z), 0), 1))
+                    let px = w * 0.5 + CGFloat(p.x) * (w * 0.4)
+                    let py = h * 0.5 + CGFloat(p.y) * (h * 0.38)
+                    let radius = 0.75 + depth * 1.15
+                    let alpha = 0.24 + Double(depth) * 0.72
+                    let rect = CGRect(
+                        x: px - radius,
+                        y: py - radius,
+                        width: radius * 2,
+                        height: radius * 2
+                    )
+                    context.fill(Path(ellipseIn: rect), with: .color(.white.opacity(alpha)))
+                }
+            }
+        }
+        .mask(
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0),
+                    .init(color: .black, location: 0.14),
+                    .init(color: .black, location: 0.86),
+                    .init(color: .clear, location: 1)
+                ],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+        )
+        .shadow(color: .black.opacity(0.32), radius: 1.5, y: 0.5)
+    }
+}
+
+/// Bottom scan-stripe axis: 48 fine stripes (24 azimuth sectors × 2) + 3 elevation band progress hairlines
+/// inside a pure-clear liquid glass capsule. Replaces the old large orbit circle.
+private struct SpatialScanStripeAxisView: View {
     let sectors: [Bool]
     let currentSector: Int
     let bandCoverage: [Double]
@@ -1665,56 +1802,55 @@ private struct RemyOrbitRingView: View {
     let isCapturing: Bool
 
     var body: some View {
-        ZStack {
-            Circle()
-                .stroke(Color.white.opacity(0.08), lineWidth: 0.8)
-                .frame(width: 134, height: 134)
+        let sec = sectors
+        let cur = currentSector
+        let bands = bandCoverage
+        let cov = coverage
+        let cap = isCapturing
+        return HStack(spacing: 12) {
+            Canvas { context, size in
+                let count = 48
+                let pitch = size.width / CGFloat(count)
+                let barWidth: CGFloat = 2.0
+                let barCenterY: CGFloat = 14.5
 
-            ForEach(0..<24, id: \.self) { index in
-                let covered = index < sectors.count && sectors[index]
-                let isCurrent = index == currentSector
-                RoundedRectangle(cornerRadius: 1, style: .continuous)
-                    .fill(covered ? Color.white.opacity(0.95) : Color.white.opacity(isCurrent && isCapturing ? 0.45 : 0.15))
-                    .frame(width: 2, height: isCurrent ? 13 : 9)
-                    .offset(y: -73)
-                    .rotationEffect(.degrees(Double(index) * 15))
+                for i in 0..<count {
+                    let sector = i / 2
+                    let covered = sector < sec.count && sec[sector]
+                    let isCurrent = cap && sector == cur
+                    let barHeight: CGFloat = covered ? 23 : (isCurrent ? 25 : 11)
+                    let opacity: Double = covered ? 0.94 : (isCurrent ? 0.55 : 0.17)
+                    let x = CGFloat(i) * pitch + (pitch - barWidth) * 0.5
+                    let y = barCenterY - barHeight * 0.5
+                    let rect = CGRect(x: x, y: y, width: barWidth, height: barHeight)
+                    let path = Path(roundedRect: rect, cornerRadius: 1)
+                    context.fill(path, with: .color(.white.opacity(opacity)))
+                }
+
+                // Three hairline elevation-band tracks (low / mid / high) aligned under the stripes.
+                for band in 0..<3 {
+                    let raw = band < bands.count ? bands[band] : 0
+                    let value = CGFloat(min(max(raw, 0), 1))
+                    let lineY = size.height - CGFloat(6 - band * 3)
+                    let track = CGRect(x: 0, y: lineY, width: size.width, height: 1.2)
+                    context.fill(Path(roundedRect: track, cornerRadius: 0.6), with: .color(.white.opacity(0.10)))
+                    if value > 0.005 {
+                        let fill = CGRect(x: 0, y: lineY, width: size.width * value, height: 1.2)
+                        let op = [0.88, 0.66, 0.46][band]
+                        context.fill(Path(roundedRect: fill, cornerRadius: 0.6), with: .color(.white.opacity(op)))
+                    }
+                }
             }
+            .frame(width: 192, height: 38)
 
-            bandArc(band: 1, diameter: 112, opacity: 0.9)
-            bandArc(band: 0, diameter: 94, opacity: 0.65)
-            bandArc(band: 2, diameter: 76, opacity: 0.45)
-
-            if isCapturing {
-                Text("\(Int((coverage * 100).rounded()))%")
-                    .font(.system(size: 19, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(.white)
-            } else {
-                Image(systemName: "scope")
-                    .font(.system(size: 20, weight: .ultraLight))
-                    .foregroundStyle(.white.opacity(0.85))
-            }
+            Text("\(Int((min(max(cov, 0), 1) * 100).rounded()))%")
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(.white.opacity(0.95))
+                .frame(width: 38, alignment: .trailing)
         }
-        .compositingGroup()
-        .allowsHitTesting(false)
-    }
-
-    private func bandArc(band: Int, diameter: CGFloat, opacity: Double) -> some View {
-        let value = band < bandCoverage.count ? min(max(bandCoverage[band], 0), 1) : 0
-        return ZStack {
-            Circle()
-                .stroke(Color.white.opacity(0.07), lineWidth: 1.2)
-                .frame(width: diameter, height: diameter)
-            if value > 0.005 {
-                Circle()
-                    .trim(from: 0, to: max(value, 0.02))
-                    .stroke(
-                        Color.white.opacity(opacity),
-                        style: StrokeStyle(lineWidth: 1.8, lineCap: .round)
-                    )
-                    .rotationEffect(.degrees(-90))
-                    .frame(width: diameter, height: diameter)
-            }
-        }
+        .padding(.horizontal, 16)
+        .frame(height: 48)
+        .liquidGlassCapsule(prominence: 1)
     }
 }

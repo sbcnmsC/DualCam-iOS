@@ -108,6 +108,9 @@ final class CameraManager: NSObject, ObservableObject {
     @Published var toast: String? = nil
     @Published var outputLabel = ""
     @Published var effectiveFPS = 30
+    @Published private(set) var effectiveVideoHeight = 1080
+    @Published private(set) var supportedFPSRates: [Int] = [30, 60, 120]
+    @Published private(set) var photoTierLabels: [String] = ["标准 · 12MP", "高清 · 24MP", "满像素 · 48MP"]
     @Published var filterThumbs: [String: UIImage] = [:]
     @Published var thumbsActive = false { didSet { setSharedThumbs(thumbsActive) } }
     @Published var paramTarget = launchSettings?.paramTarget ?? 0 { didSet { scheduleSettingsPersistence() } }
@@ -140,6 +143,13 @@ final class CameraManager: NSObject, ObservableObject {
     let compositedFrameSource = CompositedFrameSource()
 
     var mainSlot: Int { cfg.swapped ? 1 : 0 }
+
+    /// Effective video stream tier after hardware negotiation (never shows "4K" when stream stepped down).
+    var resolutionStatusText: String {
+        if effectiveVideoHeight >= 2000 { return "4K" }
+        if effectiveVideoHeight >= 1000 { return "1080p" }
+        return "720p"
+    }
 
     var canStartBurstCapture: Bool {
         ready && captureMode == .photo && !isCapturingPhoto && !isBurstCapturing &&
@@ -448,8 +458,8 @@ final class CameraManager: NSObject, ObservableObject {
         switch snapshot().resolution {
         case .p720: return [720]
         case .p1080: return [1080, 720]
-        // 从双摄同时支持的最大格式起步，带宽 / 系统压力超限时逐级降档
-        case .maximum: return [3024, 2160, 1440, 1080, 720]
+        // ResolutionTier v45: true 4K short edge is 2160 (not 4:3 photo height 3024).
+        case .maximum: return [2160, 1440, 1080, 720]
         }
     }
 
@@ -590,19 +600,18 @@ final class CameraManager: NSObject, ObservableObject {
         lock.unlock()
         applyCameraConnectionMode()
 
-        // Prepare native still settings on the main session outputs so the first shutter is instant.
+        // ResolutionTier v45: set output ceiling once inside beginConfiguration so per-tier changes
+        // only adjust AVCapturePhotoSettings.maxPhotoDimensions with zero pipeline reconfiguration.
         for i in 0..<2 {
             guard let dev = devices[i], let pOut = nativePhotoOutput(for: i) else { continue }
-            guard let dims = bestPhotoDimensions(in: dev.activeFormat) else { continue }
-            nativeStillDimensions[i] = dims
-            pOut.maxPhotoDimensions = dims
-            let prepared = makeNativePhotoSettings(
-                for: pOut,
-                dimensions: dims,
-                prioritization: .quality,
-                flashMode: .off
-            )
-            pOut.setPreparedPhotoSettingsArray([prepared], completionHandler: nil)
+            guard let maxDims = bestPhotoDimensions(in: dev.activeFormat) else { continue }
+            pOut.maxPhotoDimensions = maxDims
+            let preparedAll = PhotoResolutionOption.allCases.compactMap { tier -> AVCapturePhotoSettings? in
+                let d = preferredPhotoDimensions(in: dev.activeFormat, tier: tier)
+                return makeNativePhotoSettings(for: pOut, dimensions: d, prioritization: .quality, flashMode: .off)
+            }
+            nativeStillDimensions[i] = preferredPhotoDimensions(in: dev.activeFormat, tier: snapshot().photoResolution)
+            pOut.setPreparedPhotoSettingsArray(preparedAll, completionHandler: nil)
         }
 
         // AVCaptureSession captures microphone input whenever the audio input is attached.
@@ -623,9 +632,23 @@ final class CameraManager: NSObject, ObservableObject {
         applyNightAssistTorchOnSessionQueue()
         restartCount = 0
         let running = session.isRunning
+        let activeFormatForHeight = devices[0]?.activeFormat ?? devices[1]?.activeFormat
+        let activeShortEdge = activeFormatForHeight.map {
+            let d = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+            return Int(min(d.width, d.height))
+        } ?? height
+        let fpsRates = supportedMultiCamFPSRates(targetHeight: height)
+        let tierLabels = makePhotoTierLabels()
         DispatchQueue.main.async {
             self.slotInfos = infos
             self.effectiveFPS = usedFPS
+            self.effectiveVideoHeight = activeShortEdge
+            self.supportedFPSRates = fpsRates
+            self.photoTierLabels = tierLabels
+            if !fpsRates.contains(self.cfg.fps),
+               let fallbackFPS = fpsRates.last(where: { $0 <= self.cfg.fps }) ?? fpsRates.last {
+                self.cfg.fps = fallbackFPS
+            }
             self.ready = running
             if running { self.hasStarted = true }
             self.statusText = running ? "" : "相机未能启动"
@@ -685,35 +708,37 @@ final class CameraManager: NSObject, ObservableObject {
 
         // Never silently drop a 60/120 fps request down to 30 when hardware supports higher rates;
         // step down only through supported tiers (120 -> 60 -> 30, or 60 -> 30).
-        let tiers: [Int] = fps >= 120 ? [120, 60, 30] : (fps >= 60 ? [60, 30] : [fps, 30, 24])
+        // ResolutionTier v45: 4K tier locks true UHD formats (short edge >= 2000) first; if the
+        // requested frame rate has no UHD format in MultiCam, step frame rate down (60 -> 30) rather
+        // than silently recording 1080p/720p under a 4K label.
+        let tiers: [Int] = fps >= 120 ? [120, 60, 30, 24] : (fps >= 60 ? [60, 30, 24] : [fps, 30, 24])
+        let wantUHD = targetHeight >= 2160
         var chosenFPS = fps
         var pool: [AVCaptureDevice.Format] = []
+        var nonUHDFallback: (fps: Int, formats: [AVCaptureDevice.Format])?
         for tier in tiers {
             let candidates = multi.filter { supports($0, tier) }
-            if !candidates.isEmpty {
+            guard !candidates.isEmpty else { continue }
+            if nonUHDFallback == nil { nonUHDFallback = (tier, candidates) }
+            if wantUHD {
+                let uhd = candidates.filter {
+                    let d = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+                    return Int(min(d.width, d.height)) >= 2000
+                }
+                if !uhd.isEmpty {
+                    chosenFPS = tier
+                    pool = uhd
+                    break
+                }
+            } else {
                 chosenFPS = tier
                 pool = candidates
                 break
             }
         }
-        // IQMax v42: for "最高" resolution, a 1080p60 stream loses to true 4K30 — native
-        // Camera also defaults to 30fps for maximum resolution. Only switch when the 30fps
-        // pool offers a substantially larger sensor readout (>=1440 short edge and >=1.3x).
-        if snapshot().resolution == .maximum, fps >= 60 {
-            let highPool = multi.filter { supports($0, 60) }
-            let highBestShort = highPool.map { f -> Int in
-                let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
-                return Int(min(d.width, d.height))
-            }.max() ?? 0
-            let pool30 = multi.filter { supports($0, 30) }
-            let best30Short = pool30.map { f -> Int in
-                let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
-                return Int(min(d.width, d.height))
-            }.max() ?? 0
-            if !pool30.isEmpty, best30Short >= 1440, best30Short * 10 >= highBestShort * 13 {
-                pool = pool30
-                chosenFPS = 30
-            }
+        if pool.isEmpty, let fallback = nonUHDFallback {
+            chosenFPS = fallback.fps
+            pool = fallback.formats
         }
         if pool.isEmpty {
             pool = multi
@@ -861,6 +886,9 @@ final class CameraManager: NSObject, ObservableObject {
                 self.errorStepDown = 0
                 self.rebuild()
             }
+        }
+        if old.photoResolution != new.photoResolution {
+            sessionQueue.async { self.refreshStillPreparation() }
         }
         if old.lowLight != new.lowLight || old.stabilization != new.stabilization {
             sessionQueue.async { self.applyCaptureFlags() }
@@ -2382,6 +2410,102 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
+    /// ResolutionTier v45: map a photo tier onto real dimensions supported by the active format.
+    /// Never invents dimensions and never upscales. Only picks entries in activeFormat.supportedMaxPhotoDimensions.
+    private func preferredPhotoDimensions(in format: AVCaptureDevice.Format, tier: PhotoResolutionOption) -> CMVideoDimensions? {
+        let sorted = format.supportedMaxPhotoDimensions.sorted {
+            Int64($0.width) * Int64($0.height) < Int64($1.width) * Int64($1.height)
+        }
+        guard let maxDims = sorted.last else { return nil }
+        func area(_ d: CMVideoDimensions) -> Int64 { Int64(d.width) * Int64(d.height) }
+        switch tier {
+        case .standard:
+            return sorted.first(where: { area($0) >= 10_500_000 }) ?? maxDims
+        case .high:
+            if let match = sorted.first(where: { area($0) >= 19_500_000 && area($0) <= 34_000_000 }) {
+                return match
+            }
+            return sorted.first(where: { area($0) >= 10_500_000 }) ?? maxDims
+        case .ultra:
+            return maxDims
+        }
+    }
+
+    private func makePhotoTierLabels() -> [String] {
+        let formats = devices.compactMap { $0?.activeFormat }
+        func resolved(_ tier: PhotoResolutionOption) -> CMVideoDimensions? {
+            formats.compactMap { preferredPhotoDimensions(in: $0, tier: tier) }.min {
+                Int64($0.width) * Int64($0.height) < Int64($1.width) * Int64($1.height)
+            }
+        }
+        func mpText(_ d: CMVideoDimensions?) -> String {
+            guard let d else { return "" }
+            let mp = Int((Int64(d.width) * Int64(d.height)) / 1_000_000)
+            return "\(max(mp, 1))MP"
+        }
+        let s = mpText(resolved(.standard))
+        let h = mpText(resolved(.high))
+        let u = mpText(resolved(.ultra))
+        return [
+            s.isEmpty ? "标准" : "标准 · \(s)",
+            h.isEmpty ? "高清" : "高清 · \(h)",
+            u.isEmpty ? "满像素" : "满像素 · \(u)"
+        ]
+    }
+
+    private func refreshStillPreparation() {
+        let tier = snapshot().photoResolution
+        for i in 0..<2 {
+            guard let dev = devices[i], let pOut = nativePhotoOutput(for: i),
+                  let dims = preferredPhotoDimensions(in: dev.activeFormat, tier: tier) else { continue }
+            nativeStillDimensions[i] = dims
+            let preparedAll = PhotoResolutionOption.allCases.compactMap { option -> AVCapturePhotoSettings? in
+                let d = preferredPhotoDimensions(in: dev.activeFormat, tier: option)
+                return makeNativePhotoSettings(for: pOut, dimensions: d, prioritization: .quality, flashMode: .off)
+            }
+            pOut.setPreparedPhotoSettingsArray(preparedAll, completionHandler: nil)
+        }
+        let labels = makePhotoTierLabels()
+        DispatchQueue.main.async { self.photoTierLabels = labels }
+    }
+
+    /// Mirrors configureFormat's fps pool availability so UI frame-rate options never offer an impossible combination.
+    private func supportedMultiCamFPSRates(targetHeight: Int) -> [Int] {
+        let activeDevices = devices.compactMap { $0 }
+        guard !activeDevices.isEmpty else { return [30, 60, 120] }
+        let wantUHD = targetHeight >= 2160
+        let rates = [30, 60, 120]
+        let supportedSets: [Set<Int>] = activeDevices.map { dev in
+            let multi = dev.formats.filter { $0.isMultiCamSupported }
+            let anyUHD = multi.contains {
+                let d = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+                return Int(min(d.width, d.height)) >= 2000
+            }
+            var ok = Set<Int>()
+            for rate in rates {
+                let cand = multi.filter { f in
+                    f.videoSupportedFrameRateRanges.contains {
+                        $0.minFrameRate <= Double(rate) && Double(rate) <= $0.maxFrameRate
+                    }
+                }
+                guard !cand.isEmpty else { continue }
+                if wantUHD && anyUHD {
+                    let hasUHD = cand.contains {
+                        let d = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+                        return Int(min(d.width, d.height)) >= 2000
+                    }
+                    if hasUHD { ok.insert(rate) }
+                } else {
+                    ok.insert(rate)
+                }
+            }
+            return ok
+        }
+        let intersection = supportedSets.reduce(supportedSets[0]) { $0.intersection($1) }
+        let result = rates.filter { intersection.contains($0) }
+        return result.isEmpty ? [30] : result
+    }
+
     // NativeStillCapture v32: xcode26 quality type fix
     private func makeNativePhotoSettings(
         for output: AVCapturePhotoOutput,
@@ -2484,11 +2608,9 @@ final class CameraManager: NSObject, ObservableObject {
             && device.hasFlash && output.supportedFlashModes.contains(.on)
         let flashMode: AVCaptureDevice.FlashMode? = useHardwareFlash ? .on : .off
         let useFrontScreenFlash = batch.flashSlot != nil && device.position == .front && !fillLightActive
-        let dims = nativeStillDimensions[slot] ?? bestPhotoDimensions(in: device.activeFormat)
-        if let dims,
-           output.maxPhotoDimensions.width != dims.width || output.maxPhotoDimensions.height != dims.height {
-            output.maxPhotoDimensions = dims
-        }
+        let tier = snapshot().photoResolution
+        let dims = preferredPhotoDimensions(in: device.activeFormat, tier: tier) ?? nativeStillDimensions[slot] ?? bestPhotoDimensions(in: device.activeFormat)
+
         let settings = makeNativePhotoSettings(
             for: output,
             dimensions: dims,
@@ -2614,7 +2736,7 @@ final class CameraManager: NSObject, ObservableObject {
         // 和 processFrame 的出帧尺寸一致，否则录制器会按错误尺寸裁切
         let canvas = Compositor.canvasSize(aspect: c.aspect, resolution: c.resolution,
                                            sourceWidth: mainImage.extent.width, aspectRatio: c.aspectRatio,
-                                           forStill: true)
+                                           forStill: true, photoPixels: c.photoResolution.stillPixelTarget)
         let videoCanvas = Compositor.canvasSize(aspect: c.aspect, resolution: c.resolution,
                                                 sourceWidth: mainImage.extent.width, aspectRatio: c.aspectRatio)
         let full = CGRect(origin: .zero, size: canvas)

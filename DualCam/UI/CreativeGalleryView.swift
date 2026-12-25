@@ -7,6 +7,7 @@ import UIKit
 
 // SpatialGalleryLink v39: unified native camera gallery (photos, videos, 3D) with pure clear Liquid Glass.
 // GalleryMarquee v42: marquee selection, EXIF info capsule and frame-region crop in clear Liquid Glass
+// GalleryFlow v45: frameless long-press slide-select, finger-following delete, non-blocking cached thumbnails
 
 private enum CreativeAlbumTab: String, CaseIterable {
     case photos = "照片"
@@ -33,6 +34,56 @@ private struct GalleryCellFrameKey: PreferenceKey {
     }
 }
 
+/// Plain storage (no @Published): scroll-time GeometryReader frames never trigger SwiftUI body recomputes.
+private final class GalleryFrameStore: ObservableObject {
+    var cellFrames: [String: CGRect] = [:]
+    var gridFrame: CGRect = .zero
+    var strokeActive = false
+    var strokeVisited: Set<String> = []
+    var strokeSelects = true
+    var lastHapticTime: TimeInterval = 0
+}
+
+/// Thread-safe cache of file modification dates and paired Live Photo flags (kept across gallery opens).
+private final class GalleryMetaCache {
+    static let shared = GalleryMetaCache()
+    private let lock = NSLock()
+    private var modDates: [String: Date] = [:]
+    private var liveFlags: [String: Bool] = [:]
+
+    func snapshot(for urls: [URL]) -> (dates: [String: Date], livePaths: Set<String>)? {
+        lock.lock()
+        defer { lock.unlock() }
+        var dates: [String: Date] = [:]
+        var live: Set<String> = []
+        for url in urls {
+            let key = url.path
+            guard let d = modDates[key], let flag = liveFlags[key] else { return nil }
+            dates[key] = d
+            if flag { live.insert(key) }
+        }
+        return (dates, live)
+    }
+
+    func lookup(_ key: String) -> (Date, Bool)? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let d = modDates[key], let flag = liveFlags[key] else { return nil }
+        return (d, flag)
+    }
+
+    func store(_ key: String, date: Date, hasLive: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        if modDates.count > 2400 {
+            modDates.removeAll(keepingCapacity: true)
+            liveFlags.removeAll(keepingCapacity: true)
+        }
+        modDates[key] = date
+        liveFlags[key] = hasLive
+    }
+}
+
 /// DualCam 统一内置相册：照片（双摄合成 + 单摄）、录像与 3D 场景共用原生苹果深色液态玻璃设计。
 struct CreativeGalleryView: View {
     @EnvironmentObject private var cam: CameraManager
@@ -48,9 +99,11 @@ struct CreativeGalleryView: View {
     @State private var selectedScene: SpatialSceneRecord?
     @State private var deleteConfirm = false
     @State private var toastMessage: String?
-    @State private var cellFrames: [String: CGRect] = [:]
-    @State private var marqueeStart: CGPoint? = nil
-    @State private var marqueeCurrent: CGPoint? = nil
+    @StateObject private var frameStore = GalleryFrameStore()
+    @State private var livePhotoPathSet: Set<String> = []
+    @State private var strokeLastPoint: CGPoint = .zero
+    @State private var strokeDropOnDelete = false
+    @State private var strokeActiveUI = false
     @State private var showSelectionShare = false
     @State private var shareItemsSnapshot: [URL] = []
     // LiquidGallery v44: Apple Photos inspired grid with unified pure-clear liquid glass bars
@@ -162,9 +215,14 @@ struct CreativeGalleryView: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: toastMessage)
-        .onPreferenceChange(GalleryCellFrameKey.self) { frames in
-            cellFrames = frames
+        .onPreferenceChange(GalleryCellFrameKey.self) { value in
+            var cells = value
+            if let grid = cells.removeValue(forKey: "__grid_origin__") {
+                frameStore.gridFrame = grid
+            }
+            frameStore.cellFrames = cells
         }
+        .overlay { floatingDeleteOverlay }
     }
 
     private var currentItems: [URL] {
@@ -218,8 +276,7 @@ struct CreativeGalleryView: View {
                     withAnimation(.easeOut(duration: 0.2)) {
                         selectionMode.toggle()
                         selectedPaths.removeAll()
-                        marqueeStart = nil
-                        marqueeCurrent = nil
+                        resetStroke()
                     }
                 } label: {
                     Text(selectionMode ? "完成" : "选择")
@@ -245,8 +302,7 @@ struct CreativeGalleryView: View {
                     tab = item
                     selectionMode = false
                     selectedPaths.removeAll()
-                    marqueeStart = nil
-                    marqueeCurrent = nil
+                    resetStroke()
                     if item == .scenes { spatialLibrary.reload() }
                 } label: {
                     Text(item.rawValue)
@@ -277,44 +333,20 @@ struct CreativeGalleryView: View {
                     Button {
                         handleTap(url)
                     } label: {
-                        ZStack(alignment: .bottomLeading) {
-                            GalleryPhotoThumbnail(url: url)
-                                .frame(maxWidth: .infinity)
-                                .aspectRatio(1, contentMode: .fit)
-                                .background(Color.black)
-                                .clipped()
-
-                            LinearGradient(
-                                colors: [.clear, .black.opacity(0.35)],
-                                startPoint: .center,
-                                endPoint: .bottom
-                            )
-                            .allowsHitTesting(false)
-
-                            HStack(spacing: 5) {
-                                if compositePathSet.contains(url.path) {
-                                    Image(systemName: "rectangle.on.rectangle")
-                                        .font(.system(size: 10, weight: .semibold))
-                                }
-                                if cam.archivedLiveMovieURL(for: url) != nil {
-                                    Image(systemName: "livephoto")
-                                        .font(.system(size: 11, weight: .medium))
-                                }
-                            }
-                            .foregroundStyle(.white)
-                            .shadow(color: .black.opacity(0.5), radius: 2, y: 1)
-                            .padding(7)
-                            .opacity(selectionMode && selectedPaths.contains(url.path) ? 0 : 1)
-                        }
+                        let selected = selectionMode && selectedPaths.contains(url.path)
+                        GalleryPhotoThumbnail(
+                            url: url,
+                            isSelected: selected,
+                            selectionMode: selectionMode,
+                            isComposite: compositePathSet.contains(url.path),
+                            hasLive: livePhotoPathSet.contains(url.path)
+                        )
+                        .equatable()
+                        .frame(maxWidth: .infinity)
+                        .aspectRatio(1, contentMode: .fit)
                         .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
                         .overlay(alignment: .bottomTrailing) {
                             selectionIndicator(for: url)
-                        }
-                        .overlay {
-                            if selectionMode && selectedPaths.contains(url.path) {
-                                RoundedRectangle(cornerRadius: 2, style: .continuous)
-                                    .strokeBorder(Color.white, lineWidth: 3)
-                            }
                         }
                         .background {
                             GeometryReader { geo in
@@ -332,12 +364,12 @@ struct CreativeGalleryView: View {
                 GeometryReader { geo in
                     Color.clear.preference(
                         key: GalleryCellFrameKey.self,
-                        value: ["__grid_origin__": CGRect(origin: geo.frame(in: .global).origin, size: .zero)]
+                        value: ["__grid_origin__": geo.frame(in: .global)]
                     )
                 }
             }
-            .overlay { marqueeOverlay }
-            .simultaneousGesture(marqueeGesture)
+            .simultaneousGesture(slideSelectGesture)
+            .scrollDisabled(strokeActiveUI)
             .padding(.horizontal, 2)
             .padding(.bottom, 96)
         }
@@ -350,54 +382,23 @@ struct CreativeGalleryView: View {
                     Button {
                         handleTap(url)
                     } label: {
-                        ZStack {
-                            GalleryVideoThumbnail(url: url)
-                                .frame(maxWidth: .infinity)
-                                .aspectRatio(1, contentMode: .fit)
-                                .background(Color.black)
-                                .clipped()
-
-                            LinearGradient(
-                                colors: [.clear, .black.opacity(0.5)],
-                                startPoint: .center,
-                                endPoint: .bottom
-                            )
-                            .allowsHitTesting(false)
-
-                            VStack {
-                                Spacer(minLength: 0)
-                                HStack {
-                                    Image(systemName: "play.fill")
-                                        .font(.system(size: 9, weight: .semibold))
-                                    Spacer(minLength: 2)
-                                    GalleryVideoDurationLabel(url: url)
+                        let selected = selectionMode && selectedPaths.contains(url.path)
+                        GalleryVideoThumbnail(url: url, isSelected: selected)
+                            .equatable()
+                            .frame(maxWidth: .infinity)
+                            .aspectRatio(1, contentMode: .fit)
+                            .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+                            .overlay(alignment: .bottomTrailing) {
+                                selectionIndicator(for: url)
+                            }
+                            .background {
+                                GeometryReader { geo in
+                                    Color.clear.preference(
+                                        key: GalleryCellFrameKey.self,
+                                        value: [url.path: geo.frame(in: .global)]
+                                    )
                                 }
-                                .foregroundStyle(.white)
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .monospacedDigit()
-                                .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
-                                .padding(8)
-                                .padding(.bottom, selectionMode ? 24 : 0)
                             }
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
-                        .overlay(alignment: .bottomTrailing) {
-                            selectionIndicator(for: url)
-                        }
-                        .overlay {
-                            if selectionMode && selectedPaths.contains(url.path) {
-                                RoundedRectangle(cornerRadius: 2, style: .continuous)
-                                    .strokeBorder(Color.white, lineWidth: 3)
-                            }
-                        }
-                        .background {
-                            GeometryReader { geo in
-                                Color.clear.preference(
-                                    key: GalleryCellFrameKey.self,
-                                    value: [url.path: geo.frame(in: .global)]
-                                )
-                            }
-                        }
                     }
                     .buttonStyle(.plain)
                 }
@@ -406,12 +407,12 @@ struct CreativeGalleryView: View {
                 GeometryReader { geo in
                     Color.clear.preference(
                         key: GalleryCellFrameKey.self,
-                        value: ["__grid_origin__": CGRect(origin: geo.frame(in: .global).origin, size: .zero)]
+                        value: ["__grid_origin__": geo.frame(in: .global)]
                     )
                 }
             }
-            .overlay { marqueeOverlay }
-            .simultaneousGesture(marqueeGesture)
+            .simultaneousGesture(slideSelectGesture)
+            .scrollDisabled(strokeActiveUI)
             .padding(.horizontal, 2)
             .padding(.bottom, 96)
         }
@@ -493,7 +494,7 @@ struct CreativeGalleryView: View {
     }
 
     private var selectionBar: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 10) {
             Button {
                 HapticFeedback.play(.selection)
                 if selectedPaths.count == currentItems.count {
@@ -506,45 +507,68 @@ struct CreativeGalleryView: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.white)
                     .padding(.vertical, 8)
+                    .padding(.leading, 6)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
             Text("\(selectedPaths.count)")
-                .font(.system(size: 14, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.75))
+                .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.65))
                 .monospacedDigit()
 
             Spacer(minLength: 0)
 
-            HStack(spacing: 10) {
-                selectionBarIcon("square.and.arrow.up", label: "分享所选") {
-                    let targets = currentItems.filter { selectedPaths.contains($0.path) }
-                    guard !targets.isEmpty else { return }
-                    shareItemsSnapshot = targets
-                    showSelectionShare = true
-                }
-                selectionBarIcon("square.and.arrow.down", label: "导出所选到系统照片") {
-                    exportSelection()
-                }
-                selectionBarIcon("trash", label: "删除所选") {
-                    guard !selectedPaths.isEmpty else { return }
-                    deleteConfirm = true
-                }
+            selectionBarIcon("square.and.arrow.up", label: "分享所选") {
+                let targets = currentItems.filter { selectedPaths.contains($0.path) }
+                guard !targets.isEmpty else { return }
+                shareItemsSnapshot = targets
+                showSelectionShare = true
             }
+            selectionBarIcon("square.and.arrow.down", label: "导出所选到系统照片") {
+                exportSelection()
+            }
+
+            Button {
+                HapticFeedback.play(.button)
+                guard !selectedPaths.isEmpty else { return }
+                deleteConfirm = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "trash")
+                        .font(.system(size: 14, weight: .semibold))
+                    Text("\(selectedPaths.count)")
+                        .font(.system(size: 13, weight: .bold, design: .monospaced))
+                        .monospacedDigit()
+                }
+                .foregroundStyle(selectedPaths.isEmpty ? Color.white.opacity(0.35) : Color.black)
+                .padding(.horizontal, 13)
+                .frame(height: 38)
+                .background {
+                    if !selectedPaths.isEmpty {
+                        Capsule(style: .continuous).fill(Color.white)
+                    }
+                }
+                .liquidGlassCapsule(prominence: 0.9, interactive: !selectedPaths.isEmpty)
+            }
+            .buttonStyle(.plain)
+            .disabled(selectedPaths.isEmpty)
+            .accessibilityLabel("删除所选 \(selectedPaths.count) 项")
         }
-        .padding(.horizontal, 20)
-        .frame(height: 62)
+        .padding(.horizontal, 16)
+        .frame(height: 60)
         .liquidGlassCapsule(prominence: 1)
         .padding(.horizontal, 16)
         .padding(.bottom, 10)
+        .animation(.easeOut(duration: 0.15), value: selectedPaths.isEmpty)
     }
 
     private func selectionBarIcon(_ icon: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 17, weight: .medium))
+                .font(.system(size: 16, weight: .medium))
                 .foregroundStyle(.white.opacity(selectedPaths.isEmpty ? 0.35 : 1))
-                .frame(width: 40, height: 40)
+                .frame(width: 36, height: 38)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -564,52 +588,132 @@ struct CreativeGalleryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    // MARK: Frameless long-press slide-select + finger-following delete
+
+    private func floatingDeleteCenter(for finger: CGPoint) -> CGPoint {
+        let grid = frameStore.gridFrame
+        let minX = grid.width > 10 ? grid.minX + 62 : 62
+        let maxX = grid.width > 10 ? max(minX, grid.maxX - 62) : max(minX, 330)
+        let px = min(max(finger.x, minX), maxX)
+        let py = max(finger.y - 78, 92)
+        return CGPoint(x: px, y: py)
+    }
+
     @ViewBuilder
-    private var marqueeOverlay: some View {
-        if selectionMode, let s = marqueeStart, let c = marqueeCurrent {
-            let globalRect = Self.rectBetween(s, c)
-            let origin = cellFrames["__grid_origin__"]?.origin ?? .zero
-            let r = CGRect(
-                x: globalRect.minX - origin.x,
-                y: globalRect.minY - origin.y,
-                width: globalRect.width,
-                height: globalRect.height
-            )
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.white.opacity(0.14))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.85), lineWidth: 1.2)
+    private var floatingDeleteOverlay: some View {
+        if strokeActiveUI && selectionMode && !selectedPaths.isEmpty {
+            GeometryReader { _ in
+                let center = floatingDeleteCenter(for: strokeLastPoint)
+                HStack(spacing: 7) {
+                    Image(systemName: strokeDropOnDelete ? "trash.fill" : "trash")
+                        .font(.system(size: 14, weight: .semibold))
+                    Text("\(selectedPaths.count)")
+                        .font(.system(size: 14, weight: .bold, design: .monospaced))
+                        .monospacedDigit()
                 }
-                .frame(width: max(r.width, 2), height: max(r.height, 2))
-                .position(x: r.midX, y: r.midY)
+                .foregroundStyle(strokeDropOnDelete ? Color.black : Color.white)
+                .padding(.horizontal, 16)
+                .frame(height: 44)
+                .background {
+                    Capsule(style: .continuous)
+                        .fill(strokeDropOnDelete ? Color.white : Color.clear)
+                }
+                .liquidGlassCapsule(prominence: 1)
+                .scaleEffect(strokeDropOnDelete ? 1.1 : 1.0)
+                .position(x: center.x, y: center.y)
                 .allowsHitTesting(false)
+            }
+            .ignoresSafeArea(.all)
+            .transition(.opacity)
         }
     }
 
-    private var marqueeGesture: some Gesture {
-        DragGesture(minimumDistance: 14, coordinateSpace: .global)
+    private var slideSelectGesture: some Gesture {
+        LongPressGesture(minimumDuration: 0.22, maximumDistance: 14)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
             .onChanged { value in
-                guard selectionMode, tab != .scenes else { return }
-                let start = marqueeStart ?? value.startLocation
-                if marqueeStart == nil { marqueeStart = start }
-                marqueeCurrent = value.location
-                let rect = Self.rectBetween(start, value.location)
-                guard rect.width > 4 || rect.height > 4 else { return }
-                let validPaths = Set(currentItems.map(\.path))
-                let hits = cellFrames.compactMap { (path, frame) -> String? in
-                    frame.intersects(rect) ? path : nil
-                }.filter { validPaths.contains($0) }
-                let next = selectedPaths.union(hits)
-                if next != selectedPaths {
-                    HapticFeedback.play(.selection)
-                    selectedPaths = next
+                guard tab != .scenes else { return }
+                switch value {
+                case .first:
+                    break
+                case .second(let drag):
+                    if !frameStore.strokeActive {
+                        frameStore.strokeActive = true
+                        frameStore.strokeVisited.removeAll(keepingCapacity: true)
+                        let initialHits = strokeHits(from: drag.startLocation, to: drag.location)
+                        if !selectionMode {
+                            selectionMode = true
+                            selectedPaths.removeAll(keepingCapacity: true)
+                        }
+                        let firstPath = initialHits.sorted().first
+                        frameStore.strokeSelects = !(firstPath.map { selectedPaths.contains($0) } ?? false)
+                        strokeLastPoint = drag.location
+                        strokeDropOnDelete = false
+                        withAnimation(.easeOut(duration: 0.12)) { strokeActiveUI = true }
+                        if !initialHits.isEmpty {
+                            applyStrokeHits(initialHits)
+                        }
+                        return
+                    }
+
+                    let previous = strokeLastPoint
+                    strokeLastPoint = drag.location
+                    let pill = floatingDeleteCenter(for: drag.location)
+                    let nearPill = hypot(drag.location.x - pill.x, drag.location.y - pill.y) < 58
+                    if nearPill != strokeDropOnDelete { strokeDropOnDelete = nearPill }
+
+                    // While hovering over the following delete button, keep selection steady for drop-to-delete.
+                    guard !nearPill else { return }
+                    let hits = strokeHits(from: previous, to: drag.location)
+                        .subtracting(frameStore.strokeVisited)
+                    guard !hits.isEmpty else { return }
+                    applyStrokeHits(hits)
                 }
             }
-            .onEnded { _ in
-                marqueeStart = nil
-                marqueeCurrent = nil
+            .onEnded { value in
+                guard case .second = value else { return }
+                let shouldDropDelete = strokeDropOnDelete && !selectedPaths.isEmpty
+                resetStroke()
+                if shouldDropDelete {
+                    HapticFeedback.play(.button)
+                    deleteConfirm = true
+                }
             }
+    }
+
+    private func applyStrokeHits(_ hits: Set<String>) {
+        frameStore.strokeVisited.formUnion(hits)
+        var next = selectedPaths
+        if frameStore.strokeSelects {
+            next.formUnion(hits)
+        } else {
+            next.subtract(hits)
+        }
+        guard next != selectedPaths else { return }
+        let now = Date().timeIntervalSinceReferenceDate
+        if now - frameStore.lastHapticTime >= 0.07 {
+            frameStore.lastHapticTime = now
+            HapticFeedback.play(.selection)
+        }
+        selectedPaths = next
+    }
+
+    private func strokeHits(from a: CGPoint, to b: CGPoint) -> Set<String> {
+        let sweep = Self.rectBetween(a, b).insetBy(dx: -18, dy: -18)
+        var result = Set<String>()
+        for (path, frame) in frameStore.cellFrames where frame.intersects(sweep) {
+            result.insert(path)
+        }
+        return result
+    }
+
+    private func resetStroke() {
+        frameStore.strokeActive = false
+        frameStore.strokeVisited.removeAll(keepingCapacity: true)
+        strokeDropOnDelete = false
+        if strokeActiveUI {
+            withAnimation(.easeOut(duration: 0.15)) { strokeActiveUI = false }
+        }
     }
 
     private static func rectBetween(_ a: CGPoint, _ b: CGPoint) -> CGRect {
@@ -640,13 +744,52 @@ struct CreativeGalleryView: View {
     private func rebuildMergedPhotos() {
         let composites = cam.compositePhotoURLs
         let singles = cam.gallerySinglePhotoURLs
-        compositePathSet = Set(composites.map(\.path))
+        let compSet = Set(composites.map(\.path))
+        compositePathSet = compSet
+
+        // Immediate first paint with in-memory list (zero main-thread stat calls).
+        if mergedPhotos.isEmpty {
+            mergedPhotos = (composites + singles).sorted { $0.path > $1.path }
+        }
+
         let all = composites + singles
-        let dates: [String: Date] = Dictionary(uniqueKeysWithValues: all.map { url in
-            let date = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
-            return (url.path, date ?? .distantPast)
-        })
-        mergedPhotos = all.sorted { (dates[$0.path] ?? .distantPast) > (dates[$1.path] ?? .distantPast) }
+        if let cached = GalleryMetaCache.shared.snapshot(for: all) {
+            applySortedPhotos(all, dates: cached.dates, livePaths: cached.livePaths)
+            return
+        }
+
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            var dates: [String: Date] = [:]
+            var liveSet = Set<String>()
+            let fm = FileManager.default
+            for url in all {
+                let key = url.path
+                if let cached = GalleryMetaCache.shared.lookup(key) {
+                    dates[key] = cached.0
+                    if cached.1 { liveSet.insert(key) }
+                    continue
+                }
+                let date = (try? fm.attributesOfItem(atPath: key))?[.modificationDate] as? Date ?? .distantPast
+                let liveURL = url.deletingPathExtension().appendingPathExtension("live.mov")
+                let hasLive = fm.fileExists(atPath: liveURL.path)
+                GalleryMetaCache.shared.store(key, date: date, hasLive: hasLive)
+                dates[key] = date
+                if hasLive { liveSet.insert(key) }
+            }
+            Task { @MainActor in
+                self.applySortedPhotos(all, dates: dates, livePaths: liveSet)
+            }
+        }
+    }
+
+    private func applySortedPhotos(_ all: [URL], dates: [String: Date], livePaths: Set<String>) {
+        let sorted = all.sorted {
+            let dl = dates[$0.path] ?? .distantPast
+            let dr = dates[$1.path] ?? .distantPast
+            return dl == dr ? $0.path > $1.path : dl > dr
+        }
+        if mergedPhotos != sorted { mergedPhotos = sorted }
+        if livePhotoPathSet != livePaths { livePhotoPathSet = livePaths }
     }
 
     private func deletePhoto(_ url: URL) {
@@ -726,32 +869,170 @@ struct CreativeGalleryView: View {
     }
 }
 
-// MARK: - Image & Video Thumbnails (ImageIO downsampling + caches)
+// MARK: - Image & Video Thumbnails (cancellable bounded decode + synchronous cache hits)
 
-private enum GalleryImageLoader {
-    private static let cache: NSCache<NSString, UIImage> = {
-        let cache = NSCache<NSString, UIImage>()
-        cache.totalCostLimit = 96 * 1024 * 1024
-        return cache
-    }()
+private final class GalleryDecodeTicket {
+    private let lock = NSLock()
+    private var cont: CheckedContinuation<UIImage?, Never>?
+    private var done = false
+    private var cancelledFlag = false
 
-    static func load(_ url: URL, maxPixel: Int, priority: TaskPriority = .userInitiated) async -> UIImage? {
-        let cacheKey = "\(url.path)#\(maxPixel)" as NSString
-        if let hit = cache.object(forKey: cacheKey) { return hit }
-        if Task.isCancelled { return nil }
-        let path = url.path
-        let image = await Task.detached(priority: priority) { downsample(path: path, maxPixel: maxPixel) }.value
-        if let image, let cg = image.cgImage {
-            cache.setObject(image, forKey: cacheKey, cost: cg.bytesPerRow * cg.height)
-        }
-        return image
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelledFlag
     }
 
-    private static func downsample(path: String, maxPixel: Int) -> UIImage? {
+    func attach(_ c: CheckedContinuation<UIImage?, Never>) {
+        lock.lock()
+        if done {
+            lock.unlock()
+            c.resume(returning: nil)
+            return
+        }
+        cont = c
+        lock.unlock()
+    }
+
+    func cancel() {
+        lock.lock()
+        if done { lock.unlock(); return }
+        done = true
+        cancelledFlag = true
+        let c = cont
+        cont = nil
+        lock.unlock()
+        c?.resume(returning: nil)
+    }
+
+    func finish(_ image: UIImage?) {
+        lock.lock()
+        if done { lock.unlock(); return }
+        done = true
+        let c = cont
+        cont = nil
+        lock.unlock()
+        c?.resume(returning: image)
+    }
+}
+
+private final class GalleryDecodeOperation: Operation {
+    private let path: String
+    private let maxPixel: Int
+    private let completion: (UIImage?) -> Void
+
+    init(path: String, maxPixel: Int, completion: @escaping (UIImage?) -> Void) {
+        self.path = path
+        self.maxPixel = maxPixel
+        self.completion = completion
+        super.init()
+        qualityOfService = .userInitiated
+    }
+
+    override func main() {
+        guard !isCancelled else { completion(nil); return }
+        let img = GalleryImageLoader.downsample(path: path, maxPixel: maxPixel) { [weak self] in
+            self?.isCancelled ?? true
+        }
+        completion(isCancelled ? nil : img)
+    }
+}
+
+private enum GalleryImageLoader {
+    static let gridMaxPixel = 384
+    static let detailMaxPixel = 2560
+
+    private static let gridCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.totalCostLimit = 64 * 1024 * 1024
+        c.countLimit = 220
+        return c
+    }()
+
+    private static let detailCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.totalCostLimit = 160 * 1024 * 1024
+        c.countLimit = 24
+        return c
+    }()
+
+    private static let decodeQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.name = "dualcam.gallery.decode"
+        q.maxConcurrentOperationCount = 3
+        q.qualityOfService = .userInitiated
+        return q
+    }()
+
+    private static let stateQueue = DispatchQueue(label: "dualcam.gallery.state")
+    private static var inFlight: [String: [GalleryDecodeTicket]] = [:]
+
+    private static func cache(for maxPixel: Int) -> NSCache<NSString, UIImage> {
+        maxPixel <= 512 ? gridCache : detailCache
+    }
+
+    private static func cacheKey(_ url: URL, _ maxPixel: Int) -> NSString {
+        "\(url.path)#\(maxPixel)" as NSString
+    }
+
+    static func cached(url: URL, maxPixel: Int) -> UIImage? {
+        cache(for: maxPixel).object(forKey: cacheKey(url, maxPixel))
+    }
+
+    private static func store(_ image: UIImage, forKey key: NSString, maxPixel: Int) {
+        let cost = (image.cgImage.map { $0.bytesPerRow * $0.height }) ?? 0
+        cache(for: maxPixel).setObject(image, forKey: key, cost: cost)
+    }
+
+    static func load(_ url: URL, maxPixel: Int) async -> UIImage? {
+        let key = cacheKey(url, maxPixel)
+        if let hit = cache(for: maxPixel).object(forKey: key) { return hit }
+        let ticket = GalleryDecodeTicket()
+        let path = url.path
+
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<UIImage?, Never>) in
+                ticket.attach(cont)
+                guard !ticket.isCancelled else { return }
+                stateQueue.async {
+                    if ticket.isCancelled {
+                        ticket.finish(nil)
+                        return
+                    }
+                    let c = cache(for: maxPixel)
+                    if let hit = c.object(forKey: key) {
+                        ticket.finish(hit)
+                        return
+                    }
+                    if inFlight[key] != nil {
+                        inFlight[key]?.append(ticket)
+                        return
+                    }
+                    inFlight[key] = [ticket]
+                    let op = GalleryDecodeOperation(path: path, maxPixel: maxPixel) { decoded in
+                        stateQueue.async {
+                            if let decoded {
+                                store(decoded, forKey: key, maxPixel: maxPixel)
+                            }
+                            let waiters = inFlight.removeValue(forKey: key) ?? []
+                            for w in waiters { w.finish(decoded) }
+                        }
+                    }
+                    decodeQueue.addOperation(op)
+                }
+            }
+        } onCancel: {
+            ticket.cancel()
+        }
+    }
+
+    nonisolated fileprivate static func downsample(path: String, maxPixel: Int, cancelled: () -> Bool) -> UIImage? {
+        if cancelled() { return nil }
         let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, sourceOptions) else {
             return nil
         }
+        if cancelled() { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -759,84 +1040,167 @@ private enum GalleryImageLoader {
             kCGImageSourceThumbnailMaxPixelSize: maxPixel
         ]
         guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        if cancelled() { return nil }
         return UIImage(cgImage: cg)
     }
 }
 
-private struct GalleryPhotoThumbnail: View {
+private struct GalleryPhotoThumbnail: View, Equatable {
     let url: URL
+    var isSelected: Bool = false
+    var selectionMode: Bool = false
+    var isComposite: Bool = false
+    var hasLive: Bool = false
     @State private var image: UIImage?
 
+    init(url: URL, isSelected: Bool = false, selectionMode: Bool = false, isComposite: Bool = false, hasLive: Bool = false) {
+        self.url = url
+        self.isSelected = isSelected
+        self.selectionMode = selectionMode
+        self.isComposite = isComposite
+        self.hasLive = hasLive
+        _image = State(initialValue: GalleryImageLoader.cached(url: url, maxPixel: GalleryImageLoader.gridMaxPixel))
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.url == rhs.url &&
+            lhs.isSelected == rhs.isSelected &&
+            lhs.selectionMode == rhs.selectionMode &&
+            lhs.isComposite == rhs.isComposite &&
+            lhs.hasLive == rhs.hasLive
+    }
+
     var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                Color(red: 0.06, green: 0.06, blue: 0.07)
+        Rectangle()
+            .fill(Color(red: 0.07, green: 0.07, blue: 0.08))
+            .overlay {
                 if let image {
                     Image(uiImage: image)
                         .resizable()
                         .interpolation(.high)
                         .scaledToFill()
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .clipped()
                 }
             }
-            .frame(width: geo.size.width, height: geo.size.height)
-        }
-        .task(id: url.path) {
-            image = await GalleryImageLoader.load(url, maxPixel: 640)
-        }
+            .clipped()
+            .overlay(alignment: .bottomLeading) {
+                if !isComposite && !hasLive {
+                    EmptyView()
+                } else {
+                    HStack(spacing: 5) {
+                        if isComposite {
+                            Image(systemName: "rectangle.on.rectangle")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        if hasLive {
+                            Image(systemName: "livephoto")
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                    }
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.5), radius: 2, y: 1)
+                    .padding(7)
+                    .opacity(isSelected ? 0 : 1)
+                }
+            }
+            .overlay {
+                if isSelected {
+                    Color.black.opacity(0.38)
+                        .allowsHitTesting(false)
+                }
+            }
+            .task(id: url.path) {
+                if let hit = GalleryImageLoader.cached(url: url, maxPixel: GalleryImageLoader.gridMaxPixel) {
+                    image = hit
+                    return
+                }
+                let loaded = await GalleryImageLoader.load(url, maxPixel: GalleryImageLoader.gridMaxPixel)
+                if !Task.isCancelled { image = loaded }
+            }
     }
 }
 
 private enum GalleryVideoThumbCache {
     static let cache: NSCache<NSString, UIImage> = {
         let c = NSCache<NSString, UIImage>()
-        c.countLimit = 200
+        c.countLimit = 220
+        return c
+    }()
+
+    static let durations: NSCache<NSString, NSString> = {
+        let c = NSCache<NSString, NSString>()
+        c.countLimit = 400
         return c
     }()
 }
 
-private struct GalleryVideoThumbnail: View {
+private struct GalleryVideoThumbnail: View, Equatable {
     let url: URL
+    var isSelected: Bool = false
     @State private var image: UIImage?
 
+    init(url: URL, isSelected: Bool = false) {
+        self.url = url
+        self.isSelected = isSelected
+        _image = State(initialValue: GalleryVideoThumbCache.cache.object(forKey: url.path as NSString))
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.url == rhs.url && lhs.isSelected == rhs.isSelected
+    }
+
     var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                Color(red: 0.06, green: 0.06, blue: 0.07)
+        Rectangle()
+            .fill(Color(red: 0.07, green: 0.07, blue: 0.08))
+            .overlay {
                 if let image {
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFill()
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .clipped()
                 } else {
                     Image(systemName: "video")
                         .font(.system(size: 20, weight: .light))
                         .foregroundStyle(.white.opacity(0.3))
                 }
             }
-            .frame(width: geo.size.width, height: geo.size.height)
-        }
-        .task(id: url.path) {
-            let key = url.path as NSString
-            if let cached = GalleryVideoThumbCache.cache.object(forKey: key) {
-                image = cached
-                return
+            .clipped()
+            .overlay(alignment: .bottomLeading) {
+                HStack(spacing: 5) {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 9, weight: .semibold))
+                    GalleryVideoDurationLabel(url: url)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .monospacedDigit()
+                }
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+                .padding(8)
             }
-            let path = url.path
-            let generated: UIImage? = await Task.detached(priority: .utility) {
-                let gen = AVAssetImageGenerator(asset: AVURLAsset(url: URL(fileURLWithPath: path)))
-                gen.appliesPreferredTrackTransform = true
-                gen.maximumSize = CGSize(width: 640, height: 640)
-                guard let cg = try? gen.copyCGImage(at: .zero, actualTime: nil) else { return nil }
-                return UIImage(cgImage: cg)
-            }.value
-            if let generated {
-                GalleryVideoThumbCache.cache.setObject(generated, forKey: key)
-                image = generated
+            .overlay {
+                if isSelected {
+                    Color.black.opacity(0.38)
+                        .allowsHitTesting(false)
+                }
             }
-        }
+            .task(id: url.path) {
+                let key = url.path as NSString
+                if let cached = GalleryVideoThumbCache.cache.object(forKey: key) {
+                    image = cached
+                    return
+                }
+                let path = url.path
+                let generated: UIImage? = await Task.detached(priority: .utility) {
+                    let gen = AVAssetImageGenerator(asset: AVURLAsset(url: URL(fileURLWithPath: path)))
+                    gen.appliesPreferredTrackTransform = true
+                    gen.maximumSize = CGSize(width: 384, height: 384)
+                    guard let cg = try? gen.copyCGImage(at: .zero, actualTime: nil) else { return nil }
+                    return UIImage(cgImage: cg)
+                }.value
+                guard !Task.isCancelled else { return }
+                if let generated {
+                    GalleryVideoThumbCache.cache.setObject(generated, forKey: key)
+                    image = generated
+                }
+            }
     }
 }
 
@@ -851,10 +1215,18 @@ private struct GalleryVideoDurationLabel: View {
             }
         }
         .task(id: url.path) {
-            let seconds = AVURLAsset(url: url).duration.seconds
-            guard seconds.isFinite, seconds > 0 else { return }
-            let total = Int(seconds.rounded())
-            text = String(format: "%d:%02d", total / 60, total % 60)
+            let key = url.path as NSString
+            if let cached = GalleryVideoThumbCache.durations.object(forKey: key) {
+                text = cached as String
+                return
+            }
+            let asset = AVURLAsset(url: url)
+            guard let duration = try? await asset.load(.duration),
+                  duration.seconds.isFinite, duration.seconds > 0 else { return }
+            let total = Int(duration.seconds.rounded())
+            let formatted = String(format: "%d:%02d", total / 60, total % 60)
+            GalleryVideoThumbCache.durations.setObject(formatted as NSString, forKey: key)
+            if !Task.isCancelled { text = formatted }
         }
     }
 }
@@ -888,6 +1260,11 @@ private struct GalleryPhotoDetailView: View {
     @State private var cropSelectMode = false
     @State private var cropRectNorm: CGRect? = nil
     @State private var cropToast: String? = nil
+    @State private var cachedPiPRegion: CGRect? = nil
+    @State private var cachedLiveMovieURL: URL? = nil
+    @State private var cachedPrimaryURL: URL? = nil
+    @State private var cachedSecondaryURL: URL? = nil
+    @State private var swipeOffset: CGFloat = 0
 
     init(photoURLs: [URL], initialURL: URL, onExport: @escaping ([URL]) -> Void, onDelete: @escaping (URL) -> Void) {
         self.photoURLs = photoURLs
@@ -901,20 +1278,16 @@ private struct GalleryPhotoDetailView: View {
         photoURLs.indices.contains(currentIndex) ? photoURLs[currentIndex] : initialURL
     }
 
-    private var currentPiPRegion: CGRect? {
-        cam.archivedPiPRegion(for: currentURL)
-    }
+    private var currentPiPRegion: CGRect? { cachedPiPRegion }
 
-    private var currentLiveMovieURL: URL? {
-        cam.archivedLiveMovieURL(for: currentURL)
-    }
+    private var currentLiveMovieURL: URL? { cachedLiveMovieURL }
 
     private var currentDisplayedURL: URL {
         if showingPrimaryOriginal {
-            return cam.archivedPrimaryPreviewURL(for: currentURL) ?? currentURL
+            return cachedPrimaryURL ?? currentURL
         }
         if showingSubwindow {
-            return cam.archivedSecondaryPreviewURL(for: currentURL) ?? currentURL
+            return cachedSecondaryURL ?? currentURL
         }
         return currentURL
     }
@@ -967,13 +1340,25 @@ private struct GalleryPhotoDetailView: View {
                     }
                 }
                 .contentShape(Rectangle())
+                .offset(x: swipeOffset)
                 .simultaneousGesture(
-                    DragGesture(minimumDistance: 36, coordinateSpace: .local)
+                    DragGesture(minimumDistance: 18, coordinateSpace: .local)
+                        .onChanged { value in
+                            guard !cropSelectMode, zoom <= 1.02 else { return }
+                            let dx = value.translation.width
+                            let dy = value.translation.height
+                            if abs(dx) > abs(dy) * 1.2 {
+                                swipeOffset = dx * 0.85
+                            }
+                        }
                         .onEnded { value in
                             guard !cropSelectMode else { return }
                             let dx = value.translation.width
                             let dy = value.translation.height
-                            guard abs(dx) >= 60, abs(dx) > abs(dy) * 1.25 else { return }
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                                swipeOffset = 0
+                            }
+                            guard abs(dx) >= 54, abs(dx) > abs(dy) * 1.25 else { return }
                             movePhoto(by: dx < 0 ? 1 : -1)
                         }
                 )
@@ -1106,7 +1491,7 @@ private struct GalleryPhotoDetailView: View {
                     toggleLivePlayback()
                 }
             }
-            if primaryImage != nil {
+            if cachedPrimaryURL != nil || primaryImage != nil {
                 toolbarButton(icon: "camera", active: showingPrimaryOriginal, label: "主摄原图") {
                     showingPrimaryOriginal.toggle()
                     showingSubwindow = false
@@ -1114,14 +1499,28 @@ private struct GalleryPhotoDetailView: View {
                     showingLiveMotion = false
                     zoom = 1
                     pinchStartZoom = 1
+                    if showingPrimaryOriginal, primaryImage == nil, let url = cachedPrimaryURL {
+                        Task { @MainActor in
+                            let loaded = await GalleryImageLoader.load(url, maxPixel: GalleryImageLoader.detailMaxPixel)
+                            if !Task.isCancelled, self.cachedPrimaryURL == url { self.primaryImage = loaded }
+                        }
+                    }
                 }
             }
-            if secondaryImage != nil || currentPiPRegion != nil {
+            if cachedSecondaryURL != nil || currentPiPRegion != nil || secondaryImage != nil {
                 toolbarButton(icon: "camera.aperture", active: showingSubwindow, label: "副摄原图") {
                     if showingSubwindow {
                         showingSubwindow = false
                     } else {
                         showSecondaryPreview()
+                        if secondaryImage == nil, let url = cachedSecondaryURL {
+                            Task { @MainActor in
+                                let loaded = await GalleryImageLoader.load(url, maxPixel: GalleryImageLoader.detailMaxPixel)
+                                if !Task.isCancelled, self.cachedSecondaryURL == url, self.showingSubwindow {
+                                    self.secondaryImage = loaded
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1524,29 +1923,58 @@ private struct GalleryPhotoDetailView: View {
         pinchStartZoom = 1
         cropSelectMode = false
         cropRectNorm = nil
+        swipeOffset = 0
 
         let requestedURL = currentURL
-        let primaryURL = cam.archivedPrimaryPreviewURL(for: requestedURL)
-        let secondaryURL = cam.archivedSecondaryPreviewURL(for: requestedURL)
-        let liveMovieURL = cam.archivedLiveMovieURL(for: requestedURL)
-        let loadedMain = await GalleryImageLoader.load(requestedURL, maxPixel: 4096)
+
+        // Sidecar metadata read once per photo switch (cached, never inside body evaluation).
+        cachedPiPRegion = cam.archivedPiPRegion(for: requestedURL)
+        cachedLiveMovieURL = cam.archivedLiveMovieURL(for: requestedURL)
+        cachedPrimaryURL = cam.archivedPrimaryPreviewURL(for: requestedURL)
+        cachedSecondaryURL = cam.archivedSecondaryPreviewURL(for: requestedURL)
+        let liveMovieURL = cachedLiveMovieURL
+
+        let loadedMain = await GalleryImageLoader.load(requestedURL, maxPixel: GalleryImageLoader.detailMaxPixel)
         guard !Task.isCancelled, requestedURL.path == currentURL.path else { return }
         image = loadedMain
         loadFailed = loadedMain == nil
-        if let primaryURL {
-            primaryImage = await GalleryImageLoader.load(primaryURL, maxPixel: 4096)
-            guard !Task.isCancelled, requestedURL.path == currentURL.path else { return }
-        }
-        if let secondaryURL {
-            let loadedSecondary = await GalleryImageLoader.load(secondaryURL, maxPixel: 4096)
-            guard !Task.isCancelled, requestedURL.path == currentURL.path else { return }
-            secondaryImage = loadedSecondary
-        }
+
         if let liveMovieURL {
             let player = AVPlayer(url: liveMovieURL)
             player.actionAtItemEnd = .pause
             livePlayer = player
         }
+
+        // Decode primary & secondary originals concurrently (cancellable on swipe-away).
+        let primaryURL = cachedPrimaryURL
+        let secondaryURL = cachedSecondaryURL
+        async let primaryTask: UIImage? = Self.loadOptional(primaryURL)
+        async let secondaryTask: UIImage? = Self.loadOptional(secondaryURL)
+        let loadedPrimary = await primaryTask
+        if !Task.isCancelled, requestedURL.path == currentURL.path {
+            primaryImage = loadedPrimary
+        }
+        let loadedSecondary = await secondaryTask
+        if !Task.isCancelled, requestedURL.path == currentURL.path {
+            secondaryImage = loadedSecondary
+        }
+
+        // Prefetch neighbors so swiping to the next photo hits NSCache immediately.
+        let neighbors = photoURLs
+        let centerIndex = currentIndex
+        Task.detached(priority: .utility) {
+            for offset in [-1, 1, 2] {
+                if Task.isCancelled { break }
+                let idx = centerIndex + offset
+                guard neighbors.indices.contains(idx) else { continue }
+                _ = await GalleryImageLoader.load(neighbors[idx], maxPixel: GalleryImageLoader.detailMaxPixel)
+            }
+        }
+    }
+
+    private nonisolated static func loadOptional(_ url: URL?) async -> UIImage? {
+        guard let url else { return nil }
+        return await GalleryImageLoader.load(url, maxPixel: GalleryImageLoader.detailMaxPixel)
     }
 
     private func toggleLivePlayback() {

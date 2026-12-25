@@ -853,7 +853,7 @@ private struct ControlCenterHubGrid: View {
         case .pageSettings:
             return HubActionPresentation(
                 icon: PanelTab.settings.icon, title: "设置", shortTitle: "设置",
-                subtitle: "\(cam.cfg.resolution.rawValue) · \(cam.cfg.fps) fps",
+                subtitle: "\(cam.resolutionStatusText) · \(cam.cfg.fps) fps",
                 isActive: false, tint: .white, disabled: false
             )
         }
@@ -1171,7 +1171,7 @@ private struct SettingsHubPage: View {
 
     private func detail(for page: PanelTab) -> String {
         switch page {
-        case .settingsCapture: return "\(cam.cfg.resolution.rawValue) · \(cam.cfg.fps)fps"
+        case .settingsCapture: return "\(cam.cfg.resolution.displayTitle) · \(cam.cfg.fps)fps"
         case .sound: return cueSoundsEnabled ? "开启" : "关闭"
         case .interaction: return hapticsEnabled ? "开启" : "关闭"
         case .quickBar: return "自定义"
@@ -1244,7 +1244,10 @@ private struct SettingsCapturePage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            NativeSettingsSection("拍摄") {
+            NativeSettingsSection(
+                "拍摄",
+                footer: "录像分辨率独立控制视频流；拍照像素直接调用传感器照片尺寸，满像素档输出传感器最大原图。帧率选项随分辨率硬件能力匹配。"
+            ) {
                 NativeSettingsPickerRow(
                     title: "画幅",
                     options: CanvasAspect.allCases.map { (value: $0, label: $0.rawValue) },
@@ -1256,14 +1259,22 @@ private struct SettingsCapturePage: View {
                     )
                 )
                 NativeSettingsPickerRow(
-                    title: "分辨率",
-                    options: ResolutionOption.allCases.map { (value: $0, label: $0.rawValue) },
+                    title: "录像分辨率",
+                    options: ResolutionOption.allCases.map { (value: $0, label: $0.displayTitle) },
                     selection: $cam.cfg.resolution,
                     disabled: cam.isRecording
                 )
                 NativeSettingsPickerRow(
+                    title: "拍照像素",
+                    options: PhotoResolutionOption.allCases.enumerated().map { index, option in
+                        (value: option, label: index < cam.photoTierLabels.count ? cam.photoTierLabels[index] : option.shortTitle)
+                    },
+                    selection: $cam.cfg.photoResolution,
+                    disabled: cam.isRecording
+                )
+                NativeSettingsPickerRow(
                     title: "帧率",
-                    options: [(value: 30, label: "30 fps"), (value: 60, label: "60 fps"), (value: 120, label: "120 fps")],
+                    options: ([30, 60, 120].filter { cam.supportedFPSRates.contains($0) }).map { (value: $0, label: "\($0) fps") },
                     selection: $cam.cfg.fps,
                     disabled: cam.isRecording
                 )
@@ -1316,6 +1327,7 @@ private struct SettingsCapturePage: View {
             .onChange(of: cam.cfg.aspect) { _, _ in HapticFeedback.play(.selection) }
             .onChange(of: cam.cfg.resolution) { _, _ in HapticFeedback.play(.selection) }
             .onChange(of: cam.cfg.fps) { _, _ in HapticFeedback.play(.selection) }
+            .onChange(of: cam.cfg.photoResolution) { _, _ in HapticFeedback.play(.selection) }
         }
         .padding(.bottom, 8)
     }
@@ -2539,20 +2551,29 @@ struct QuickParamsTab: View {
                           valueText: String(format: "%.1f×", Double(cam.displayZoom(slot: i))),
                           formatValue: { String(format: "%.1f×", $0) })
         case .resolution:
-            HStack {
-                Text("分辨率").font(.system(size: 13, weight: .semibold))
-                Picker("分辨率", selection: $cam.cfg.resolution) {
-                    ForEach(ResolutionOption.allCases) { option in Text(option.rawValue).tag(option) }
+            VStack(spacing: 10) {
+                HStack {
+                    Text("录像").font(.system(size: 13, weight: .semibold))
+                    Picker("录像分辨率", selection: $cam.cfg.resolution) {
+                        ForEach(ResolutionOption.allCases) { option in Text(option.displayTitle).tag(option) }
+                    }
+                    .pickerStyle(.segmented).disabled(cam.isRecording)
                 }
-                .pickerStyle(.segmented).disabled(cam.isRecording)
+                HStack {
+                    Text("拍照").font(.system(size: 13, weight: .semibold))
+                    Picker("拍照像素", selection: $cam.cfg.photoResolution) {
+                        ForEach(PhotoResolutionOption.allCases) { option in Text(option.shortTitle).tag(option) }
+                    }
+                    .pickerStyle(.segmented).disabled(cam.isRecording)
+                }
             }
         case .frameRate:
             HStack {
                 Text("帧率").font(.system(size: 13, weight: .semibold))
                 Picker("帧率", selection: $cam.cfg.fps) {
-                    Text("30 fps").tag(30)
-                    Text("60 fps").tag(60)
-                    Text("120 fps").tag(120)
+                    ForEach([30, 60, 120].filter { cam.supportedFPSRates.contains($0) }, id: \.self) { rate in
+                        Text("\(rate) fps").tag(rate)
+                    }
                 }
                 .pickerStyle(.segmented).disabled(cam.isRecording)
             }

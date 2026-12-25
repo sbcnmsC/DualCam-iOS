@@ -57,6 +57,35 @@ enum ResolutionOption: String, CaseIterable, Identifiable, Codable {
     case p1080 = "1080p"
     case maximum = "最高"
     var id: String { rawValue }
+
+    // ResolutionTier v45: clear video tier titles while keeping rawValue stable for saved configs & link sync.
+    var displayTitle: String {
+        switch self {
+        case .p720: return "720p"
+        case .p1080: return "1080p"
+        case .maximum: return "4K"
+        }
+    }
+}
+
+/// 静态照片输出像素档位（独立于录像分辨率）。
+/// standard ≈ 12MP（快拍/连拍/实况），high ≈ 24MP（Pro 原相机默认高清，硬件不支持 24MP 时回退 12MP），ultra = 传感器满像素（最高 48MP）。
+enum PhotoResolutionOption: String, CaseIterable, Identifiable, Codable {
+    case standard = "标准"
+    case high = "高清"
+    case ultra = "满像素"
+
+    var id: String { rawValue }
+    var shortTitle: String { rawValue }
+
+    /// Target still pixel area for the fallback canvas scaler; nil = sensor maximum without downscale.
+    var stillPixelTarget: CGFloat? {
+        switch self {
+        case .standard: return 12_200_000
+        case .high: return 24_500_000
+        case .ultra: return nil
+        }
+    }
 }
 
 enum CaptureMode: String {
@@ -187,6 +216,7 @@ struct Config: Equatable, Codable {
     // 采集
     // IQMax v42: native 30fps 4K default and standard video stabilization
     var resolution: ResolutionOption = .maximum
+    var photoResolution: PhotoResolutionOption = .high
     var fps = 30
     var outputMode: OutputMode = .composite
     var livePhoto = false
@@ -194,6 +224,73 @@ struct Config: Equatable, Codable {
     var lowLight = false
     var stabilization = true   // 与系统原相机一致：默认开启标准录像防抖（可在设置中切换）
     var showGrid = true
+}
+
+extension Config {
+    private enum CodingKeys: String, CodingKey {
+        case layout, swapped, aspect, freeAspect, pipCenter, pipWidth, pipRatio, pipShape
+        case pipCorner, pipBorder, pipOpacity, pipSnap, splitRatio, mirrorFront, filter, filterIntensity
+        case resolution, photoResolution, fps, outputMode, livePhoto, liveMotion, lowLight, stabilization, showGrid
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init()
+        layout = (try? c.decode(LayoutMode.self, forKey: .layout)) ?? layout
+        swapped = (try? c.decode(Bool.self, forKey: .swapped)) ?? swapped
+        aspect = (try? c.decode(CanvasAspect.self, forKey: .aspect)) ?? aspect
+        freeAspect = (try? c.decode(CGFloat.self, forKey: .freeAspect)) ?? freeAspect
+        pipCenter = (try? c.decode(CGPoint.self, forKey: .pipCenter)) ?? pipCenter
+        pipWidth = (try? c.decode(CGFloat.self, forKey: .pipWidth)) ?? pipWidth
+        pipRatio = (try? c.decode(PiPRatio.self, forKey: .pipRatio)) ?? pipRatio
+        pipShape = (try? c.decode(PiPShape.self, forKey: .pipShape)) ?? pipShape
+        pipCorner = (try? c.decode(CGFloat.self, forKey: .pipCorner)) ?? pipCorner
+        pipBorder = (try? c.decode(CGFloat.self, forKey: .pipBorder)) ?? pipBorder
+        pipOpacity = (try? c.decode(CGFloat.self, forKey: .pipOpacity)) ?? pipOpacity
+        pipSnap = (try? c.decode(Bool.self, forKey: .pipSnap)) ?? pipSnap
+        splitRatio = (try? c.decode(CGFloat.self, forKey: .splitRatio)) ?? splitRatio
+        mirrorFront = (try? c.decode(Bool.self, forKey: .mirrorFront)) ?? mirrorFront
+        filter = (try? c.decode(FilterKind.self, forKey: .filter)) ?? filter
+        filterIntensity = (try? c.decode(CGFloat.self, forKey: .filterIntensity)) ?? filterIntensity
+        resolution = (try? c.decode(ResolutionOption.self, forKey: .resolution)) ?? resolution
+        photoResolution = (try? c.decode(PhotoResolutionOption.self, forKey: .photoResolution)) ?? photoResolution
+        fps = (try? c.decode(Int.self, forKey: .fps)) ?? fps
+        outputMode = (try? c.decode(OutputMode.self, forKey: .outputMode)) ?? outputMode
+        livePhoto = (try? c.decode(Bool.self, forKey: .livePhoto)) ?? livePhoto
+        liveMotion = (try? c.decode(LiveMotionSource.self, forKey: .liveMotion)) ?? liveMotion
+        lowLight = (try? c.decode(Bool.self, forKey: .lowLight)) ?? lowLight
+        stabilization = (try? c.decode(Bool.self, forKey: .stabilization)) ?? stabilization
+        showGrid = (try? c.decode(Bool.self, forKey: .showGrid)) ?? showGrid
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(layout, forKey: .layout)
+        try c.encode(swapped, forKey: .swapped)
+        try c.encode(aspect, forKey: .aspect)
+        try c.encode(freeAspect, forKey: .freeAspect)
+        try c.encode(pipCenter, forKey: .pipCenter)
+        try c.encode(pipWidth, forKey: .pipWidth)
+        try c.encode(pipRatio, forKey: .pipRatio)
+        try c.encode(pipShape, forKey: .pipShape)
+        try c.encode(pipCorner, forKey: .pipCorner)
+        try c.encode(pipBorder, forKey: .pipBorder)
+        try c.encode(pipOpacity, forKey: .pipOpacity)
+        try c.encode(pipSnap, forKey: .pipSnap)
+        try c.encode(splitRatio, forKey: .splitRatio)
+        try c.encode(mirrorFront, forKey: .mirrorFront)
+        try c.encode(filter, forKey: .filter)
+        try c.encode(filterIntensity, forKey: .filterIntensity)
+        try c.encode(resolution, forKey: .resolution)
+        try c.encode(photoResolution, forKey: .photoResolution)
+        try c.encode(fps, forKey: .fps)
+        try c.encode(outputMode, forKey: .outputMode)
+        try c.encode(livePhoto, forKey: .livePhoto)
+        try c.encode(liveMotion, forKey: .liveMotion)
+        try c.encode(lowLight, forKey: .lowLight)
+        try c.encode(stabilization, forKey: .stabilization)
+        try c.encode(showGrid, forKey: .showGrid)
+    }
 }
 
 /// 每个镜头（A / B 两个槽位）各自记住的参数。

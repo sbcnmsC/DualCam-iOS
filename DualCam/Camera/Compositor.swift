@@ -12,7 +12,7 @@ enum Compositor {
     // IQMax v42: aspect-inscribed canvas inside oriented source pixels (never upscales, true 4K)
     static func canvasSize(aspect: CanvasAspect, resolution: ResolutionOption, sourceWidth: CGFloat,
                            aspectRatio: CGFloat? = nil, forStill: Bool = false,
-                           sourceHeight: CGFloat? = nil) -> CGSize {
+                           sourceHeight: CGFloat? = nil, photoPixels: CGFloat? = nil) -> CGSize {
         let ratio = max(aspectRatio ?? aspect.value, 0.1)
         if let sourceHeight, sourceWidth >= 360, sourceHeight >= 360 {
             // Oriented source pixel dimensions (width along canvas X, height along canvas Y).
@@ -38,6 +38,11 @@ enum Compositor {
                     outW *= scale
                     outH *= scale
                 }
+            } else if let photoPixels, outW * outH > 0 {
+                // ResolutionTier v45: fallback still canvas respects photo tier area (never upscales).
+                let scale = min(1, (photoPixels / (outW * outH)).squareRoot())
+                outW *= scale
+                outH *= scale
             }
             let w = max(2, floor(outW / 2) * 2)
             let h = max(2, floor(outH / 2) * 2)
@@ -58,6 +63,9 @@ enum Compositor {
                 let widthLimit: CGFloat = ratio > 1.2 ? 3840 : 2160
                 w = min(max(sourceWidth, 720), widthLimit)
             }
+        }
+        if forStill, let photoPixels, ratio > 0 {
+            w = min(w, (photoPixels * ratio).squareRoot())
         }
         if sourceWidth >= 360 { w = min(w, sourceWidth) }
         w = floor(w / 2) * 2
