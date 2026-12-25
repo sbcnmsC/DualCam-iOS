@@ -380,6 +380,8 @@ final class CameraManager: NSObject, ObservableObject {
     /// must not change the pixel-buffer dimensions expected by AVAssetWriter.
     private var recordingCanvasSize: CGSize? = nil
     private var rawRecorders: [VideoRecorder?] = [nil, nil]
+    // LensGlassDetail v58: shared group id & config snapshot for all writers of one recording (recLock-protected).
+    private var recordingGroupContext: (groupID: String, config: Config)? = nil
     // 实况照片的配套短视频（同样用 recLock 保护）
     private var liveComposite: VideoRecorder?
     private var liveRaw: [VideoRecorder?] = [nil, nil]
@@ -2427,15 +2429,18 @@ final class CameraManager: NSObject, ObservableObject {
                     }
 
                     var singleOriginalDatas: [Data] = []
+                    var singleOriginalRoles: [String] = []
                     if captureConfig.outputMode.savesOriginal {
                         let originalSlots = isDualLayout ? [0, 1] : [primarySlot]
                         for slot in originalSlots {
                             if let photo = highResolutionPhotos[slot] {
                                 datas.append(photo)
                                 singleOriginalDatas.append(photo)
+                                singleOriginalRoles.append(slot == primarySlot ? "main" : "sub")
                             } else if let frame = fallbackForSlot(slot) {
                                 datas.append(frame)
                                 singleOriginalDatas.append(frame)
+                                singleOriginalRoles.append(slot == primarySlot ? "main" : "sub")
                             }
                         }
                     }
@@ -2471,12 +2476,19 @@ final class CameraManager: NSObject, ObservableObject {
                     }
 
                     if isDualLayout {
+                        // LensGlassDetail v58: dual originals are also kept in the in-app gallery and
+                        // linked with the composite so 主摄 / 副摄 can be viewed inside one item.
+                        let photoGroupID = UUID().uuidString
                         self.saveCompositeArchive(
                             compositeDatas,
                             config: captureConfig,
                             primaryImages: compositePrimaryDatas,
-                            secondaryImages: compositeSecondaryDatas
+                            secondaryImages: compositeSecondaryDatas,
+                            groupID: photoGroupID
                         )
+                        if !singleOriginalDatas.isEmpty {
+                            self.archiveSinglePhotos(singleOriginalDatas, roles: singleOriginalRoles, groupID: photoGroupID)
+                        }
                     } else {
                         let singleToArchive = captureConfig.outputMode.savesComposite
                             ? (datas.isEmpty ? singleOriginalDatas : datas)
@@ -3601,6 +3613,33 @@ final class CameraManager: NSObject, ObservableObject {
         return FileManager.default.fileExists(atPath: candidate.path) ? candidate : nil
     }
 
+    // LensGlassDetail v58: capture-group sidecars for unified 合成 / 主摄 / 副摄 browsing.
+    private func archiveLinkSidecarURL(for mediaURL: URL) -> URL {
+        URL(fileURLWithPath: mediaURL.path + ".link.json")
+    }
+
+    private func writeArchiveLink(role: String, kind: String, groupID: String, for mediaURL: URL) {
+        let link = ArchiveMediaLink(
+            groupID: groupID,
+            role: role,
+            kind: kind,
+            createdAt: Date().timeIntervalSince1970
+        )
+        if let data = try? JSONEncoder().encode(link) {
+            try? data.write(to: archiveLinkSidecarURL(for: mediaURL), options: .atomic)
+        }
+    }
+
+    private func removeArchiveLink(for mediaURL: URL) {
+        try? FileManager.default.removeItem(at: archiveLinkSidecarURL(for: mediaURL))
+    }
+
+    /// Reads the capture-group sidecar for an archived photo or video (nil when standalone).
+    func archivedMediaLink(for mediaURL: URL) -> ArchiveMediaLink? {
+        guard let data = try? Data(contentsOf: archiveLinkSidecarURL(for: mediaURL)) else { return nil }
+        return try? JSONDecoder().decode(ArchiveMediaLink.self, from: data)
+    }
+
     /// Archive bookkeeping (file writes + the filename list in UserDefaults) all runs on this serial
     /// queue. Saves arrive from the video queue, the Photos callback and the burst path at once;
     /// unsynchronised read-modify-write of the list would lose entries and leave orphan files.
@@ -3627,7 +3666,8 @@ final class CameraManager: NSObject, ObservableObject {
                                   self.archiveLayoutURL(for: url),
                                   self.archivePrimaryURL(for: url),
                                   self.archiveSecondaryURL(for: url),
-                                  self.archiveLiveMovieURL(for: url)] {
+                                  self.archiveLiveMovieURL(for: url),
+                                  self.archiveLinkSidecarURL(for: url)] {
                         try? FileManager.default.removeItem(at: stale)
                     }
                     changed = true
@@ -3689,7 +3729,7 @@ final class CameraManager: NSObject, ObservableObject {
         FileManager.default.fileExists(atPath: path)
     }
 
-    private func archiveSinglePhotos(_ datas: [Data], liveMovies: [Data?] = []) {
+    private func archiveSinglePhotos(_ datas: [Data], liveMovies: [Data?] = [], roles: [String] = [], groupID: String? = nil) {
         guard !datas.isEmpty else { return }
         let directory = gallerySingleArchiveDirectory
         let key = gallerySingleArchiveKey
@@ -3707,6 +3747,10 @@ final class CameraManager: NSObject, ObservableObject {
                     let movURL = dest.deletingPathExtension().appendingPathExtension("live.mov")
                     try? movieData.write(to: movURL, options: .atomic)
                 }
+                if let groupID = groupID {
+                    let role = roles.indices.contains(index) ? roles[index] : "main"
+                    self.writeArchiveLink(role: role, kind: "photo", groupID: groupID, for: dest)
+                }
                 newNames.append(filename)
             }
             names = newNames + names
@@ -3717,6 +3761,7 @@ final class CameraManager: NSObject, ObservableObject {
                     let url = directory.appendingPathComponent(name)
                     try? FileManager.default.removeItem(at: url)
                     try? FileManager.default.removeItem(at: url.deletingPathExtension().appendingPathExtension("live.mov"))
+                    self.removeArchiveLink(for: url)
                 }
                 names = Array(names.prefix(limit))
             }
@@ -3728,38 +3773,7 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    /// Clones (APFS copy-on-write) the recorded MOV into the in-app video archive immediately,
-    /// before Photos permission callbacks can delete the temporary file. Never loses footage.
-    private func archiveVideoToGallery(_ url: URL) -> URL? {
-        let directory = galleryVideoArchiveDirectory
-        let filename = UUID().uuidString + ".mov"
-        let dest = directory.appendingPathComponent(filename)
-        do {
-            try prepareArchiveDirectory(directory)
-            try FileManager.default.copyItem(at: url, to: dest)
-        } catch {
-            return nil
-        }
-        let key = galleryVideoArchiveKey
-        archiveQueue.async { [weak self] in
-            guard let self else { return }
-            var names = UserDefaults.standard.stringArray(forKey: key) ?? []
-            names.insert(filename, at: 0)
-            let limit = Self.maxArchivedPhotos
-            if names.count > limit {
-                for old in names.dropFirst(limit) {
-                    try? FileManager.default.removeItem(at: directory.appendingPathComponent(old))
-                }
-                names = Array(names.prefix(limit))
-            }
-            UserDefaults.standard.set(names, forKey: key)
-            let urls = names.map { directory.appendingPathComponent($0) }
-            DispatchQueue.main.async {
-                self.galleryVideoURLs = urls
-            }
-        }
-        return dest
-    }
+    // LensGlassDetail v58: batch video archiving lives in saveRecordedVideoGroup below.
 
     private func updateThumbFromVideo(_ url: URL) {
         let gen = AVAssetImageGenerator(asset: AVURLAsset(url: url))
@@ -3783,6 +3797,7 @@ final class CameraManager: NSObject, ObservableObject {
             for url in urls where url.deletingLastPathComponent().standardizedFileURL.path == directory {
                 try? FileManager.default.removeItem(at: url)
                 try? FileManager.default.removeItem(at: url.deletingPathExtension().appendingPathExtension("live.mov"))
+                self.removeArchiveLink(for: url)
             }
             names.removeAll { removeSet.contains($0) }
             UserDefaults.standard.set(names, forKey: key)
@@ -3803,6 +3818,7 @@ final class CameraManager: NSObject, ObservableObject {
             let removeSet = Set(urls.map(\.lastPathComponent))
             for url in urls where url.deletingLastPathComponent().standardizedFileURL.path == directory {
                 try? FileManager.default.removeItem(at: url)
+                self.removeArchiveLink(for: url)
             }
             names.removeAll { removeSet.contains($0) }
             UserDefaults.standard.set(names, forKey: key)
@@ -3843,7 +3859,8 @@ final class CameraManager: NSObject, ObservableObject {
         config: Config? = nil,
         primaryImages: [Data?] = [],
         secondaryImages: [Data?] = [],
-        liveMovies: [URL?] = []
+        liveMovies: [URL?] = [],
+        groupID: String? = nil
     ) {
         guard !images.isEmpty else { return }
         // PhotoSpeed v25: the archive is exclusively the dual-camera gallery. Single-camera
@@ -3904,6 +3921,9 @@ final class CameraManager: NSObject, ObservableObject {
                     if liveMovieData.indices.contains(index), let motionData = liveMovieData[index] {
                         try? motionData.write(to: self.archiveLiveMovieURL(for: photoURL), options: .atomic)
                     }
+                    if let groupID = groupID {
+                        self.writeArchiveLink(role: "composite", kind: "photo", groupID: groupID, for: photoURL)
+                    }
                 }
             } catch {
                 // e.g. the disk filled up part-way through a burst. Still register everything that
@@ -3923,6 +3943,7 @@ final class CameraManager: NSObject, ObservableObject {
                 try? FileManager.default.removeItem(at: self.archivePrimaryURL(for: oldURL))
                 try? FileManager.default.removeItem(at: self.archiveSecondaryURL(for: oldURL))
                 try? FileManager.default.removeItem(at: self.archiveLiveMovieURL(for: oldURL))
+                self.removeArchiveLink(for: oldURL)
             }
             UserDefaults.standard.set(retained, forKey: self.compositeArchiveKey)
             DispatchQueue.main.async {
@@ -3949,6 +3970,7 @@ final class CameraManager: NSObject, ObservableObject {
                 try? FileManager.default.removeItem(at: self.archivePrimaryURL(for: url))
                 try? FileManager.default.removeItem(at: self.archiveSecondaryURL(for: url))
                 try? FileManager.default.removeItem(at: self.archiveLiveMovieURL(for: url))
+                self.removeArchiveLink(for: url)
             }
             let names = (UserDefaults.standard.stringArray(forKey: self.compositeArchiveKey) ?? [])
                 .filter { !removedNames.contains($0) }
@@ -3970,13 +3992,16 @@ final class CameraManager: NSObject, ObservableObject {
 
     private func saveLivePhotos(_ items: [SavedItem]) {
         guard !items.isEmpty else { return }
+        // LensGlassDetail v58: one capture session shares one groupID across composite and lens originals.
+        let groupID = UUID().uuidString
         let compositeItems = items.filter { $0.isComposite && $0.captureConfig.layout != .single }
         saveCompositeArchive(
             compositeItems.map { $0.photo },
             config: compositeItems.first?.captureConfig ?? cfg,
             primaryImages: compositeItems.map { $0.primaryPreviewData },
             secondaryImages: compositeItems.map { $0.secondaryPreviewData },
-            liveMovies: compositeItems.map { $0.movie }
+            liveMovies: compositeItems.map { $0.movie },
+            groupID: groupID
         )
         let singleItems = items.filter { !$0.isComposite || $0.captureConfig.layout == .single }
         if !singleItems.isEmpty {
@@ -3984,7 +4009,14 @@ final class CameraManager: NSObject, ObservableObject {
                 guard let movieURL = item.movie else { return nil }
                 return try? Data(contentsOf: movieURL)
             }
-            archiveSinglePhotos(singleItems.map { $0.photo }, liveMovies: movieSnapshots)
+            let dualRoles = singleItems.map { item -> String in
+                guard let slot = item.slot, item.captureConfig.layout != .single else { return "single" }
+                return slot == (item.captureConfig.swapped ? 1 : 0) ? "main" : "sub"
+            }
+            let hasDualOriginal = dualRoles.contains { $0 == "main" || $0 == "sub" }
+            let singleGroupID: String? = (hasDualOriginal && (!compositeItems.isEmpty || singleItems.count > 1)) ? groupID : nil
+            let singleRoles = singleGroupID != nil ? dualRoles : []
+            archiveSinglePhotos(singleItems.map { $0.photo }, liveMovies: movieSnapshots, roles: singleRoles, groupID: singleGroupID)
         }
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { [weak self] status in
             guard let self = self else { return }
@@ -4127,6 +4159,7 @@ final class CameraManager: NSObject, ObservableObject {
                 self.recordingCanvasSize = canvas
                 self.recorder = comp
                 self.rawRecorders = raws
+                self.recordingGroupContext = (groupID: UUID().uuidString, config: c)
                 self.recLock.unlock()
                 DispatchQueue.main.async {
                     HapticFeedback.play(.recordingStart)
@@ -4158,23 +4191,29 @@ final class CameraManager: NSObject, ObservableObject {
             self.recLock.lock()
             let rec = self.recorder
             let raws = self.rawRecorders
+            let ctx = self.recordingGroupContext
             self.recorder = nil
             self.recordingCanvasSize = nil
             self.rawRecorders = [nil, nil]
+            self.recordingGroupContext = nil
             self.recLock.unlock()
 
-            var all: [VideoRecorder] = []
-            if let r = rec { all.append(r) }
-            for r in raws { if let r = r { all.append(r) } }
+            // LensGlassDetail v58: fixed writer slots (0 = composite, 1 = slot0 raw, 2 = slot1 raw)
+            // so asynchronous finish callbacks never scramble 主摄 / 副摄 roles.
+            let box = MovieSlots(count: 3)
             let finishGroup = DispatchGroup()
-            for r in all {
+            if let rec = rec {
                 finishGroup.enter()
-                r.finish { url in
-                    if let url = url {
-                        self.saveVideo(url)
-                    } else {
-                        self.showToast("录像保存失败")
-                    }
+                rec.finish { url in
+                    box.set(0, url)
+                    finishGroup.leave()
+                }
+            }
+            for slot in 0..<2 {
+                guard raws.indices.contains(slot), let writer = raws[slot] else { continue }
+                finishGroup.enter()
+                writer.finish { url in
+                    box.set(slot + 1, url)
                     finishGroup.leave()
                 }
             }
@@ -4183,33 +4222,92 @@ final class CameraManager: NSObject, ObservableObject {
             finishGroup.notify(queue: .main) {
                 CaptureCuePlayer.shared.play(.recordingStop)
             }
+            finishGroup.notify(queue: .global(qos: .userInitiated)) {
+                let recConfig = ctx?.config ?? Config()
+                let mainSlot = recConfig.swapped ? 1 : 0
+                let groupID = ctx?.groupID ?? UUID().uuidString
+                var entries: [(url: URL, role: String)] = []
+                if let compURL = box.get(0), recConfig.outputMode.savesComposite {
+                    entries.append((compURL, "composite"))
+                }
+                if let mainRaw = box.get(mainSlot + 1) {
+                    entries.append((mainRaw, "main"))
+                }
+                if let subRaw = box.get((1 - mainSlot) + 1) {
+                    entries.append((subRaw, "sub"))
+                }
+                guard !entries.isEmpty else {
+                    self.showToast("录像保存失败")
+                    return
+                }
+                self.saveRecordedVideoGroup(entries, groupID: groupID)
+            }
         }
     }
 
-    private func saveVideo(_ url: URL) {
-        // GalleryUnified v39: always keep a local in-app copy first so recordings never vanish
-        // when Photos permission is denied or revoked.
-        let archivedCopy = archiveVideoToGallery(url)
-        PHPhotoLibrary.requestAuthorization(for: .addOnly) { [weak self] status in
-            guard let self = self else { return }
-            guard status == .authorized || status == .limited else {
-                if let archivedCopy {
-                    self.updateThumbFromVideo(archivedCopy)
-                    self.showToast("录像已存入相机内置相册")
-                } else {
-                    self.showToast("请在「设置」中允许保存到照片")
+    // LensGlassDetail v58: archives every stream of one recording on the serial archiveQueue with
+    // role/group sidecars, then exports all streams to system Photos in one atomic batch.
+    private func saveRecordedVideoGroup(_ entries: [(url: URL, role: String)], groupID: String) {
+        let directory = galleryVideoArchiveDirectory
+        let key = galleryVideoArchiveKey
+        archiveQueue.async { [weak self] in
+            guard let self else { return }
+            try? self.prepareArchiveDirectory(directory)
+            var newNames: [String] = []
+            for entry in entries {
+                let filename = UUID().uuidString + ".mov"
+                let dest = directory.appendingPathComponent(filename)
+                do {
+                    try FileManager.default.copyItem(at: entry.url, to: dest)
+                } catch {
+                    continue
                 }
-                try? FileManager.default.removeItem(at: url)
+                self.writeArchiveLink(role: entry.role, kind: "video", groupID: groupID, for: dest)
+                newNames.append(filename)
+            }
+
+            var names = UserDefaults.standard.stringArray(forKey: key) ?? []
+            names = newNames + names
+            let limit = Self.maxArchivedPhotos
+            if names.count > limit {
+                for old in names.dropFirst(limit) {
+                    let oldURL = directory.appendingPathComponent(old)
+                    try? FileManager.default.removeItem(at: oldURL)
+                    self.removeArchiveLink(for: oldURL)
+                }
+                names = Array(names.prefix(limit))
+            }
+            UserDefaults.standard.set(names, forKey: key)
+            let archivedURLs = names.map { directory.appendingPathComponent($0) }
+            DispatchQueue.main.async {
+                self.galleryVideoURLs = archivedURLs
+                if let newest = archivedURLs.first {
+                    self.updateThumbFromVideo(newest)
+                }
+            }
+
+            let batchCopies = newNames.map { directory.appendingPathComponent($0) }
+            let tempSources = entries.map { $0.url }
+            guard !batchCopies.isEmpty else {
+                for t in tempSources { try? FileManager.default.removeItem(at: t) }
+                self.showToast("录像保存失败")
                 return
             }
-            // Generate thumbnail from archived copy (never depends on Photos auth timing).
-            self.updateThumbFromVideo(archivedCopy ?? url)
-            PHPhotoLibrary.shared().performChanges({
-                PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
-            }, completionHandler: { ok, error in
-                try? FileManager.default.removeItem(at: url)
-                if !ok { self.showToast("已保留在相机相册：系统照片写入未完成") }
-            })
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+                guard status == .authorized || status == .limited else {
+                    for t in tempSources { try? FileManager.default.removeItem(at: t) }
+                    self.showToast("录像已存入相机内置相册")
+                    return
+                }
+                PHPhotoLibrary.shared().performChanges({
+                    for fileURL in batchCopies {
+                        PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: fileURL)
+                    }
+                }, completionHandler: { ok, _ in
+                    for t in tempSources { try? FileManager.default.removeItem(at: t) }
+                    if !ok { self.showToast("已保留在相机相册：系统照片写入未完成") }
+                })
+            }
         }
     }
 }
@@ -4334,6 +4432,14 @@ private struct ArchivedCompositeLayout: Codable {
     let y: Double?
     let width: Double?
     let height: Double?
+}
+
+/// LensGlassDetail v58: sidecar binding one capture session's composite and lens files together.
+struct ArchiveMediaLink: Codable, Sendable {
+    let groupID: String
+    let role: String
+    let kind: String
+    let createdAt: TimeInterval
 }
 
 /// 多个录制器的完成回调在不同线程，用它收集各自的输出文件。
