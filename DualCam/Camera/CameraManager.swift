@@ -1731,6 +1731,115 @@ final class CameraManager: NSObject, ObservableObject {
         applyZoom(slot)
     }
 
+    // LinearZoom v59: continuous linear zoom helpers for bottom focal-length bar.
+    /// Current lens local-digital linear bounds (equivalent x): local videoZoomFactor is in [1, maxZoom].
+    func linearZoomBounds(slot: Int) -> (min: CGFloat, max: CGFloat) {
+        let s = min(max(slot, 0), max(slotInfos.count - 1, 0))
+        guard slotInfos.indices.contains(s) else { return (0.5, 10) }
+        let base = max(slotInfos[s].baseMultiplier, 0.1)
+        let localMax = max(slotInfos[s].maxZoom, 1)
+        let lo = base
+        let hi = max(lo, min(base * localMax, 10))
+        return (lo, hi)
+    }
+
+    /// Optical comfort preview bounds on the active lens so dragging previews clean sensor crops.
+    func linearPreviewBounds(slot: Int) -> (min: CGFloat, max: CGFloat) {
+        let b = linearZoomBounds(slot: slot)
+        guard !combos.isEmpty, comboIndex < combos.count else { return b }
+        let spec = combos[comboIndex].a
+        switch spec {
+        case .backUltra:
+            let wideBase = lensBase[.backWide] ?? 1
+            return (b.min, max(b.min, min(wideBase * 0.96, b.max)))
+        case .backWide:
+            let teleBase = lensBase[.backTele] ?? 2
+            return (max(b.min, 1), max(b.min, min(teleBase * 0.97, b.max)))
+        default:
+            return b
+        }
+    }
+
+    func overallLinearZoomRange() -> (min: CGFloat, max: CGFloat) {
+        let values = zoomStops.map { $0.value }
+        let lo = max(values.min() ?? 0.5, 0.3)
+        return (lo, 10)
+    }
+
+    /// Real-time linear zoom on current physical lens without any session rebuild (30Hz coalesced writes).
+    func setLinearZoomLive(slot: Int, linearValue: CGFloat) {
+        let s = min(max(slot, 0), max(slotStates.count - 1, 0))
+        guard slotStates.indices.contains(s), slotInfos.indices.contains(s) else { return }
+        let bounds = linearPreviewBounds(slot: s)
+        let base = max(slotInfos[s].baseMultiplier, 0.1)
+        let clamped = min(max(linearValue, bounds.min), bounds.max)
+        setZoom(slot: s, factor: clamped / base)
+    }
+
+    /// Release commit: lands on exact linear zoom (never snaps arbitrary values back to 0.5/1/2/5).
+    /// Crosses physical lens at most once when outside current lens's optical comfort range, never while recording.
+    func commitLinearZoom(linearValue: CGFloat) {
+        let range = overallLinearZoomRange()
+        let target = min(max(linearValue, range.min), range.max)
+        let slot = 0
+        guard slotStates.indices.contains(slot), slotInfos.indices.contains(slot) else { return }
+
+        if isRecording {
+            let b = linearZoomBounds(slot: slot)
+            let base = max(slotInfos[slot].baseMultiplier, 0.1)
+            setZoom(slot: slot, factor: min(max(target, b.min), b.max) / base)
+            HapticFeedback.play(.zoom)
+            return
+        }
+
+        guard comboIndex < combos.count else {
+            let b = linearZoomBounds(slot: slot)
+            let base = max(slotInfos[slot].baseMultiplier, 0.1)
+            setZoom(slot: slot, factor: min(max(target, b.min), b.max) / base)
+            HapticFeedback.play(.zoom)
+            return
+        }
+        let currentSpec = combos[comboIndex].a
+        let pb = linearPreviewBounds(slot: slot)
+        if target >= pb.min - 0.005, target <= pb.max + 0.005 {
+            let b = linearZoomBounds(slot: slot)
+            let base = max(slotInfos[slot].baseMultiplier, 0.1)
+            setZoom(slot: slot, factor: min(max(target, b.min), b.max) / base)
+            HapticFeedback.play(.zoom)
+            return
+        }
+
+        let specsOrder: [LensSpec] = currentSpec == .front ? [.front] : [.backUltra, .backWide, .backTele]
+        var candidates: [(spec: LensSpec, base: CGFloat, localZoom: CGFloat)] = []
+        for spec in specsOrder {
+            let inCombos = combos.contains(where: { $0.a == spec })
+            guard spec == currentSpec || inCombos else { continue }
+            guard AVCaptureDevice.default(spec.deviceType, for: .video, position: spec.position) != nil else { continue }
+            let fallbackBase: CGFloat = spec == .backUltra ? 0.5 : (spec == .backTele ? 2.0 : (spec == .front ? max(slotInfos[slot].baseMultiplier, 0.5) : 1))
+            let base = max(lensBase[spec] ?? fallbackBase, 0.1)
+            let localZoom = max(target / base, 1)
+            candidates.append((spec: spec, base: base, localZoom: localZoom))
+        }
+        let under = candidates.filter { $0.base <= target + 0.02 }
+        let pool = under.isEmpty ? candidates : under
+        guard let best = pool.max(by: { $0.base < $1.base }) else {
+            let b = linearZoomBounds(slot: slot)
+            let base = max(slotInfos[slot].baseMultiplier, 0.1)
+            setZoom(slot: slot, factor: min(max(target, b.min), b.max) / base)
+            HapticFeedback.play(.zoom)
+            return
+        }
+        if best.spec == currentSpec {
+            let b = linearZoomBounds(slot: slot)
+            setZoom(slot: slot, factor: min(max(target, b.min), b.max) / best.base)
+            HapticFeedback.play(.zoom)
+            return
+        }
+        // selectStop switches combo.a once, sets exact mainState.zoom, preserves EXIF/WB/focus via rebuild(resetStates: false),
+        // and plays the zoom haptic itself.
+        selectStop(ZoomStop(value: target, spec: best.spec, zoom: best.localZoom))
+    }
+
     private func withDevice(_ slot: Int, _ body: @escaping (AVCaptureDevice) -> Void) {
         sessionQueue.async { [weak self] in
             guard let self = self, slot < self.devices.count, let d = self.devices[slot] else { return }

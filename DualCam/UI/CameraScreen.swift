@@ -2553,104 +2553,146 @@ struct ThumbnailButton: View {
     }
 }
 
-/// 焦段条：.5  1×  2  5。液态滑块实时跟随手指，松手后才切换镜头并回弹归位。
 // ZoomScrub v18: liquid lens
-struct ZoomChips: View { // ZoomScrub v22: direct-follow liquid lens
+// ZoomScrub v22: direct-follow liquid lens
+/// LinearZoomBar v59: bottom focal bar with real-time linear zoom on drag (keeps exact zoom on release)
+/// and instant preset jump on tap (.5 / 1x / 2 / 5).
+private struct LinearZoomLensBackground: View {
+    var body: some View {
+        if #available(iOS 26.0, *) {
+            Color.clear
+                .glassEffect(Glass.regular.interactive(), in: Capsule(style: .continuous))
+                .allowsHitTesting(false)
+        } else {
+            Capsule(style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay {
+                    Capsule(style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.8)
+                }
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+private struct LinearZoomBubbleBackground: View {
+    var body: some View {
+        if #available(iOS 26.0, *) {
+            Color.clear
+                .glassEffect(Glass.regular, in: Capsule(style: .continuous))
+                .allowsHitTesting(false)
+        } else {
+            Capsule(style: .continuous)
+                .fill(.ultraThinMaterial)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+struct ZoomChips: View {
     @EnvironmentObject private var cam: CameraManager
-    @State private var pressedIndex: Int? = nil
-    @State private var didCrossDragThreshold = false
-    // Liquid lens state. During the drag the blob is placed directly at the finger
-    // position with no implicit animation; only release springs onto the chosen stop.
+    @State private var touchedIndex: Int? = nil
     @State private var dragX: CGFloat? = nil
     @State private var dragStretch: CGFloat = 0
+    @State private var dragStartLinear: CGFloat = 1
+    @State private var linearAnchorX: CGFloat = 0
+    @State private var isLinearDragging = false
+    @State private var liveTargetLinear: CGFloat? = nil
+    @State private var activeDetent: CGFloat? = nil
+    @State private var lastSentLinear: CGFloat = -1
 
     private let slotSize: CGFloat = 48
     private let barPadding: CGFloat = 4
-    private let dragThreshold: CGFloat = 6
+    private let dragThreshold: CGFloat = 7
+    // Linear slope: ~31pt of horizontal finger travel = 1x magnification change (constant everywhere).
+    private let linearSensitivity: CGFloat = 0.032
+    private let detentRadius: CGFloat = 0.06
 
     var body: some View {
         let stops = cam.zoomStops
         let current = cam.displayZoom(slot: 0)
-        let active = activeIndex(stops: stops, current: current)
-        let highlighted = pressedIndex ?? active
-        let isDragging = dragX != nil
-        HStack(spacing: 0) {
-            ForEach(Array(stops.enumerated()), id: \.element.id) { index, stop in
-                let selected = index == highlighted
-                Text(selected
-                     ? selectedText(stop: stop, current: current, dragging: isDragging)
-                     : plainText(stop.value))
-                    .font(.system(size: selected ? 14 : 13, weight: .semibold))
-                    .foregroundStyle(selected ? Color.yellow : Color.white)
-                    .frame(width: slotSize, height: slotSize)
-                    .contentShape(Rectangle())
-            }
-        }
-        .padding(barPadding)
-        .background {
-            GeometryReader { geo in
-                let fallbackIndex = CGFloat(active ?? 0)
-                let restingX = barPadding + slotSize * (fallbackIndex + 0.5)
-                let blobX = dragX ?? restingX
-                let stretch = min(dragStretch, 9)
-                let blobWidth = slotSize - 5 + stretch
-                let blobHeight = slotSize - 5 - stretch * 0.42
-                ZStack {
-                    // Single light highlight layer over the native glass capsule. No backdrop blur,
-                    // shadow or gradient tint here, so per-frame motion stays glued to the finger.
-                    Capsule()
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    Color.white.opacity(0.32),
-                                    Color.white.opacity(0.08),
-                                    Color.white.opacity(0.22)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                    Capsule()
-                        .stroke(Color.white.opacity(0.55), lineWidth: 0.8)
+        let shownZoom = liveTargetLinear ?? current
+        let active = activeIndex(stops: stops, current: shownZoom)
+        let highlighted = isLinearDragging ? active : (touchedIndex ?? active)
+
+        return ZStack {
+            HStack(spacing: 0) {
+                ForEach(Array(stops.enumerated()), id: \.element.id) { index, stop in
+                    let selected = index == highlighted
+                    Text(selected ? selectedText(current: shownZoom) : plainText(stop.value))
+                        .font(.system(size: selected ? 14 : 13, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(selected ? Color.yellow : Color.white.opacity(0.88))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .frame(width: slotSize, height: slotSize)
+                        .contentShape(Rectangle())
                 }
-                .frame(width: blobWidth, height: blobHeight)
-                .scaleEffect(y: isDragging ? 0.97 : 1)
-                .position(x: blobX, y: geo.size.height / 2)
-                // While dragging: no animation, so the lens renders on the exact touch point.
-                // On release dragX becomes nil and this spring pulls it onto the chosen stop.
-                .animation(
-                    isDragging ? nil : Animation.spring(response: 0.32, dampingFraction: 0.72),
-                    value: blobX
-                )
-                .animation(
-                    isDragging ? nil : Animation.spring(response: 0.28, dampingFraction: 0.72),
-                    value: dragStretch
-                )
+            }
+            .padding(barPadding)
+            .background {
+                GeometryReader { geo in
+                    let fallbackIndex = CGFloat(active ?? 0)
+                    let restingX = barPadding + slotSize * (fallbackIndex + 0.5)
+                    let blobX = dragX ?? restingX
+                    let stretch = isLinearDragging ? min(dragStretch, 8) : 0
+                    let blobWidth = slotSize - 5 + stretch
+                    let blobHeight = slotSize - 5 - stretch * 0.42
+                    LinearZoomLensBackground()
+                        .frame(width: blobWidth, height: blobHeight)
+                        .position(x: blobX, y: geo.size.height / 2)
+                        .animation(
+                            isLinearDragging ? nil : Animation.spring(response: 0.3, dampingFraction: 0.78),
+                            value: blobX
+                        )
+                        .animation(
+                            isLinearDragging ? nil : Animation.spring(response: 0.26, dampingFraction: 0.78),
+                            value: blobWidth
+                        )
+                }
+            }
+            .liquidGlassCapsule(prominence: 1.0)
+            .contentShape(Capsule())
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                    .onChanged { value in handleChanged(value, stops: stops) }
+                    .onEnded { value in handleEnded(value, stops: stops) }
+            )
+            .opacity(stops.isEmpty ? 0 : 1)
+            .allowsHitTesting(!stops.isEmpty)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("焦距线性变焦")
+            .accessibilityValue(selectedText(current: shownZoom))
+            .accessibilityHint("左右滑动连续线性变焦，轻点切换预设焦段")
+            .accessibilityAdjustableAction { direction in
+                guard !stops.isEmpty else { return }
+                let step: CGFloat = 0.2
+                let next: CGFloat
+                switch direction {
+                case .increment: next = current + step
+                case .decrement: next = current - step
+                @unknown default: return
+                }
+                cam.commitLinearZoom(next)
+            }
+
+            if isLinearDragging, let target = liveTargetLinear {
+                Text(selectedText(current: target))
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.yellow)
+                    .padding(.horizontal, 14)
+                    .frame(height: 30)
+                    .background {
+                        LinearZoomBubbleBackground()
+                    }
+                    .environment(\.liquidGlassIsNested, false)
+                    .allowsHitTesting(false)
+                    .offset(y: -slotSize - 16)
+                    .transition(.opacity)
             }
         }
-        .liquidGlassCapsule(prominence: 1.0)
-        .contentShape(Capsule())
-        .highPriorityGesture(
-            DragGesture(minimumDistance: 0, coordinateSpace: .local)
-                .onChanged { value in handleChanged(value, stops: stops) }
-                .onEnded { value in handleEnded(value, stops: stops) }
-        )
-        .opacity(cam.isRecording ? 0.45 : (stops.isEmpty ? 0 : 1))
-        .allowsHitTesting(!cam.isRecording && !stops.isEmpty)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("焦距")
-        .accessibilityValue(active.map { selectedText(stop: stops[$0], current: current, dragging: false) } ?? "")
-        .accessibilityAdjustableAction { direction in
-            guard !cam.isRecording, !stops.isEmpty else { return }
-            let currentIndex = active ?? 0
-            let next: Int
-            switch direction {
-            case .increment: next = min(currentIndex + 1, stops.count - 1)
-            case .decrement: next = max(currentIndex - 1, 0)
-            @unknown default: return
-            }
-            if next != currentIndex { cam.selectStop(stops[next]) }
-        }
+        .animation(.easeOut(duration: 0.15), value: isLinearDragging)
     }
 
     private func index(at point: CGPoint, count: Int) -> Int {
@@ -2659,93 +2701,124 @@ struct ZoomChips: View { // ZoomScrub v22: direct-follow liquid lens
         return min(max(raw, 0), count - 1)
     }
 
-    // SwipeSwitch v24: allow a small resisted pull past the end stops so the lens still
-    // answers the finger, then let the release spring settle it back onto the edge stop.
     private func rubberBandX(_ x: CGFloat, count: Int) -> CGFloat {
         guard count > 0 else { return barPadding + slotSize / 2 }
         let lower = barPadding + slotSize / 2
         let upper = barPadding + slotSize * (CGFloat(count) - 0.5)
-        let limit: CGFloat = 9
+        let limit: CGFloat = 10
         let resistance: (CGFloat) -> CGFloat = { distance in
-            limit * distance / (distance + limit * 1.7)
+            limit * distance / (distance + limit * 1.8)
         }
         if x < lower { return lower - resistance(lower - x) }
         if x > upper { return upper + resistance(x - upper) }
         return x
     }
 
-    /// Same-lens stops only change videoZoomFactor, so they can preview live under the finger.
-    /// Cross-lens stops still wait for release because changing lenses rebuilds the session.
-    @discardableResult
-    private func previewSameLensStopIfNeeded(_ idx: Int, stops: [ZoomStop]) -> Bool {
-        guard !cam.isRecording,
-              stops.indices.contains(idx),
-              cam.combos.indices.contains(cam.comboIndex) else { return false }
-        let target = stops[idx]
-        let activeSpec = cam.combos[cam.comboIndex].a
-        guard target.spec == activeSpec,
-              abs(cam.slotStates[0].zoom - target.zoom) > 0.015 else { return false }
-        cam.selectStop(target)
-        return true
-    }
-
     private func handleChanged(_ value: DragGesture.Value, stops: [ZoomStop]) {
         guard !stops.isEmpty else { return }
-        if pressedIndex == nil {
-            pressedIndex = index(at: value.startLocation, count: stops.count)
-            didCrossDragThreshold = false
+        if touchedIndex == nil && !isLinearDragging {
+            touchedIndex = index(at: value.startLocation, count: stops.count)
+            dragStartLinear = cam.displayZoom(slot: 0)
+            lastSentLinear = -1
+            activeDetent = nil
         }
-        // Visual tracking is unconditional and unanimated: the blob is always under the finger,
-        // even for the first few points of movement before the stop-switch threshold is crossed.
-        dragX = rubberBandX(value.location.x, count: stops.count)
 
+        dragX = rubberBandX(value.location.x, count: stops.count)
         let travel = abs(value.translation.width)
-        guard travel > dragThreshold else {
+        if !isLinearDragging, travel > dragThreshold {
+            isLinearDragging = true
+            // Re-anchor at exact finger x and current zoom where linear mode begins: zero first-frame jump.
+            linearAnchorX = value.location.x
+            dragStartLinear = cam.displayZoom(slot: 0)
+            activeDetent = nil
+        }
+
+        guard isLinearDragging else {
             dragStretch = 0
             return
         }
-        didCrossDragThreshold = true
-        let idx = index(at: value.location, count: stops.count)
-        let crossedStop = idx != pressedIndex
-        if crossedStop { pressedIndex = idx }
-        let previewedLive = previewSameLensStopIfNeeded(idx, stops: stops)
-        // selectStop already plays the richer zoom click for a live same-lens preview;
-        // only add the light selection tick for a new stop or a deferred cross-lens move.
-        if crossedStop && !previewedLive {
-            HapticFeedback.play(.selection)
+
+        let range = cam.overallLinearZoomRange()
+        let raw = min(max(dragStartLinear + (value.location.x - linearAnchorX) * linearSensitivity, range.min), range.max)
+
+        // Gentle magnetic detents at preset focal lengths, pure linear elsewhere.
+        var target = (raw * 100).rounded() / 100
+        var matchedDetent: CGFloat? = nil
+        var bestDistance = CGFloat.greatestFiniteMagnitude
+        for stop in stops {
+            let d = abs(raw - stop.value)
+            if d <= detentRadius && d < bestDistance {
+                bestDistance = d
+                matchedDetent = stop.value
+            }
         }
-        dragStretch = min(travel * 0.12, 9)
+        if let detent = matchedDetent {
+            target = detent
+            if activeDetent != detent {
+                activeDetent = detent
+                HapticFeedback.play(.selection)
+            }
+        } else {
+            activeDetent = nil
+        }
+
+        liveTargetLinear = target
+        if abs(target - lastSentLinear) >= 0.004 {
+            cam.setLinearZoomLive(slot: 0, linearValue: target)
+            lastSentLinear = target
+        }
+        dragStretch = min(travel * 0.06, 8)
     }
 
     private func handleEnded(_ value: DragGesture.Value, stops: [ZoomStop]) {
+        let wasLinear = isLinearDragging
+        let finalTarget = liveTargetLinear
+        let startX = value.startLocation.x
         defer {
-            pressedIndex = nil
+            touchedIndex = nil
             dragX = nil
             dragStretch = 0
-            didCrossDragThreshold = false
+            isLinearDragging = false
+            liveTargetLinear = nil
+            activeDetent = nil
+            lastSentLinear = -1
+            linearAnchorX = 0
         }
         guard !stops.isEmpty else { return }
-        let pointX = didCrossDragThreshold ? value.location.x : value.startLocation.x
-        let idx = index(at: CGPoint(x: pointX, y: value.location.y), count: stops.count)
-        // Same-lens jumps were already previewed live; cross-lens jumps commit once on lift.
-        cam.selectStop(stops[idx])
+
+        if wasLinear, let target = finalTarget {
+            cam.commitLinearZoom(target)
+        } else {
+            let idx = index(at: CGPoint(x: startX, y: value.location.y), count: stops.count)
+            if stops.indices.contains(idx) {
+                cam.selectStop(stops[idx])
+            }
+        }
     }
 
     private func activeIndex(stops: [ZoomStop], current: CGFloat) -> Int? {
         guard !stops.isEmpty else { return nil }
         var best = 0, distance = CGFloat.greatestFiniteMagnitude
-        for (i, stop) in stops.enumerated() { let d = abs(stop.value - current); if d < distance { distance = d; best = i } }
+        for (i, stop) in stops.enumerated() {
+            let d = abs(stop.value - current)
+            if d < distance { distance = d; best = i }
+        }
         return best
     }
-    private func plainText(_ value: CGFloat) -> String { value < 1 ? ".5" : "\(Int(value))" }
-    private func selectedText(stop: ZoomStop, current: CGFloat, dragging: Bool) -> String {
-        if dragging { return stopText(stop.value) }
-        let value = abs(stop.value - current) < 0.05 ? stop.value : current
-        return stopText(value)
+
+    private func plainText(_ value: CGFloat) -> String {
+        value < 1 ? ".5" : "\(Int(value))"
     }
-    private func stopText(_ value: CGFloat) -> String {
-        if abs(value - value.rounded()) < 0.05 { return "\(Int(value.rounded()))×" }
-        if value < 1 { return ".5×" }
+
+    private func selectedText(current value: CGFloat) -> String {
+        if abs(value - value.rounded()) < 0.05 {
+            return "\(Int(value.rounded()))×"
+        }
+        if value < 1 {
+            let s = String(format: "%.1f", Double(value))
+            let trimmed = s.hasPrefix("0.") ? String(s.dropFirst()) : s
+            return trimmed + "×"
+        }
         return String(format: "%.1f×", Double(value))
     }
 }
