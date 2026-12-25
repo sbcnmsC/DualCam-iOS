@@ -96,5 +96,8 @@ def main():
 
     apply_cached("p59b_*.b64", SCREEN, "LinearZoomFix v59b:", "59b_linear_zoom_compile_fixes")
 
+
+    apply_cached("p60_*.b64", os.path.join(ROOT, "DualCam", "Spatial", "SpatialLiveCapture.swift"), "SingleObjectOrb v60:", "60_spatial_rotating_sphere_single_object")
+
 if __name__ == "__main__":
     main()
