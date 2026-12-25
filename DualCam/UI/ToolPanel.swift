@@ -552,41 +552,17 @@ private enum HubActionKind: String {
     }
 }
 
-private enum HubSlotGroup {
-    case circle
-    case card
-    case mini
-
-    var count: Int {
-        switch self {
-        case .circle: return 5
-        case .card: return 4
-        case .mini: return 3
-        }
-    }
-
-    var defaults: [HubActionKind] {
-        switch self {
-        case .circle: return [.flash, .livePhoto, .timer, .grid, .night]
-        case .card: return [.pageParams, .pageFilter, .pagePip, .pageSettings]
-        case .mini: return [.lowLight, .stabilization, .mirror]
-        }
-    }
+/// Native Control Center v56: pure icon-only circular toggles in a 4×4 grid, like iOS Control Center.
+/// Long-press any circle to replace its function or reorder. No text labels on the hub.
+private extension HubActionKind {
+    static let all: [HubActionKind] = [
+        .flash, .livePhoto, .timer, .grid,
+        .night, .lowLight, .stabilization, .mirror,
+        .swapCamera, .layoutCycle, .aspectCycle, .outputCycle,
+        .pageParams, .pageFilter, .pagePip, .pageSettings
+    ]
 }
 
-private struct HubActionPresentation {
-    let icon: String
-    let title: String
-    let shortTitle: String
-    let subtitle: String
-    let isActive: Bool
-    let tint: Color
-    let disabled: Bool
-}
-
-/// Native Control Center landing page: circular toggles, 2×2 status tiles and native Menus.
-/// Long-press any button on the three rows above the bottom menus to customize function or order.
-/// Flat fills inside the glass panel follow Apple HIG Materials (no glass-on-glass in content).
 private struct ControlCenterHubGrid: View {
     @EnvironmentObject private var cam: CameraManager
     @Binding var tab: PanelTab
@@ -594,199 +570,115 @@ private struct ControlCenterHubGrid: View {
     var onNightAssistTap: (() -> Void)? = nil
     var onClose: (() -> Void)? = nil
 
-    // LongPressHub v32: user-customizable button slots persisted via AppStorage
-    @AppStorage("dualcam.cc.v32.circle") private var circleRaw: String = ""
-    @AppStorage("dualcam.cc.v32.card") private var cardRaw: String = ""
-    @AppStorage("dualcam.cc.v32.mini") private var miniRaw: String = ""
+    @AppStorage("dualcam.cc.v56.grid") private var gridRaw: String = ""
 
-    private let cardColumns = [
-        GridItem(.flexible(), spacing: 10),
-        GridItem(.flexible(), spacing: 10)
-    ]
+    private static let columns = 4
+    private static let slotCount = 16
 
     var body: some View {
-        let circleItems = slots(for: .circle)
-        let cardItems = slots(for: .card)
-        let miniItems = slots(for: .mini)
-
-        VStack(spacing: 11) {
-            HStack(spacing: 6) {
-                ForEach(circleItems.indices, id: \.self) { index in
-                    let kind = circleItems[index]
-                    let info = presentation(for: kind)
-                    circleButton(info: info) { perform(kind) }
-                        .contextMenu {
-                            slotMenu(group: .circle, index: index, current: kind)
-                        }
-                }
-            }
-            .padding(.horizontal, 2)
-
-            LazyVGrid(columns: cardColumns, spacing: 10) {
-                ForEach(cardItems.indices, id: \.self) { index in
-                    let kind = cardItems[index]
-                    let info = presentation(for: kind)
-                    hubCard(info: info) { perform(kind) }
-                        .contextMenu {
-                            slotMenu(group: .card, index: index, current: kind)
-                        }
-                }
-            }
-
-            HStack(spacing: 10) {
-                Menu {
-                    Picker("画幅", selection: Binding(
-                        get: { cam.cfg.aspect },
-                        set: { newValue in
-                            if newValue != cam.cfg.aspect { HapticFeedback.play(.selection) }
-                            cam.cfg.aspect = newValue
-                        }
-                    )) {
-                        ForEach(CanvasAspect.allCases, id: \.self) { item in
-                            Text(item.rawValue).tag(item)
+        let items = slots()
+        VStack(spacing: 12) {
+            ForEach(0..<4, id: \.self) { row in
+                HStack(spacing: 12) {
+                    ForEach(0..<Self.columns, id: \.self) { col in
+                        let index = row * Self.columns + col
+                        if items.indices.contains(index) {
+                            let kind = items[index]
+                            let info = presentation(for: kind)
+                            ccButton(info: info) { perform(kind) }
+                                .contextMenu { slotMenu(index: index, current: kind) }
                         }
                     }
-                } label: {
-                    menuCapsuleLabel(icon: "aspectratio", text: cam.cfg.aspect.rawValue)
-                }
-                .buttonStyle(.plain)
-
-                Menu {
-                    Picker("保存", selection: Binding(
-                        get: { cam.cfg.outputMode },
-                        set: { newValue in
-                            if newValue != cam.cfg.outputMode { HapticFeedback.play(.selection) }
-                            cam.cfg.outputMode = newValue
-                        }
-                    )) {
-                        ForEach(OutputMode.allCases, id: \.self) { item in
-                            Text(item.rawValue).tag(item)
-                        }
-                    }
-                } label: {
-                    menuCapsuleLabel(icon: "square.and.arrow.down", text: cam.cfg.outputMode.rawValue)
-                }
-                .buttonStyle(.plain)
-                .disabled(cam.isRecording)
-                .opacity(cam.isRecording ? 0.45 : 1)
-            }
-
-            HStack(spacing: 8) {
-                ForEach(miniItems.indices, id: \.self) { index in
-                    let kind = miniItems[index]
-                    let info = presentation(for: kind)
-                    miniCapsule(info: info) { perform(kind) }
-                        .contextMenu {
-                            slotMenu(group: .mini, index: index, current: kind)
-                        }
                 }
             }
-
         }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 4)
         .padding(.horizontal, 12)
-        .padding(.bottom, 8)
+        .padding(.bottom, 16)
     }
 
     // MARK: - Slot persistence and customization
 
-    private func slots(for group: HubSlotGroup) -> [HubActionKind] {
-        let raw: String
-        switch group {
-        case .circle: raw = circleRaw
-        case .card: raw = cardRaw
-        case .mini: raw = miniRaw
-        }
-        let parsed = raw.split(separator: ",").compactMap { HubActionKind(rawValue: String($0)) }
-        if parsed.isEmpty { return group.defaults }
+    private func slots() -> [HubActionKind] {
+        let parsed = gridRaw.split(separator: ",").compactMap { HubActionKind(rawValue: String($0)) }
         var result = parsed
-        var fillIndex = 0
-        while result.count < group.count {
-            result.append(group.defaults[fillIndex % group.defaults.count])
-            fillIndex += 1
+        let defaults = HubActionKind.all
+        var cursor = 0
+        while result.count < Self.slotCount && cursor < defaults.count * 2 {
+            let candidate = defaults[cursor % defaults.count]
+            if !result.contains(candidate) { result.append(candidate) }
+            cursor += 1
         }
-        return Array(result.prefix(group.count))
+        if result.count < Self.slotCount {
+            for candidate in defaults where result.count < Self.slotCount && !result.contains(candidate) {
+                result.append(candidate)
+            }
+        }
+        return Array(result.prefix(Self.slotCount))
     }
 
-    private func setSlots(_ items: [HubActionKind], for group: HubSlotGroup) {
-        let raw = items.map { $0.rawValue }.joined(separator: ",")
-        switch group {
-        case .circle: circleRaw = raw
-        case .card: cardRaw = raw
-        case .mini: miniRaw = raw
-        }
+    private func setSlots(_ items: [HubActionKind]) {
+        gridRaw = items.map { $0.rawValue }.joined(separator: ",")
     }
 
-    private func replaceSlot(group: HubSlotGroup, index: Int, with kind: HubActionKind) {
-        var items = slots(for: group)
+    private func replaceSlot(index: Int, with kind: HubActionKind) {
+        var items = slots()
         guard items.indices.contains(index) else { return }
-        items[index] = kind
-        HapticFeedback.play(.selection)
-        withAnimation(.easeInOut(duration: 0.2)) {
-            setSlots(items, for: group)
+        if let existing = items.firstIndex(of: kind), existing != index {
+            items.swapAt(existing, index)
+        } else {
+            items[index] = kind
         }
+        HapticFeedback.play(.selection)
+        withAnimation(.easeInOut(duration: 0.2)) { setSlots(items) }
     }
 
-    private func moveSlot(group: HubSlotGroup, index: Int, offset: Int) {
-        var items = slots(for: group)
+    private func moveSlot(index: Int, offset: Int) {
+        var items = slots()
         let target = index + offset
         guard items.indices.contains(index), items.indices.contains(target) else { return }
         items.swapAt(index, target)
         HapticFeedback.play(.selection)
-        withAnimation(.easeInOut(duration: 0.2)) {
-            setSlots(items, for: group)
-        }
+        withAnimation(.easeInOut(duration: 0.2)) { setSlots(items) }
     }
 
-    private func resetSlots(group: HubSlotGroup) {
+    private func resetSlots() {
         HapticFeedback.play(.selection)
-        withAnimation(.easeInOut(duration: 0.2)) {
-            setSlots(group.defaults, for: group)
-        }
+        withAnimation(.easeInOut(duration: 0.2)) { setSlots(HubActionKind.all) }
     }
 
     @ViewBuilder
-    private func slotMenu(group: HubSlotGroup, index: Int, current: HubActionKind) -> some View {
+    private func slotMenu(index: Int, current: HubActionKind) -> some View {
         Section {
-            ForEach(HubActionKind.toggleKinds, id: \.self) { option in
+            ForEach(HubActionKind.all, id: \.self) { option in
                 Button {
-                    replaceSlot(group: group, index: index, with: option)
+                    replaceSlot(index: index, with: option)
                 } label: {
                     Label(option.title, systemImage: option == current ? "checkmark" : option.menuIcon)
                 }
             }
         } header: {
-            Text("替换为开关")
-        }
-
-        Section {
-            ForEach(HubActionKind.actionKinds, id: \.self) { option in
-                Button {
-                    replaceSlot(group: group, index: index, with: option)
-                } label: {
-                    Label(option.title, systemImage: option == current ? "checkmark" : option.menuIcon)
-                }
-            }
-        } header: {
-            Text("替换为页面或切换")
+            Text("替换功能")
         }
 
         Section {
             Button {
-                moveSlot(group: group, index: index, offset: -1)
+                moveSlot(index: index, offset: -1)
             } label: {
                 Label("前移一位", systemImage: "arrow.left")
             }
             .disabled(index == 0)
 
             Button {
-                moveSlot(group: group, index: index, offset: 1)
+                moveSlot(index: index, offset: 1)
             } label: {
                 Label("后移一位", systemImage: "arrow.right")
             }
-            .disabled(index >= group.count - 1)
+            .disabled(index >= Self.slotCount - 1)
 
             Button {
-                resetSlots(group: group)
+                resetSlots()
             } label: {
                 Label("恢复默认布局", systemImage: "arrow.counterclockwise")
             }
@@ -955,7 +847,8 @@ private struct ControlCenterHubGrid: View {
         }
     }
 
-    private func circleButton(info: HubActionPresentation, action: @escaping () -> Void) -> some View {
+
+    private func ccButton(info: HubActionPresentation, action: @escaping () -> Void) -> some View {
         Button {
             guard !info.disabled else { return }
             HapticFeedback.play(.selection)
@@ -963,114 +856,21 @@ private struct ControlCenterHubGrid: View {
         } label: {
             ZStack {
                 Circle()
-                    .fill(info.isActive ? Color.white.opacity(0.96) : Color.white.opacity(0.15))
+                    .fill(info.isActive ? Color.white.opacity(0.96) : Color.white.opacity(0.13))
                 Circle()
-                    .strokeBorder(Color.white.opacity(info.isActive ? 0.0 : 0.32), lineWidth: 0.7)
+                    .strokeBorder(Color.white.opacity(info.isActive ? 0.0 : 0.30), lineWidth: 0.7)
                 Image(systemName: info.icon)
-                    .font(.system(size: 20, weight: .semibold))
+                    .font(.system(size: 22, weight: .semibold))
                     .foregroundStyle(info.isActive ? Color.black : Color.white)
-                    .shadow(color: Color.black.opacity(info.isActive ? 0 : 0.30), radius: 2, x: 0, y: 0.5)
+                    .shadow(color: Color.black.opacity(info.isActive ? 0 : 0.28), radius: 2, x: 0, y: 0.5)
             }
-            .frame(width: 50, height: 50)
-            .frame(maxWidth: .infinity)
-            .frame(height: 52)
-            .contentShape(Rectangle())
+            .frame(width: 62, height: 62)
+            .contentShape(Circle())
             .opacity(info.disabled ? 0.38 : 1)
         }
         .buttonStyle(LiquidGlassPressStyle())
         .accessibilityLabel(info.title)
-    }
-
-    private func hubCard(info: HubActionPresentation, action: @escaping () -> Void) -> some View {
-        Button {
-            guard !info.disabled else { return }
-            HapticFeedback.play(.selection)
-            action()
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: info.icon)
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(info.isActive ? Color.white : Color.white.opacity(0.94))
-                    .frame(width: 22, height: 22)
-                Text(info.title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(info.isActive ? 1.0 : 0.9))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                Spacer(minLength: 2)
-                Circle()
-                    .fill(Color.white)
-                    .frame(width: 5, height: 5)
-                    .opacity(info.isActive ? 1 : 0)
-            }
-            .shadow(color: Color.black.opacity(0.24), radius: 1.8, x: 0, y: 0.5)
-            .padding(.horizontal, 13)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: 50)
-            .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Color.white.opacity(info.isActive ? 0.20 : 0.13))
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color.white.opacity(info.isActive ? 0.38 : 0.26), lineWidth: 0.7)
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .opacity(info.disabled ? 0.45 : 1)
-        }
-        .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.97))
-    }
-
-    private func menuCapsuleLabel(icon: String, text: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.system(size: 12, weight: .semibold))
-            Text(text)
-                .font(.system(size: 12, weight: .medium))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            Spacer(minLength: 2)
-            Image(systemName: "chevron.up.chevron.down")
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.78))
-        }
-        .foregroundStyle(Color.white.opacity(0.96))
-        .shadow(color: Color.black.opacity(0.24), radius: 1.8, x: 0, y: 0.5)
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity)
-        .frame(height: 36)
-        .background(Capsule().fill(Color.white.opacity(0.13)))
-        .overlay { Capsule().strokeBorder(Color.white.opacity(0.26), lineWidth: 0.7) }
-    }
-
-    private func miniCapsule(info: HubActionPresentation, action: @escaping () -> Void) -> some View {
-        Button {
-            guard !info.disabled else { return }
-            HapticFeedback.play(.selection)
-            action()
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: info.icon)
-                    .font(.system(size: 10.5, weight: .semibold))
-                Text(info.shortTitle)
-                    .font(.system(size: 11, weight: .medium))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-            }
-            .foregroundStyle(info.isActive ? Color.black : Color.white.opacity(0.96))
-            .shadow(color: Color.black.opacity(info.isActive ? 0 : 0.24), radius: 1.5, x: 0, y: 0.5)
-            .frame(maxWidth: .infinity)
-            .frame(height: 32)
-            .background(Capsule().fill(info.isActive ? Color.white.opacity(0.95) : Color.white.opacity(0.13)))
-            .overlay {
-                if !info.isActive {
-                    Capsule().strokeBorder(Color.white.opacity(0.26), lineWidth: 0.7)
-                }
-            }
-            .contentShape(Capsule())
-            .opacity(info.disabled ? 0.4 : 1)
-        }
-        .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.96))
+        .accessibilityValue(info.subtitle)
     }
 }
 

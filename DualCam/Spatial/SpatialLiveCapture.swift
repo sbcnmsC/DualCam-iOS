@@ -2494,11 +2494,11 @@ struct SpatialLiveCaptureView: View {
                 Circle()
                     .fill(capture.isSessionReady ? Color.white : Color.white.opacity(0.35))
                     .frame(width: 6, height: 6)
-                Text(scanMode == .object ? "物体" : "场景")
-                    .font(.system(size: 13, weight: .semibold))
+                Image(systemName: scanMode == .object ? "cube.transparent" : "view.3d")
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.white)
             }
-            .padding(.horizontal, 15)
+            .padding(.horizontal, 16)
             .frame(height: 40)
             .liquidGlassCapsule(prominence: 1)
             .accessibilityLabel(capture.isSessionReady ? "空间相机已就绪" : "正在初始化空间相机")
@@ -2619,43 +2619,17 @@ struct SpatialLiveCaptureView: View {
 
     private var bottomControls: some View {
         VStack(spacing: 12) {
-            SpatialPointCloudStrip(points: capture.cloudPoints)
-                .frame(width: 248, height: 80)
-                .allowsHitTesting(false)
-
+            // ObjectScanUI v57: one quiet hairline hint, no capsules, no point-cloud noise.
             Text(statusHint)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(onSolidBackdropTextColor)
-                .padding(.horizontal, 13)
-                .frame(height: 28)
-                .liquidGlassCapsule(prominence: 0.9)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(onSolidBackdropTextColor.opacity(0.92))
+                .shadow(color: Color.black.opacity(0.42), radius: 2, x: 0, y: 1)
                 .animation(.easeOut(duration: 0.2), value: statusHint)
+                .accessibilityLabel(statusHint)
 
             HStack(spacing: 0) {
-                ZStack {
-                    if scanMode == .object {
-                        if capture.isSessionReady || capture.isCapturing || capture.orbitCoverage > 0.001 {
-                            Text(orbitPercentText)
-                                .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                                .monospacedDigit()
-                                .foregroundStyle(onSolidBackdropTextColor)
-                                .frame(minWidth: 44, minHeight: 34)
-                                .padding(.horizontal, 8)
-                                .liquidGlassCapsule(prominence: 0.85)
-                                .accessibilityLabel("360 度环绕覆盖率 \(orbitPercentText)")
-                        }
-                    } else if capture.isCapturing || capture.frameCount > 0 {
-                        Text("\(capture.frameCount)")
-                            .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(.white)
-                            .frame(minWidth: 36, minHeight: 34)
-                            .padding(.horizontal, 8)
-                            .liquidGlassCapsule(prominence: 0.85)
-                            .accessibilityLabel("已采集视角数 \(capture.frameCount)")
-                    }
-                }
-                .frame(width: 76, alignment: .center)
+                Color.clear
+                    .frame(width: 48, height: 48)
 
                 Spacer(minLength: 0)
 
@@ -2666,17 +2640,17 @@ struct SpatialLiveCaptureView: View {
                             angleDegrees: capture.orbitIndicatorAngle,
                             preferredDirectionSign: capture.orbitPreferredDirectionSign
                         )
-                        .frame(width: 110, height: 110)
-                        .shadow(color: Color.black.opacity(0.32), radius: 1.5, x: 0, y: 0.5)
+                        .frame(width: 104, height: 104)
+                        .shadow(color: Color.black.opacity(0.30), radius: 1.5, x: 0, y: 0.5)
                         .allowsHitTesting(false)
                     }
                     shutterButton
                 }
-                .frame(width: 110, height: 110)
+                .frame(width: 104, height: 104)
 
                 Spacer(minLength: 0)
 
-                ZStack {
+                Group {
                     if capture.isCapturing {
                         Button {
                             HapticFeedback.play(.selection)
@@ -2684,22 +2658,26 @@ struct SpatialLiveCaptureView: View {
                             capture.stopCapture()
                         } label: {
                             Image(systemName: "checkmark")
-                                .font(.system(size: 17, weight: .semibold))
+                                .font(.system(size: 16, weight: .semibold))
                                 .foregroundStyle(.white.opacity(canFinishEarly ? 1 : 0.3))
                                 .frame(width: 48, height: 48)
                                 .contentShape(Circle())
                                 .liquidGlassCircle(prominence: 1, interactive: canFinishEarly)
                         }
                         .buttonStyle(LiquidGlassPressStyle())
+                        .disabled(!canFinishEarly)
                         .accessibilityLabel("提前完成采集")
+                    } else {
+                        Color.clear
                     }
                 }
-                .frame(width: 76, alignment: .center)
+                .frame(width: 48, height: 48)
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, 28)
 
             SpatialThinProgressLine(coverage: capture.orbitCoverage)
                 .padding(.bottom, 2)
+                .opacity(scanMode == .object ? 1 : 0.75)
         }
     }
 
@@ -2870,26 +2848,37 @@ private struct SpatialSolidBackgroundLayer: View {
 private struct SpatialLockBracketsShape: Shape {
     func path(in rect: CGRect) -> Path {
         var path = Path()
-        let arm = min(min(rect.width, rect.height) * 0.24, 22)
+        let arm = min(min(rect.width, rect.height) * 0.22, 20)
+        let r = min(9, min(rect.width, rect.height) * 0.16)
+
+        // top-leading
         path.move(to: CGPoint(x: rect.minX, y: rect.minY + arm))
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + r))
+        path.addQuadCurve(to: CGPoint(x: rect.minX + r, y: rect.minY), control: CGPoint(x: rect.minX, y: rect.minY))
         path.addLine(to: CGPoint(x: rect.minX + arm, y: rect.minY))
 
+        // top-trailing
         path.move(to: CGPoint(x: rect.maxX - arm, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX - r, y: rect.minY))
+        path.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.minY + r), control: CGPoint(x: rect.maxX, y: rect.minY))
         path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + arm))
 
+        // bottom-leading
         path.move(to: CGPoint(x: rect.minX, y: rect.maxY - arm))
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - r))
+        path.addQuadCurve(to: CGPoint(x: rect.minX + r, y: rect.maxY), control: CGPoint(x: rect.minX, y: rect.maxY))
         path.addLine(to: CGPoint(x: rect.minX + arm, y: rect.maxY))
 
+        // bottom-trailing
         path.move(to: CGPoint(x: rect.maxX - arm, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.maxX - r, y: rect.maxY))
+        path.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.maxY - r), control: CGPoint(x: rect.maxX, y: rect.maxY))
         path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - arm))
         return path
     }
 }
 
+/// ObjectScanUI v57: quiet thin corner brackets with a soft glass veil, no text badge.
 private struct SpatialObjectLockReticle: View {
     let normalizedRect: CGRect
     let isCapturing: Bool
@@ -2902,89 +2891,62 @@ private struct SpatialObjectLockReticle: View {
                 width: normalizedRect.width * geo.size.width,
                 height: normalizedRect.height * geo.size.height
             )
-            SpatialLockBracketsShape()
-                .stroke(Color.white, lineWidth: 2.6)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.white.opacity(isCapturing ? 0.045 : 0.02))
                 .frame(width: r.width, height: r.height)
                 .position(x: r.midX, y: r.midY)
-                .shadow(color: Color.black.opacity(0.55), radius: 2, x: 0, y: 1)
 
-            if !isCapturing {
-                HStack(spacing: 4) {
-                    Image(systemName: "lock.fill")
-                        .font(.system(size: 9, weight: .bold))
-                    Text("已锁定")
-                        .font(.system(size: 10, weight: .semibold))
-                }
-                .foregroundStyle(Color.white)
-                .padding(.horizontal, 9)
-                .frame(height: 22)
-                .liquidGlassCapsule(prominence: 1)
-                .position(x: r.midX, y: max(r.minY - 14, 96))
-            }
+            SpatialLockBracketsShape()
+                .stroke(
+                    Color.white.opacity(isCapturing ? 0.96 : 0.90),
+                    style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round)
+                )
+                .frame(width: r.width, height: r.height)
+                .position(x: r.midX, y: r.midY)
+                .shadow(color: Color.black.opacity(0.45), radius: 2, x: 0, y: 1)
         }
         .allowsHitTesting(false)
         .ignoresSafeArea()
     }
 }
 
+/// ObjectScanUI v57: one clean circular progress ring around the shutter (no segment gaps, no arrow clutter).
 private struct SpatialOrbit360Ring: View {
     let sectors: [Bool]
     let angleDegrees: Double
     let preferredDirectionSign: Double
 
-    private let coveredColor = Color.white.opacity(0.95)
-    private let uncoveredColor = Color.white.opacity(0.2)
-    private let haloColor = Color.black.opacity(0.65)
-
     var body: some View {
-        Canvas { context, size in
-            let side = min(size.width, size.height)
-            let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
-            let radius = (side - 8) * 0.5
-            let arcStyle = StrokeStyle(lineWidth: 3.4, lineCap: .butt, lineJoin: .round)
+        let total = max(sectors.count, 1)
+        let covered = sectors.reduce(0) { $0 + ($1 ? 1 : 0) }
+        let fraction = min(max(CGFloat(covered) / CGFloat(total), 0), 1)
 
-            for s in 0..<24 {
-                let covered = s < sectors.count ? sectors[s] : false
-                let segColor = covered ? coveredColor : uncoveredColor
-                let startDeg = Double(s) * 15.0 - 90.0 + 1.4
-                let endDeg = Double(s + 1) * 15.0 - 90.0 - 1.4
-                var arc = Path()
-                arc.addArc(
-                    center: center,
-                    radius: radius,
-                    startAngle: Angle.degrees(startDeg),
-                    endAngle: Angle.degrees(endDeg),
-                    clockwise: false
-                )
-                context.stroke(arc, with: .color(segColor), style: arcStyle)
+        ZStack {
+            Circle()
+                .stroke(Color.white.opacity(0.22), lineWidth: 3)
+                .padding(2)
+
+            Circle()
+                .trim(from: 0, to: max(fraction, 0.0001))
+                .stroke(Color.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .padding(2)
+                .rotationEffect(.degrees(-90))
+                .opacity(fraction > 0.001 ? 1 : 0)
+
+            if fraction > 0.001 {
+                GeometryReader { geo in
+                    let radius = min(geo.size.width, geo.size.height) / 2 - 3.5
+                    let angle = Double(fraction) * 2 * Double.pi - Double.pi / 2
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: 7, height: 7)
+                        .position(
+                            x: geo.size.width / 2 + CGFloat(cos(angle)) * radius,
+                            y: geo.size.height / 2 + CGFloat(sin(angle)) * radius
+                        )
+                }
             }
-
-            let dir = preferredDirectionSign >= 0 ? 1.0 : -1.0
-            let a = (angleDegrees - 90.0) * Double.pi / 180.0
-            let dotX = Double(center.x) + cos(a) * Double(radius)
-            let dotY = Double(center.y) + sin(a) * Double(radius)
-            context.fill(
-                Path(ellipseIn: CGRect(x: CGFloat(dotX - 5.6), y: CGFloat(dotY - 5.6), width: 11.2, height: 11.2)),
-                with: .color(haloColor)
-            )
-            context.fill(
-                Path(ellipseIn: CGRect(x: CGFloat(dotX - 3.6), y: CGFloat(dotY - 3.6), width: 7.2, height: 7.2)),
-                with: .color(coveredColor)
-            )
-
-            let arrowA = (angleDegrees - 90.0 + dir * 27.0) * Double.pi / 180.0
-            let ax = Double(center.x) + cos(arrowA) * Double(radius)
-            let ay = Double(center.y) + sin(arrowA) * Double(radius)
-            let tx = -sin(arrowA) * dir
-            let ty = cos(arrowA) * dir
-            let nx = cos(arrowA)
-            let ny = sin(arrowA)
-            var tri = Path()
-            tri.move(to: CGPoint(x: CGFloat(ax + tx * 5.5), y: CGFloat(ay + ty * 5.5)))
-            tri.addLine(to: CGPoint(x: CGFloat(ax - tx * 3.0 + nx * 3.6), y: CGFloat(ay - ty * 3.0 + ny * 3.6)))
-            tri.addLine(to: CGPoint(x: CGFloat(ax - tx * 3.0 - nx * 3.6), y: CGFloat(ay - ty * 3.0 - ny * 3.6)))
-            tri.closeSubpath()
-            context.fill(tri, with: .color(coveredColor))
         }
+        .accessibilityHidden(true)
     }
 }
