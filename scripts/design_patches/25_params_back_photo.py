@@ -65,6 +65,7 @@ def main():
     apply_cached("p46_*.b64", os.path.join(ROOT, "DualCam", "Camera", "CameraManager.swift"), "LaunchPerf v46: commit-safe photo ceiling, viewfinder-sized preview render & rebuild suppression", "46_gallery_compile_startup_perf")
     apply_cached("p47_*.b64", os.path.join(ROOT, "DualCam", "Camera", "CameraManager.swift"), "LaunchPerf v47: optional-chain activeFormat map fix", "47_launchperf_optional_map_fix")
     apply_cached("p48_*.b64", os.path.join(ROOT, "DualCam", "Camera", "CameraManager.swift"), "GlobalPerf v48: one in-flight save", "48_global_perf")
+    apply_cached("p49_*.b64", os.path.join(ROOT, "DualCam", "Spatial", "SpatialLiveCapture.swift"), "CleanDetailScan v49: minimal photo detail, thin scan line and liquid glass loading lens", "49_clean_detail_scan")
 
 
 if __name__ == "__main__":
