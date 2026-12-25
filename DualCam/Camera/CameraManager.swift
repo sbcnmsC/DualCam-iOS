@@ -600,9 +600,8 @@ final class CameraManager: NSObject, ObservableObject {
             out.alwaysDiscardsLateVideoFrames = true
             // CameraPerfSpec v56b: TN3121 native 420v instead of BGRA (1/2.6 memory & conversion bandwidth).
             // CameraPerfSpec v56: availableVideoPixelFormatTypes is [NSNumber]; use contains(where:).
-            let supports420v = out.availableVideoPixelFormatTypes.contains(where: { (pixelFormat: NSNumber) -> Bool in
-                pixelFormat.uint32Value == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-            })
+            // CameraPerfSpec v56c: availableVideoPixelFormatTypes is [OSType] ([UInt32]) in SDK 26, compare OSType directly.
+            let supports420v = out.availableVideoPixelFormatTypes.contains(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
             let preferredFormat: OSType = supports420v
                 ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
                 : kCVPixelFormatType_32BGRA

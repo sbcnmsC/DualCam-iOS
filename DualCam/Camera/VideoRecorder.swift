@@ -212,8 +212,11 @@ final class VideoRecorder {
             kCVImageBufferColorPrimariesKey as String: kCVImageBufferColorPrimaries_ITU_R_709_2 as String,
             kCVImageBufferTransferFunctionKey as String: kCVImageBufferTransferFunction_ITU_R_709_2 as String
         ]
-        // CameraPerfSpec v56b: kCVAttachmentMode_ShouldPropagate is a C CFSTR macro not imported into Swift.
-        CVBufferSetAttachments(buffer, attachments as CFDictionary, "ShouldPropagate" as CFString)
+        // CameraPerfSpec v56c: CVAttachmentMode is a typed CFString-backed struct in SDK 26; wrap via rawValue.
+        let propagateMode: CVAttachmentMode? = CVAttachmentMode(rawValue: "ShouldPropagate" as CFString)
+        if let propagateMode {
+            CVBufferSetAttachments(buffer, attachments as CFDictionary, propagateMode)
+        }
     }
 
     /// Raw camera frames use the same bounded admission policy, avoiding a growing queue
