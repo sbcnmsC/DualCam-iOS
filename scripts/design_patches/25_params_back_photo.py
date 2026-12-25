@@ -106,6 +106,7 @@ def main():
 
     apply_cached("p63b_*.b64", CAMERA, "MultiExposure v63b:", "63b_multi_exposure")
     apply_cached("p64_*.b64", CAMERA, "ShutterMem v64:", "64_shutter_memory")
+    apply_cached("p64b_*.b64", CAMERA, "ShutterMem v64b:", "64b_label_fix")
 
 if __name__ == "__main__":
     main()
