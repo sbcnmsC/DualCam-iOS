@@ -1,0 +1,50 @@
+name: Publish CC56 IPA
+
+on:
+  push:
+    branches: [fix/cc-3dscan-ui-2026-12-25]
+    paths:
+      - '.github/workflows/cc56-publish.yml'
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Dispatch intel IPA build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh workflow run build-ipa-macos15.yml --ref fix/cc-3dscan-ui-2026-12-25 --repo "$GITHUB_REPOSITORY"
+          sleep 15
+          RUN_ID=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build-ipa-macos15.yml --branch fix/cc-3dscan-ui-2026-12-25 --event workflow_dispatch --limit 1 --json databaseId -q '.[0].databaseId')
+          test -n "$RUN_ID"
+          echo "RUN_ID=$RUN_ID" >> "$GITHUB_ENV"
+          STATUS=""
+          for i in $(seq 1 90); do
+            sleep 40
+            STATUS=$(gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" --json status,conclusion -q '.status + ":" + (.conclusion // "")')
+            echo "status: $STATUS"
+            case "$STATUS" in completed:*) break;; esac
+          done
+          echo "FINAL=$STATUS" >> "$GITHUB_ENV"
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ env.RUN_ID }}
+          FINAL: ${{ env.FINAL }}
+        run: |
+          set -euo pipefail
+          echo "final: $FINAL"
+          case "$FINAL" in completed:success) ;; *) echo "build failed or timed out"; exit 1;; esac
+          mkdir -p dist
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n DualCam-ipa -D dist
+          ls -l dist
+          TAG="build-cc56-${{ github.run_number }}"
+          gh release create "$TAG" dist/DualCam.ipa --repo "$GITHUB_REPOSITORY" --title "DualCam $TAG" --notes "pass 56: icon-only control center grid + cleaner object 3D scan UI" --latest
