@@ -1,0 +1,98 @@
+name: CC56 Fix And Publish
+
+on:
+  push:
+    branches: [fix/cc-3dscan-ui-2026-12-25]
+    paths:
+      - '.github/workflows/cc56-fix2.yml'
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/cc-3dscan-ui-2026-12-25
+
+      - name: Insert missing HubActionPresentation struct
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("DualCam/UI/ToolPanel.swift")
+          s = p.read_text()
+          anchor = "private struct ControlCenterHubGrid: View {"
+          if "private struct HubActionPresentation {" in s:
+              print("already present")
+          else:
+              block = [
+                  "private struct HubActionPresentation {",
+                  "    let icon: String",
+                  "    let title: String",
+                  "    let shortTitle: String",
+                  "    let subtitle: String",
+                  "    let isActive: Bool",
+                  "    let tint: Color",
+                  "    let disabled: Bool",
+                  "}",
+                  "",
+                  "",
+              ]
+              add = chr(10).join(block)
+              assert anchor in s
+              s = s.replace(anchor, add + anchor, 1)
+              p.write_text(s)
+              print("inserted HubActionPresentation")
+          PY
+          python3 - <<'PY'
+          from pathlib import Path
+          s = Path("DualCam/UI/ToolPanel.swift").read_text()
+          i = s.index("private struct HubActionPresentation {")
+          print(s[i:i+380])
+          PY
+
+      - name: Commit fix
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "no changes"
+          else
+            git commit -m "fix(ui): restore HubActionPresentation model for control center grid"
+            git push origin HEAD:fix/cc-3dscan-ui-2026-12-25
+          fi
+
+      - name: Dispatch intel build and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh workflow run build-ipa-macos15.yml --ref fix/cc-3dscan-ui-2026-12-25 --repo "$GITHUB_REPOSITORY"
+          sleep 15
+          RUN_ID=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build-ipa-macos15.yml --branch fix/cc-3dscan-ui-2026-12-25 --event workflow_dispatch --limit 1 --json databaseId -q '.[0].databaseId')
+          test -n "$RUN_ID"
+          echo "RUN_ID=$RUN_ID" >> "$GITHUB_ENV"
+          STATUS=""
+          for i in $(seq 1 90); do
+            sleep 40
+            STATUS=$(gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" --json status,conclusion -q '.status + ":" + (.conclusion // "")')
+            echo "status: $STATUS"
+            case "$STATUS" in completed:*) break;; esac
+          done
+          echo "FINAL=$STATUS" >> "$GITHUB_ENV"
+          if [ "$STATUS" != "completed:success" ]; then
+            echo "build failed: $STATUS"
+            exit 1
+          fi
+          mkdir -p dist
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n DualCam-ipa -D dist
+          ls -l dist
+          TAG="build-cc56-${{ github.run_number }}"
+          gh release create "$TAG" dist/DualCam.ipa --repo "$GITHUB_REPOSITORY" --title "DualCam $TAG" --notes "pass 56: icon-only control center grid + cleaner object 3D scan UI" --latest
