@@ -78,6 +78,8 @@ def main():
     apply_cached("p54_*.b64", os.path.join(ROOT, "DualCam", "UI", "CreativeGalleryView.swift"), "GalleryDelete v54: bottom liquid-glass delete confirm", "54_panel_dock_and_gallery_delete")
     apply_cached("p55_*.b64", os.path.join(ROOT, "DualCam", "UI", "LiquidGlass.swift"), "UnifiedLiquidGlass v55: legible flat fill", "55_unified_liquid_glass")
 
+    apply_cached("p56_*.b64", CAMERA, "CameraPerfSpec v56:", "56_camera_perf_4k120_48mp")
+
 
 if __name__ == "__main__":
     main()
