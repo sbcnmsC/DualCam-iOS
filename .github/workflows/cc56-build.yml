@@ -1,0 +1,80 @@
+name: Build CC56 UI IPA
+
+on:
+  push:
+    branches: [fix/cc-3dscan-ui-2026-12-25]
+    paths:
+      - '.github/workflows/cc56-build.yml'
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  prep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Apply pass 56 UI patch
+        run: |
+          set -euo pipefail
+          echo 'H4sIADh4LmsC/91ce3Mcx3H/H59ieJHsXfG4OAB8SFeiJBJ8CDH4CADJVkgWarA3hxtxb3e9s4eHYlbJUfSgLEVyYolySXbKCl2yXBElOUosi5JVlXwVHkB+i3TPzN7tY/ZuD4CSlO8PEjsz3TPzm57unp7e/atD0z0RTa9xf5r5GyTcjjuBPzdVq9UuUyHIseNNwi8tHxHxtscIdwP/SOB72wT+iKPAIy7zYxaR9Yi3yGHieoz68BisPc/cmMydIcKlPnlmgVi8xbphEENz2wHmU+0o6JKQxh2PrxEOVVFMLsPj1NTSpUsr5KR8cNzNlmVPTc3Pr148+0Mo/P709DS5SGO+wci8HsK8GsIGDjXsRZlR8sjteTQicbC+7jFBuE8oOfrft47KEdeJx68znF+OmXPVx44WA3/9SBgxwIH6ihuAEAckYqFHXaCMBWn3fDfmgU+CCMqDqAXk5GJAYrYVE4+uMU8QqI07jHR6a8A5jPgGjRmBeuYLpHy6t3ZK8vgB91vk7676BH4ihmm6xGMxoZ7XJFcyra4BGFdUQ/w5bY+KTp04HiBzuRPEAfwd8y6L4H851VRbn693YmwbbC7qP6GzNe7xFyjyh+cuj6IgShOJTRrOU2BIkZJuB714fhvggCcqQljt5AkqwqQuRR/SdXaZRrQr6urhHPdiOTxZw0P91zKLY+6vC0V67ap/46o/xEzEUQ8ES6+WWizA5TzMsEme5WwzQe+ps/4GjwK/C00uKWlMeGyAPLi02yRqOheoD91Gmuw0YAvdy0aASRPE0GfeCl1T9Vgc+CsI7AoNm8SybHLkCfJswFv2k7AkPvfSDS8ivKeE4CKu0nzeCwQraaXHdyoMl+MgghFbtVaPejARx3UdEH65zDU7M00sWqKbTbIcRzirk6RWS1gNIR3ImRt4va4voNnR0jbCC+L5oOfH0GrmeMIMO1sLWttNIoIuy6wE/pCQx6yLrJGBsOxh5bPLMXWvWyKkLoyxSWZm7TQt/s4F0VnqdqyG4zx+tE5wsa9edQTz2tCURMEmbOwsBf6eHs/Y1MEysHU0FIW+oNzYV2amfottwUxxXI+QNDtUkYFXTs3bCiYHpdBlwkE1S7kvLMmzdPjp3q+jDjmp+FyRZNfGE3G/HQAR6jrYMFILWO0gakpu9mh61z3di2MgQCZNyQqRClkEHLqW5EBujOYhVQROFpTiBeb3gB7lBP9UU28qVOvE7UURDFGPbBTfkipDca4o9XgjrWJBeTGrS7d+yFtxp0lgkdrc5/G2nVFzLdQflhMHoNGOGqs6QcRfwIX16iiTpiZrASDaherjuvpGstPALF04tfSDJjlClgEhhBnVC/PBHFFYebcngFJr8vxeR1uVbEBUMXmbktuyIY0EQ2HSesQRocdjSzCooDGKR61es2HdurDF4gs0hGXLcLQiuvks9Xos0UDWQw07s2ioOEDoeh7qE9Vfdgwt1qZQi5ojw9oBo5hlA5IhwAafJI1h+WaHg8VWHcA4UW09rnbkUI9973sJ6eOD3nTbR8hsfstJPQlA8xYCenJAcUXzeDjHI7f5YIcfGgxH7+0BO6nMVCUNQwb4papyQqq7Owxa2Ciu0NHoaefmBXs1NS/wkwbAb3ZYVAHDkdMq7rmyeVbZihGLe5FPTkUR3bY0I1Bdbb5lZcdl53dPdiOweFnuhVWlLQs+Vmbgeg8kqtXpSnF/qOEkMk5uOM8H3Get/AYZNQbtSeI4EkW34INHtsnjjlRxzazYZ4aEUl9qVtd7NGqNMSfgmzIpcxLPrPSgoLMtUC3KcVCM2jwS8QISW0Fb6+D6sNmhk9r45RZcEaMLeSq2ktZ11TY15Bt6QAZibclgINinUSqepiE4KecYa62B2XcA120L7TaT4KW6QWxP+byrzJzDqGAL/qVebLV6kSxrkoYza+NuHIiIHMRgE5rXshtsFBcyaLeBiXyovnaIfUyjdYZaUSF6WHOaaIHrZdWK+SgBSK+YNr2a6P8R4uiu6OYZcL/TgRXMUHGQT6EDfLrHvVZysChY4LRrIwVl4Njk9juYaaNPvawmU+YqF0ZZcGWDUNKbvFnl0JV5mwadpSUE4Wxqxgav8YY6DzfLGC9iraXI4fQa43lSbINz013owokn4UxOnkzQIk+Smtth7vUuja7XSNLCgWNfb8E1D6LcwpAOo7BihfGtgFdq1Xbe/3bnzQ/7r//L/Ze+qdkZFTR2VcoBzSsNjWSiNo7M5C3iCAwVfrX+zTd3P7p778sX733zZi2HYI3CwX7T8Vg7rpXbWumMtrigax6YM32eAcfKvuof0Lz2Mq23/3HctCI8b084rydO5p2ZI3J0VSea1kETz2nnpx/2b7/54O579+/c7n/5Uv/zF0tmJv0uFrle4F7f5IKNmOQYMb7/2Us773wBGO5+cycnxmUHDaVIMqdDedZgW8ztlZ4z8odJszsD6m1QcjndQWrwAvSKq9yhdLEL2lpHvprZmWp7ZmRsFRcDA4ZNjAkpZmd9KR+oW9YCcC3b3PNQt6gngU1UWb3ISmotaPrg1u/7L9/c/emnuJ5w4ItXihVFatFb0wxMg+l//WL/7U/lSPov//uDW5+YWHCBU94wsAADztG+ONvM84LNOkk2QpO0KfgBWV52HudBZPEgsK4htxC51eoDzPp3ft1/5T92X/5o9+aredhU3XjM3Pb6cKR7BC3LA4+HWAguRS9iF4IWQ1XoyMEbBaAE40OKi78iQ9GLCf8xqMsY7oEgLjml0L5/5zc7t/6z/8vfGUFNYY/jlsRg2wK/JcgTpIHIXr1q5atssvvRP0msR3PPLNnEvKuuY57xPjcAHgAPZCVkoDYl9m/9/f0XX9r96tuCzA8rqog90G5iIHwfUp+w2CdS8oLhQKDqBuDMCTh4CK1xh6jd/uDBrS/6r3+8c/NnBeBk3WjUdKP7v/ktqOP7d/6M1nAkRnLiA2A2O3A+mViF6guXg4MmD8rXn8Ns+h/++t5XdwqgyLqKGlQPdD8KdHC5tC9RylxMHQhuHfBcnIiCD9XKw3f/o1cefPjzB+/9Yef1dwt2W5dW2onpQe9nO2Zv5UqBxPZcLIGmizB8PAZSdbd3IFgODxOORFW63ylxvIlO5oN3Pui/9FYBT11aBU814nNR4O9HIlNc9iuUg7vQA0Qxjjj1wTNwZh110YyX4ykwd7+9e/+bf9v5+T8AbP3bX+TxVNXjdN5rr+IR9uabcJbCBbj9xb50Xk7uyE9+oovmpbMERVVcnNT18cHAKfnJ8E0avl/c7f/p5Z1Pf3HvzwV7oeqqyaLi7uC/kvw7txnDq/YDQSeC0Ss5A/MxeMi4I2+gkA0Ooxkboksr2RA58EF0vJrRkDQYRnYEx3GVOtilFKAg9K4me4U8lcFwIJCLH/doxKSGVFu9FWz6KcTvffur/ifv7bz7p/7XBTWp6qohrsaNJ5RqqE+2u8eANszvOAjMkqwLJ5QsHSzNeMw773xmcJdl6Sio9C0kXkxTmHTt4cPOTJucfRZ4nQl6MG957MBQ0DKMkIkrjWsO2woDAUe/05wK254A0b0Zl2FuzIEC2ZYsc0Du3L0NZiAPZFJaReY028nlLctAHqkD8B+4Tz3cwlIacQeH3L++Fwgv8/BgBZGHBSlERVmUQlV60CrSCN53of3SSVgHiqDQTHMwJmevLIzlJ7KUO6OjBDCKwJNxSNy0PYFxTpv81x+JrpdiFgqbwD/f4Rlv5E1Vkg2zOvZSd+JgZz7O56hkR6tyBE+qPBYPQlKaj3WoEAyrFJ7Sd8fDNDlT/Fsnuz1p2aa6hLIYUTddECdzcNFiS1KrPDpeGsvJx0BKYTRFNwZzzmb8TT7zLP1k8x8jBEYgSkIS+VN8KRijzufGY2wpJ+Ox1HB2Kx9K2alMyvegUlgTnEB09i05Seapv0HFKeX9Q9E8UAqjEPAWJv9Bk3y2RPYIYdfJIWzExdluGG+XCvWAQDG9YiH/w2TGJg/LTkxZRjeqnyJkoFSFpGUbawJ3eIjOpaHruT9shj7sBPgMifaDUakHC+JLMOIv6yq7a5pK+TfVPJSkIx5OYJQ1kcjkTeftkcEi5dI2jUa9TqirsiCeYsKlIR7yU8nJpbkJ5ttSlbByCPsbXMKWZ6BMlMeBPzVUK5NPZL6A/VuZGGySqHkZebFKMl5lvFDi5SQ+Azhc84EXRMpZcALMNY63rYbz2HEbXDBz3cycbU/ct4ij4Do7LV8wsEx88+NqOA2C6StzDRtfdPCZzlttOCcMfcjrZktdPV8ERakSeaWvVooGaGNYDkliCf4C0MzO1skmkwYFRbLL1wKvZZcziNh6BHuztYyvl5Qgu+bhYmWwLMWoQ+FsbbnYspkmLwdJQjT7KEAU0RbvCZhDnWw18bZoG6uOjckmUFnBmwra40Db0dM/PpujVPnNfrzcoSGzktXON8oMdLBLcDXnHiXZvIl0cvKa3HEKxkX+4x5vnQdvQOBmFqo03ZNDXRcqOJrleFvlIsgOpWdd2lCeUlTDxAsfJjdKPfP9qanTl1ZWLl1I3tdJqx31kgAmNuv3N0TJ6wIV3giYnibqtY5ll/rPLJCNYyea4D4xAlMHO9OhPEKRJx2O0V4/AD0aip7HhHwIAyg+4npBrwWPXDDHkCkh5GHiaWhpEDeT8M+khb/LQJq6tpk0K/awboHHW6dhzq0oCLFzJbopbTJr5DRe3hvO0dkS2Z4xcaTZZLhiKlwdllEmdI+GxyBgGYKcns8teMOYMqzmh++YRWUKJb0Zjz463IxHHy30KbO1oEPQpl3uLzJ/XSpHY7tyg6F9G3zNbZAaoN9+G/GuBvQbc+pditZ4PHe8sYQxqdEvSAjgGEQCHSWZh+AESLusSuujaWWE9wyIHGN5BguYGIqZyqdKoq3pH6ZYsyhirTM8UhZ4ma/7OY6XjY3KGY94uSS7nDONo8P1hIdRhFX2hTSLyb6YcY6N1PpZ2cb4CghyvMJkIrMl4wJ25ddNVIIFKGwWKUdpbJJiJTT2Lt7nQRmFI6Q7WeDUxc4o6R6dPbon3y7/U64kbLpz3Odw6KWRtz3alSyeHdScRByEalalrleV1NVyNyqVn2pXeAnKZFeOT+BUjbQ0OY8xh9+TZEY5jNV4j9S11V72GuMMGQm9oXejycIoABHHN6AAK3yrADYWHdwspadoT/y22B6cqwL5IOH0UOXRmOxnbeett/Hq9s4bO6+9/eDVVx+8/0qZRJXHiSrb0ht7UEojpSDvOBtfh5st2mltK1fAk7scBeuI+SKsNij3DRbJFNmM/ZnXxSanpPB63aypVbI7TDY92SInjpUEfsEBXjq7sjC/eDbxgHOvLuvpLAbu9dMgpddZLOQeaBL5X7JmKmhM4w642wQNKZix80sYNsJDN74bn3+ZBBvr1+bzr5LQqAs1sEfQFFjIzZErVpecHbVkNnkEHTzwEGcbOfpIUz9WJ2MZyDcWh+Tgp4OCPQJylr1DxNE6mCNuxQFO7TJ65BZYYMkQevmRtMTJ03PkMM4ivc0kB1hQKQyVmUQmFn/To635XjRiMEiZ5QXOg/4GQpWeJx64mm+RSQHZOKKgIyaAlm79iBwxM68+QsUkGs9iDLTAx7BEo6AtUEw88DLBykCrNMQ+5ZZuPaeg3o/cKiYHI7fAawK5xdb7llvNxATugYjuxIMsim4Ji4lEN1ml6qK7l4GPky3t+iKvbFxm2hgvUbGSGCwrjDrCD7esaZOk3j+lRATtmKyjs0M2GPdk8ER+2GSNttaZU/gwR3KwlV2hjVti4OTjZW06xoM2xccUDA/829ZSyroN61NnjSY5HQRexU9NnGdQGkfbS/IdGDgOrLOg8I5bYtRUp4ajN4CeHaAS7keQm4NeubZ/RcptE+VzaUplLQ2k2ovKkcvSKj0nnleOXhUXB1B6j42/JTwzKAYyemAp+VhKjsvgJcgvAjWVI8/9XtATxlgXRsyN0erUWVLGqo8ek55VwxzpyviZUeJ9JFOOEhfE5PQFgsuAFm4kWIyW3kX453Nl3mbBPbOM4TcZki+J3FSZ9GPH5Zwfa9gloRcN8rLsSB01UpH8GedRFdmfx4/LOPKgpwr+GlRHUmIY+f8uwnsLWx6rELZMR8DHRmUcvg5bg4ll2manIkatYux6aeHi+fSXpswhZvmVq+G3pUJ9KiFyWanEXH7uScd4iAVKU7B1/BQRWaehCkHLTEBgJZvY5Zo0FSIsKtFBVPAKashrw4psyE+ltg1rywJ5SbvK3/SJAzi14eGAbll6LOqutZ5ZJvVtITiXyY+JJA3hqecyC2O95KEGOA7WQzPJASvzuQskb0fqei85x0CH8+fPeQGNLc3ZJtMkKZLjAvnBEF/2XU5zJLf86i3Z4+aLvNnZ7NXa3KhT52xB2YzoNo5418JvpEmxR38Ap5ygUEdF2WjM2NVGXB+jR+YKWsQeN5FCZRSoK+Oz7TaaVKelhM86Aspt1Cl7sLBPyDkNJSAPFm+TQltDgKOS/c/4AVLHaLnKGdm8zUQZmwW3a845Vs5Q7j3gpxNKk0Hb8msyj+hiJ+TAZ/g38C0xIyNvhY02tnJI/cRQv58YRTRQ8KPDc6Cis/hJtA6T4UYVlgTHRiwU7mOuHLab+SXI8RSwaHmeE102VPv2UyYc9zRvtZhvgZ7OXn+CAbm8sLi4emnxTHL1WXbBdcLea/bBMBa/jCMKfBT07WwaQmniwdyx8rv4zD126hrbQKCuR43hsdruzY/vffPP6uWcD77a+eWntQnSB2bm9pM+YJT+SmHHmfx9j4ZjEMxs5OvTUWh1s5wNQ+fbG+K5pStZ2/34qwe3vth9/8udD77q//EP/c8+3737ewnpzif/2v/gd/3XftX/6Gf9N95NN6zZifylrt7/MuWveMlSIoxub42BKaU+TBw/FyIx3ABHxplrTSSXx/6P5PL4X4hcTrVYG8MSbmc1Bk91NcSkcMtuTsnQB0ir/OjrNKmd6VFvnnann1mYXoGGMnncEZu8HddkWzTUIbiOtLWKcQjLntK+Qa30q7A1/JqZUF3pdBRY4NqAPaFeJGcox8dAMKay8RTVBXqujvxkiFUbfMLV73Uxcw4//6EvUTX18+nmyVdLFbCYXHxZXlwol1pTyA9BXWnya2jd1PduD0PB881rCiRnMwIpUrMWiqQwk+EM0ogLdZRYxTTuUZjrI0fyP+aDzye3pFVWIH9aKgG+yL7aCoBIM/xIcGJikXmd1OIgJCFoJvC7XNg74MYJfBdiOFg8acgPFlkJaZ0kehKPB1PF9Z0ga8m03nny7LWfCmcZ1z2VO5WsfbnwVb1QMo2w+mHTMMr0Bdekw6zahT6IjxN9gyyl9wBI5eqqDxpzdRUtQ211tUu5v7pa05ugoJBSxdldM/U/YztkWyhbAAA=' | base64 -d | gunzip > "$RUNNER_TEMP/pass56.py"
+          python3 "$RUNNER_TEMP/pass56.py"
+
+      - name: Commit patched sources
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "already patched"
+          else
+            git commit -m "ci: apply pass 56 control center and 3D scan UI patch"
+            git push origin HEAD:fix/cc-3dscan-ui-2026-12-25
+          fi
+
+      - name: Dispatch IPA build and wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh workflow run build-ipa.yml --ref fix/cc-3dscan-ui-2026-12-25 --repo "$GITHUB_REPOSITORY"
+          RUN_ID=""
+          for i in $(seq 1 12); do
+            sleep 10
+            RUN_ID=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build-ipa.yml --branch fix/cc-3dscan-ui-2026-12-25 --event workflow_dispatch --limit 1 --json databaseId -q '.[0].databaseId // empty')
+            if [ -n "$RUN_ID" ]; then break; fi
+          done
+          test -n "$RUN_ID"
+          echo "RUN_ID=$RUN_ID" >> "$GITHUB_ENV"
+          STATUS=""
+          for i in $(seq 1 95); do
+            sleep 60
+            STATUS=$(gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" --json status,conclusion -q '.status + ":" + (.conclusion // "")')
+            echo "build status: $STATUS"
+            case "$STATUS" in
+              completed:*) break;;
+            esac
+          done
+          echo "FINAL=$STATUS" >> "$GITHUB_ENV"
+
+      - name: Publish signed IPA release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ env.RUN_ID }}
+          FINAL: ${{ env.FINAL }}
+        run: |
+          set -euo pipefail
+          echo "final: $FINAL"
+          case "$FINAL" in
+            completed:success) ;;
+            *) echo "build did not succeed"; exit 1;;
+          esac
+          mkdir -p dist
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n DualCam-ipa -D dist
+          ls -l dist
+          TAG="build-cc56-${{ github.run_number }}"
+          gh release create "$TAG" dist/DualCam.ipa --repo "$GITHUB_REPOSITORY" --title "DualCam $TAG" --notes "Control Center icon-only grid + cleaner 3D object scan UI (pass 56)" --latest
