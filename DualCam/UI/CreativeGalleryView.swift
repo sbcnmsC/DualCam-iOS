@@ -56,14 +56,14 @@ struct GalleryDeleteConfirmCard: View {
     let onConfirm: () -> Void
 
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 16) {
             VStack(spacing: 5) {
                 Text(title)
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.white)
                 Text(message)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.64))
+                    .font(.system(size: 13, weight: .regular))
+                    .foregroundStyle(.white.opacity(0.66))
                     .multilineTextAlignment(.center)
             }
             .padding(.horizontal, 6)
@@ -74,18 +74,16 @@ struct GalleryDeleteConfirmCard: View {
                     onCancel()
                 } label: {
                     Text("取消")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 46)
-                        .background(Capsule(style: .continuous).fill(Color.white.opacity(0.14)))
-                        .overlay {
-                            Capsule(style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.7)
+                        .frame(height: 48)
+                        .background {
+                            DeleteCapsuleGlass(kind: .cancel)
                         }
                         .contentShape(Capsule(style: .continuous))
                 }
-                .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.97))
+                .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.96))
 
                 Button {
                     HapticFeedback.play(.button)
@@ -93,28 +91,72 @@ struct GalleryDeleteConfirmCard: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "trash")
-                            .font(.system(size: 14, weight: .semibold))
-                        Text(confirmTitle)
                             .font(.system(size: 15, weight: .semibold))
+                        Text(confirmTitle)
+                            .font(.system(size: 16, weight: .semibold))
                     }
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 46)
-                    .background(Capsule(style: .continuous).fill(Color(red: 1.0, green: 0.24, blue: 0.20)))
+                    .frame(height: 48)
+                    .background {
+                        DeleteCapsuleGlass(kind: .destructive)
+                    }
                     .contentShape(Capsule(style: .continuous))
                 }
-                .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.97))
+                .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.96))
             }
+            .liquidGlassGroup(spacing: 0)
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 18)
-        .padding(.bottom, 14)
+        .padding(.horizontal, 18)
+        .padding(.top, 20)
+        .padding(.bottom, 16)
         .frame(maxWidth: 330)
         .background {
             RoundedRectangle(cornerRadius: 30, style: .continuous)
-                .fill(Color.black.opacity(0.42))
+                .fill(Color.black.opacity(0.24))
         }
         .liquidGlassCard(cornerRadius: 30, prominence: 1.25)
+        // AppleLiquidDelete v57: ensure both card and capsules render true native Liquid Glass
+        // even when presented over another glass surface in the gallery or 3D viewers.
+        .environment(\.liquidGlassIsNested, false)
+    }
+}
+
+/// Native Liquid Glass capsule backgrounds for the delete confirmation actions.
+/// Destructive uses `Glass.tint` red so it refracts light like Apple's iOS 26 red glass button
+/// instead of drawing a flat opaque red rectangle.
+private struct DeleteCapsuleGlass: View {
+    enum Kind { case cancel, destructive }
+    let kind: Kind
+
+    var body: some View {
+        if #available(iOS 26.0, *) {
+            Color.clear
+                .glassEffect(glass, in: Capsule(style: .continuous))
+                .allowsHitTesting(false)
+        } else {
+            Capsule(style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay {
+                    Capsule(style: .continuous)
+                        .fill(kind == .destructive ? Color.red.opacity(0.72) : Color.white.opacity(0.06))
+                }
+                .overlay {
+                    Capsule(style: .continuous)
+                        .strokeBorder(Color.white.opacity(kind == .destructive ? 0.30 : 0.24), lineWidth: 0.8)
+                }
+                .allowsHitTesting(false)
+        }
+    }
+
+    @available(iOS 26.0, *)
+    private var glass: Glass {
+        switch kind {
+        case .cancel:
+            return Glass.regular.interactive()
+        case .destructive:
+            return Glass.regular.tint(Color(red: 1.0, green: 0.25, blue: 0.22)).interactive()
+        }
     }
 }
 

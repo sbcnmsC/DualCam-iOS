@@ -1997,7 +1997,7 @@ struct TopBar: View {
                                     }
                                 } label: {
                                     Image(systemName: "checkmark")
-                                        .font(.system(size: compactLayout ? 14 : 16, weight: .bold))
+                                        .font(.system(size: compactLayout ? 15 : 17, weight: .semibold))
                                         .foregroundStyle(Color.yellow)
                                         .frame(width: actionIconSize, height: actionIconSize)
                                         .contentShape(Circle())
@@ -2096,8 +2096,7 @@ struct TopBar: View {
                 iconButton(actionKey: key, icon: cam.cfg.liveMotion.icon,
                            active: cam.cfg.liveMotion != .composite,
                            dimmed: cam.cfg.outputMode == .original,
-                           label: "实况动态来源：\(cam.cfg.liveMotion.rawValue)",
-                           badge: cam.cfg.liveMotion.badge) {
+                           label: "实况动态来源：\(cam.cfg.liveMotion.rawValue)") {
                     if cam.cfg.outputMode == .original {
                         cam.showToast("「原图直出」没有合成图，动态片段取自各自镜头")
                         return
@@ -2109,19 +2108,19 @@ struct TopBar: View {
                 EmptyView()
             }
         case "outputMode":
-            let modeBadge: String = {
+            // CameraUIGlyph v57: pure SF Symbol per mode, zero text badge occluding the circle.
+            let modeIcon: String = {
                 switch cam.cfg.outputMode {
-                case .original: return "原"
-                case .composite: return "合"
-                case .both: return "双"
+                case .original: return "viewfinder"
+                case .composite: return "square.on.square"
+                case .both: return "photo.stack"
                 }
             }()
             iconButton(
                 actionKey: key,
-                icon: "viewfinder",
+                icon: modeIcon,
                 active: cam.cfg.outputMode == .original,
-                label: "保存模式：\(cam.cfg.outputMode.rawValue)，点击切换",
-                badge: modeBadge
+                label: "保存模式：\(cam.cfg.outputMode.rawValue)，点击切换"
             ) {
                 let all = OutputMode.allCases
                 let index = all.firstIndex(of: cam.cfg.outputMode) ?? 0
@@ -2131,8 +2130,7 @@ struct TopBar: View {
         case "timer":
             iconButton(actionKey: key, icon: cam.timerSeconds == 0 ? "timer" : "timer.circle.fill",
                        active: cam.timerSeconds > 0,
-                       label: cam.timerSeconds == 0 ? "设置倒计时" : "倒计时：\(cam.timerSeconds) 秒",
-                       badge: cam.timerSeconds == 0 ? nil : "\(cam.timerSeconds)") {
+                       label: cam.timerSeconds == 0 ? "设置倒计时" : "倒计时：\(cam.timerSeconds) 秒") {
                 HapticFeedback.play(.button)
                 onTimerTap()
             }
@@ -2175,7 +2173,7 @@ struct TopBar: View {
     private func iconButton(
         actionKey: String, icon: String, active: Bool, dimmed: Bool = false,
         disabled: Bool = false,
-        label: String, badge: String? = nil, activeTint: Color = .yellow,
+        label: String, activeTint: Color = .yellow,
         action: @escaping () -> Void
     ) -> some View {
         Button {
@@ -2186,20 +2184,10 @@ struct TopBar: View {
                 .animation(.smooth(duration: 0.28), value: iconRotationDegrees)
                 .font(.system(size: isCustomizing ? 15 : (compactLayout ? 15 : 17), weight: .semibold))
                 .foregroundStyle(active ? activeTint : Color.white)
+                .contentTransition(.symbolEffect(.replace))
                 .frame(width: actionIconSize, height: actionIconSize)
                 .contentShape(Circle())
                 .liquidGlassCircle(prominence: active ? 1.15 : 1, interactive: true)
-                .overlay(alignment: .topTrailing) {
-                    if let badge, !isCustomizing {
-                        Text(badge)
-                            .font(.system(size: 9, weight: .semibold, design: .rounded))
-                            .foregroundStyle(Color.white)
-                            .padding(.horizontal, 4)
-                            .frame(minHeight: 15)
-                            .background(Capsule().fill(Color.black.opacity(0.65)))
-                            .offset(x: 3, y: -3)
-                    }
-                }
                 .overlay(alignment: .topLeading) {
                     if isCustomizing {
                         Image(systemName: "minus.circle.fill").font(.system(size: 13, weight: .bold))
@@ -2370,7 +2358,7 @@ struct BottomBar: View {
             Image(systemName: splitButtonIcon)
                 .rotationEffect(.degrees(iconRotationDegrees))
                 .animation(.smooth(duration: 0.28), value: iconRotationDegrees)
-                .font(.system(size: 17, weight: .semibold))
+                .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(Color.white)
                 .frame(width: sideButtonSize, height: sideButtonSize)
                 .liquidGlassCircle(prominence: 1, interactive: true)
@@ -2406,7 +2394,7 @@ struct BottomBar: View {
             Image(systemName: "slider.horizontal.3")
                 .rotationEffect(.degrees(iconRotationDegrees))
                 .animation(.smooth(duration: 0.28), value: iconRotationDegrees)
-                .font(.system(size: 20, weight: .semibold))
+                .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(showPanel ? Color.yellow : Color.white)
                 .frame(width: sideButtonSize, height: sideButtonSize)
                 .liquidGlassCircle(prominence: 1, interactive: true)
@@ -2430,7 +2418,7 @@ struct BottomBar: View {
                 .rotationEffect(.degrees(iconRotationDegrees))
                 .animation(.smooth(duration: 0.28), value: iconRotationDegrees)
                 .animation(.easeInOut(duration: 0.18), value: cam.captureMode)
-                .font(.system(size: 18, weight: .medium))
+                .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(Color.white)
                 .frame(width: sideButtonSize, height: sideButtonSize)
                 .liquidGlassCircle(prominence: 1, interactive: true)

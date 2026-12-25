@@ -260,6 +260,46 @@ extension View {
     }
 }
 
+/// Standalone circular Liquid Glass background for floating icon buttons placed directly
+/// over the viewfinder (like iOS 26 Control Center). Optional tint is applied through the
+/// native `Glass.tint(_:)` optical pipeline — never a flat opaque color slab.
+struct AppleCircleGlassBackground: View {
+    var tint: Color? = nil
+    var interactive: Bool = true
+
+    var body: some View {
+        if #available(iOS 26.0, *) {
+            Color.clear
+                .glassEffect(makeGlass(), in: Circle())
+                .allowsHitTesting(false)
+        } else {
+            Circle()
+                .fill(.ultraThinMaterial)
+                .overlay {
+                    if let tint {
+                        Circle().fill(tint.opacity(0.38))
+                    }
+                }
+                .overlay {
+                    Circle().strokeBorder(
+                        Color.white.opacity(tint == nil ? 0.22 : 0.38),
+                        lineWidth: 0.8
+                    )
+                }
+                .allowsHitTesting(false)
+        }
+    }
+
+    @available(iOS 26.0, *)
+    private func makeGlass() -> Glass {
+        var glass: Glass = .regular
+        if let tint {
+            glass = glass.tint(tint)
+        }
+        return interactive ? glass.interactive() : glass
+    }
+}
+
 /// Lightweight press response for non-glass controls inside the panel.
 struct LiquidGlassPressStyle: ButtonStyle {
     var pressedScale: CGFloat = 0.94

@@ -74,46 +74,44 @@ struct ToolPanel: View {
     private var gridContent: some View {
         ControlCenterHubGrid(
             tab: $tab,
+            isLandscape: isLandscape,
             onTimerTap: onTimerTap,
             onNightAssistTap: onNightAssistTap,
             onClose: onClose
         )
     }
 
+    // AppleCCIcons v57: one font & symbol spec across every panel header.
+    private static let headerSymbolFont = Font.system(size: 14, weight: .semibold)
+    private static let headerTitleFont = Font.system(size: 15, weight: .semibold)
+
     private var portraitHeader: some View {
         HStack(spacing: 8) {
-            if tab == .home {
-                Color.clear
-                    .frame(width: 44, height: 32)
-            } else {
-                Button {
-                    HapticFeedback.play(.button)
-                    if let onBack {
-                        onBack()
-                    } else {
-                        tab = tab.isSettingsChild ? .settings : .home
-                    }
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color.white)
-                        .frame(width: 28, height: 28)
-                        .liquidGlassCircle(prominence: 0.8)
-                        .frame(width: 44, height: 32, alignment: .leading)
-                        .contentShape(Rectangle())
+            Button {
+                HapticFeedback.play(.button)
+                if let onBack {
+                    onBack()
+                } else {
+                    tab = tab.isSettingsChild ? .settings : .home
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("返回上一页")
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(Self.headerSymbolFont)
+                    .foregroundStyle(Color.white)
+                    .frame(width: 30, height: 30)
+                    .liquidGlassCircle(prominence: 0.9, interactive: true)
+                    .frame(width: 44, height: 32, alignment: .leading)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("返回上一页")
 
             Spacer(minLength: 0)
 
-            if tab != .home {
-                Text(pageTitle)
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.88))
-                    .lineLimit(1)
-            }
+            Text(pageTitle)
+                .font(Self.headerTitleFont)
+                .foregroundStyle(Color.white.opacity(0.92))
+                .lineLimit(1)
 
             Spacer(minLength: 0)
 
@@ -122,10 +120,10 @@ struct ToolPanel: View {
                 onClose?()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.85))
-                    .frame(width: 28, height: 28)
-                    .liquidGlassCircle(prominence: 0.8)
+                    .font(Self.headerSymbolFont)
+                    .foregroundStyle(Color.white.opacity(0.92))
+                    .frame(width: 30, height: 30)
+                    .liquidGlassCircle(prominence: 0.9, interactive: true)
                     .frame(width: 44, height: 32, alignment: .trailing)
                     .contentShape(Rectangle())
             }
@@ -136,29 +134,56 @@ struct ToolPanel: View {
         .frame(height: 34)
     }
 
+    /// Home (Control Center) header: no title text, just one floating glass close button.
+    private var homeHeader: some View {
+        HStack {
+            Spacer(minLength: 0)
+            Button {
+                HapticFeedback.play(.button)
+                onClose?()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.white)
+                    .frame(width: 30, height: 30)
+                    .background {
+                        AppleCircleGlassBackground(tint: nil, interactive: true)
+                    }
+                    .frame(width: 44, height: 32, alignment: .trailing)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭面板")
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 32)
+    }
+
     // Top 28pt is a dedicated button-free grabber strip owned by PanelPullContainer's pull gesture.
-    // portraitHeader (< and x buttons) starts strictly below it at y = 28pt so taps never conflict.
     static let grabberStripHeight: CGFloat = 28
+
+    private var grabberPill: some View {
+        Capsule()
+            .fill(Color.white.opacity(0.72))
+            .frame(width: 36, height: 5)
+            .shadow(color: Color.black.opacity(0.24), radius: 2, x: 0, y: 0.5)
+            .frame(maxWidth: .infinity)
+            .frame(height: Self.grabberStripHeight)
+            .allowsHitTesting(false)
+    }
 
     private var portraitContent: some View {
         VStack(spacing: 0) {
-            Capsule()
-                .fill(Color.white.opacity(0.80))
-                .frame(width: 38, height: 5)
-                .shadow(color: Color.black.opacity(0.22), radius: 2, x: 0, y: 0.5)
-                .frame(maxWidth: .infinity)
-                .frame(height: Self.grabberStripHeight)
-                .allowsHitTesting(false)
-
-            portraitHeader
+            grabberPill
 
             if tab == .home {
-                // SmoothPull v43: hub grid natural height is 282pt; nesting it in a 278pt
-                // ScrollView forced 4pt of permanent rubber-band bounce on every micro drag.
-                // Render it directly with no inner scroll view so panel pull is the only mover.
+                // AppleCCIcons v57: pure floating circular Liquid Glass controls with no
+                // monolithic background slab (matches iOS 26 Control Center in IMG_7815).
+                homeHeader
                 gridContent
                     .frame(maxWidth: .infinity)
             } else {
+                portraitHeader
                 ScrollView(.vertical, showsIndicators: false) {
                     selectedContent
                         .padding(.horizontal, 16)
@@ -173,69 +198,77 @@ struct ToolPanel: View {
         }
     }
 
+    /// Landscape sidebar: pure circular glass icons (no text labels), uniform 40pt circles.
+    private var landscapeSidebar: some View {
+        VStack(spacing: 6) {
+            ForEach(PanelTab.primaryTabs) { item in
+                let selected = tab == item
+                Button {
+                    if tab != item { HapticFeedback.play(.selection) }
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) { tab = item }
+                } label: {
+                    Image(systemName: item.icon)
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(selected ? Color.black : Color.white)
+                        .frame(width: 40, height: 40)
+                        .background {
+                            if tab == .home {
+                                AppleCircleGlassBackground(tint: selected ? Color.yellow : nil, interactive: true)
+                            } else {
+                                Circle().fill(Color.white.opacity(selected ? 0.92 : 0.10))
+                            }
+                        }
+                        .contentShape(Circle())
+                }
+                .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.92))
+                .accessibilityLabel(item.rawValue)
+            }
+
+            Spacer(minLength: 0)
+
+            if let onClose {
+                Button {
+                    HapticFeedback.play(.button)
+                    onClose()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Color.white)
+                        .frame(width: 40, height: 40)
+                        .background {
+                            if tab == .home {
+                                AppleCircleGlassBackground(tint: nil, interactive: true)
+                            } else {
+                                Circle().fill(Color.white.opacity(0.10))
+                            }
+                        }
+                        .contentShape(Circle())
+                }
+                .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.92))
+                .accessibilityLabel("关闭面板")
+            }
+        }
+        .frame(width: 52)
+        .padding(.vertical, 6)
+    }
+
     var body: some View {
         Group {
             if isLandscape {
                 HStack(spacing: 8) {
-                    VStack(spacing: 5) {
-                        ForEach(PanelTab.primaryTabs) { item in
-                            Button {
-                                if tab != item { HapticFeedback.play(.selection) }
-                                withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) { tab = item }
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: item.icon)
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .frame(width: 18)
-                                    Text(item.rawValue)
-                                        .font(.system(size: 11, weight: .medium))
-                                        .lineLimit(1)
-                                    Spacer(minLength: 0)
-                                }
-                                .foregroundStyle(tab == item ? Color.white : Color.white.opacity(0.6))
-                                .padding(.horizontal, 8)
-                                .frame(width: 96, height: 34)
-                                .background {
-                                    if tab == item {
-                                        LiquidGlassSurface(
-                                            shape: RoundedRectangle(cornerRadius: 10, style: .continuous),
-                                            prominence: 0.7
-                                        )
-                                    }
-                                }
-                            }
-                            .buttonStyle(.plain)
-                        }
+                    landscapeSidebar
 
-                        Spacer(minLength: 0)
-
-                        if let onClose {
-                            Button {
-                                HapticFeedback.play(.button)
-                                onClose()
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(Color.white.opacity(0.8))
-                                    .frame(width: 28, height: 28)
-                                    .liquidGlassCircle(prominence: 0.8)
-                                    .frame(width: 96, height: 30, alignment: .center)
-                            }
-                            .buttonStyle(.plain)
-                        }
+                    if tab != .home {
+                        Rectangle()
+                            .fill(Color.white.opacity(0.12))
+                            .frame(width: 1)
                     }
-                    .frame(width: 96)
-                    .padding(.vertical, 4)
 
-                    Rectangle()
-                        .fill(Color.white.opacity(0.12))
-                        .frame(width: 1)
-
-                    ScrollView(.vertical, showsIndicators: false) {
-                        if tab == .home {
-                            gridContent
-                                .frame(maxWidth: .infinity)
-                        } else {
+                    if tab == .home {
+                        gridContent
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                    } else {
+                        ScrollView(.vertical, showsIndicators: false) {
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack(spacing: 8) {
                                     Button {
@@ -249,16 +282,16 @@ struct ToolPanel: View {
                                         }
                                     } label: {
                                         Image(systemName: "chevron.left")
-                                            .font(.system(size: 14, weight: .bold))
+                                            .font(Self.headerSymbolFont)
                                             .foregroundStyle(Color.white)
-                                            .frame(width: 32, height: 32)
-                                            .liquidGlassCircle(prominence: 0.6)
+                                            .frame(width: 30, height: 30)
+                                            .liquidGlassCircle(prominence: 0.9, interactive: true)
                                     }
                                     .buttonStyle(LiquidGlassPressStyle())
                                     .accessibilityLabel("返回上一页")
 
                                     Text(pageTitle)
-                                        .font(.system(size: 15, weight: .semibold))
+                                        .font(Self.headerTitleFont)
                                         .foregroundStyle(Color.white)
 
                                     Spacer(minLength: 0)
@@ -272,8 +305,9 @@ struct ToolPanel: View {
                                     .padding(.vertical, 4)
                             }
                         }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .padding(5)
             } else {
@@ -284,10 +318,28 @@ struct ToolPanel: View {
         .labelStyle(RotatingSymbolLabelStyle(degrees: 0))
         .foregroundStyle(Color.white)
         .tint(Color.yellow)
-        .environment(\.liquidGlassIsNested, true)
-        .liquidGlassCard(cornerRadius: 32, prominence: 1.2)
-        .padding(.horizontal, isLandscape ? 4 : 8)
-        .padding(.bottom, 4)
+        .modifier(PanelSurfaceModifier(isHubHome: tab == .home))
+        .padding(.horizontal, tab == .home ? (isLandscape ? 0 : 2) : (isLandscape ? 4 : 8))
+        .padding(.bottom, tab == .home && !isLandscape ? 12 : 4)
+    }
+}
+
+/// Hub home floats individual native glass circles directly over the viewfinder (no card behind them,
+/// and `liquidGlassIsNested = false` so every circle renders real optical Liquid Glass). Subpages keep
+/// the glass panel card and flat nested fills (Apple HIG: never stack glass inside glass).
+private struct PanelSurfaceModifier: ViewModifier {
+    let isHubHome: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isHubHome {
+            content
+                .environment(\.liquidGlassIsNested, false)
+        } else {
+            content
+                .environment(\.liquidGlassIsNested, true)
+                .liquidGlassCard(cornerRadius: 32, prominence: 1.2)
+        }
     }
 }
 
@@ -481,8 +533,7 @@ private struct GridTileGlass: View {
     }
 }
 
-/// Native Control Center landing page: circular toggles, 2×2 status tiles and native Menus.
-/// Flat fills inside the glass panel follow Apple HIG Materials (no glass-on-glass in content).
+// AppleCCIcons v57: iOS 26 Control Center style — pure circular Liquid Glass icon buttons, zero text.
 private enum HubActionKind: String {
     case flash
     case livePhoto
@@ -496,19 +547,31 @@ private enum HubActionKind: String {
     case aspectCycle
     case layoutCycle
     case outputCycle
+    case aspectMenu
+    case outputMenu
     case pageParams
     case pageFilter
     case pagePip
     case pageSettings
 
+    /// Curated 16-function default grid (4×4 portrait, 8×2 landscape), identical 56/50pt glass circles.
+    static let defaultGrid: [HubActionKind] = [
+        .flash, .livePhoto, .timer, .grid,
+        .night, .lowLight, .stabilization, .mirror,
+        .swapCamera, .layoutCycle, .aspectMenu, .outputMenu,
+        .pageParams, .pageFilter, .pagePip, .pageSettings
+    ]
+
     static let toggleKinds: [HubActionKind] = [
         .flash, .livePhoto, .timer, .grid, .night, .lowLight, .stabilization, .mirror
     ]
     static let actionKinds: [HubActionKind] = [
-        .swapCamera, .aspectCycle, .layoutCycle, .outputCycle,
+        .swapCamera, .layoutCycle, .aspectMenu, .outputMenu,
+        .aspectCycle, .outputCycle,
         .pageParams, .pageFilter, .pagePip, .pageSettings
     ]
 
+    /// Names are used only for VoiceOver and the long-press customization menu — never drawn on buttons.
     var title: String {
         switch self {
         case .flash: return "闪光灯"
@@ -520,13 +583,13 @@ private enum HubActionKind: String {
         case .stabilization: return "视频防抖"
         case .mirror: return "前置镜像"
         case .swapCamera: return "翻转摄像头"
-        case .aspectCycle: return "切换画幅"
-        case .layoutCycle: return "切换双摄布局"
-        case .outputCycle: return "切换保存方式"
-        case .pageParams: return "参数页"
-        case .pageFilter: return "滤镜页"
-        case .pagePip: return "双摄页"
-        case .pageSettings: return "设置页"
+        case .aspectCycle, .aspectMenu: return "画幅比例"
+        case .layoutCycle: return "双摄布局"
+        case .outputCycle, .outputMenu: return "保存方式"
+        case .pageParams: return "参数"
+        case .pageFilter: return "滤镜"
+        case .pagePip: return "双摄"
+        case .pageSettings: return "设置"
         }
     }
 
@@ -541,35 +604,14 @@ private enum HubActionKind: String {
         case .stabilization: return "hand.raised.fill"
         case .mirror: return "arrow.left.and.right"
         case .swapCamera: return "arrow.triangle.2.circlepath"
-        case .aspectCycle: return "aspectratio"
+        case .aspectCycle, .aspectMenu: return "aspectratio"
         case .layoutCycle: return "rectangle.on.rectangle"
         case .outputCycle: return "square.and.arrow.down"
-        case .pageParams: return "slider.horizontal.3"
-        case .pageFilter: return "circle.lefthalf.filled"
-        case .pagePip: return "pip"
-        case .pageSettings: return "gearshape"
-        }
-    }
-}
-
-private enum HubSlotGroup {
-    case circle
-    case card
-    case mini
-
-    var count: Int {
-        switch self {
-        case .circle: return 5
-        case .card: return 4
-        case .mini: return 3
-        }
-    }
-
-    var defaults: [HubActionKind] {
-        switch self {
-        case .circle: return [.flash, .livePhoto, .timer, .grid, .night]
-        case .card: return [.pageParams, .pageFilter, .pagePip, .pageSettings]
-        case .mini: return [.lowLight, .stabilization, .mirror]
+        case .outputMenu: return "photo.stack"
+        case .pageParams: return PanelTab.params.icon
+        case .pageFilter: return PanelTab.filter.icon
+        case .pagePip: return PanelTab.pip.icon
+        case .pageSettings: return PanelTab.settings.icon
         }
     }
 }
@@ -577,216 +619,126 @@ private enum HubSlotGroup {
 private struct HubActionPresentation {
     let icon: String
     let title: String
-    let shortTitle: String
     let subtitle: String
     let isActive: Bool
-    let tint: Color
     let disabled: Bool
 }
 
-/// Native Control Center landing page: circular toggles, 2×2 status tiles and native Menus.
-/// Long-press any button on the three rows above the bottom menus to customize function or order.
-/// Flat fills inside the glass panel follow Apple HIG Materials (no glass-on-glass in content).
 private struct ControlCenterHubGrid: View {
     @EnvironmentObject private var cam: CameraManager
     @Binding var tab: PanelTab
+    var isLandscape: Bool = false
     var onTimerTap: (() -> Void)? = nil
     var onNightAssistTap: (() -> Void)? = nil
     var onClose: (() -> Void)? = nil
 
-    // LongPressHub v32: user-customizable button slots persisted via AppStorage
-    @AppStorage("dualcam.cc.v32.circle") private var circleRaw: String = ""
-    @AppStorage("dualcam.cc.v32.card") private var cardRaw: String = ""
-    @AppStorage("dualcam.cc.v32.mini") private var miniRaw: String = ""
+    // AppleCCIcons v57: unified 16-slot grid persisted in one AppStorage key.
+    @AppStorage("dualcam.cc.v57.slots") private var gridRaw: String = ""
 
-    private let cardColumns = [
-        GridItem(.flexible(), spacing: 10),
-        GridItem(.flexible(), spacing: 10)
-    ]
+    private var columnCount: Int { isLandscape ? 8 : 4 }
+
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 12), count: columnCount)
+    }
+
+    private var circleSize: CGFloat { isLandscape ? 50 : 56 }
+    private var circleIconSize: CGFloat { isLandscape ? 20 : 22 }
+
+    private var items: [HubActionKind] {
+        let parsed = gridRaw.split(separator: ",").compactMap { HubActionKind(rawValue: String($0)) }
+        if parsed.isEmpty { return HubActionKind.defaultGrid }
+        var result = parsed
+        var fill = 0
+        while result.count < HubActionKind.defaultGrid.count {
+            result.append(HubActionKind.defaultGrid[fill % HubActionKind.defaultGrid.count])
+            fill += 1
+        }
+        return Array(result.prefix(HubActionKind.defaultGrid.count))
+    }
 
     var body: some View {
-        let circleItems = slots(for: .circle)
-        let cardItems = slots(for: .card)
-        let miniItems = slots(for: .mini)
-
-        VStack(spacing: 11) {
-            HStack(spacing: 6) {
-                ForEach(circleItems.indices, id: \.self) { index in
-                    let kind = circleItems[index]
-                    let info = presentation(for: kind)
-                    circleButton(info: info) { perform(kind) }
-                        .contextMenu {
-                            slotMenu(group: .circle, index: index, current: kind)
-                        }
-                }
+        LazyVGrid(columns: columns, spacing: isLandscape ? 14 : 16) {
+            ForEach(items.indices, id: \.self) { index in
+                slotControl(index: index, kind: items[index])
             }
-            .padding(.horizontal, 2)
-
-            LazyVGrid(columns: cardColumns, spacing: 10) {
-                ForEach(cardItems.indices, id: \.self) { index in
-                    let kind = cardItems[index]
-                    let info = presentation(for: kind)
-                    hubCard(info: info) { perform(kind) }
-                        .contextMenu {
-                            slotMenu(group: .card, index: index, current: kind)
-                        }
-                }
-            }
-
-            HStack(spacing: 10) {
-                Menu {
-                    Picker("画幅", selection: Binding(
-                        get: { cam.cfg.aspect },
-                        set: { newValue in
-                            if newValue != cam.cfg.aspect { HapticFeedback.play(.selection) }
-                            cam.cfg.aspect = newValue
-                        }
-                    )) {
-                        ForEach(CanvasAspect.allCases, id: \.self) { item in
-                            Text(item.rawValue).tag(item)
-                        }
-                    }
-                } label: {
-                    menuCapsuleLabel(icon: "aspectratio", text: cam.cfg.aspect.rawValue)
-                }
-                .buttonStyle(.plain)
-
-                Menu {
-                    Picker("保存", selection: Binding(
-                        get: { cam.cfg.outputMode },
-                        set: { newValue in
-                            if newValue != cam.cfg.outputMode { HapticFeedback.play(.selection) }
-                            cam.cfg.outputMode = newValue
-                        }
-                    )) {
-                        ForEach(OutputMode.allCases, id: \.self) { item in
-                            Text(item.rawValue).tag(item)
-                        }
-                    }
-                } label: {
-                    menuCapsuleLabel(icon: "square.and.arrow.down", text: cam.cfg.outputMode.rawValue)
-                }
-                .buttonStyle(.plain)
-                .disabled(cam.isRecording)
-                .opacity(cam.isRecording ? 0.45 : 1)
-            }
-
-            HStack(spacing: 8) {
-                ForEach(miniItems.indices, id: \.self) { index in
-                    let kind = miniItems[index]
-                    let info = presentation(for: kind)
-                    miniCapsule(info: info) { perform(kind) }
-                        .contextMenu {
-                            slotMenu(group: .mini, index: index, current: kind)
-                        }
-                }
-            }
-
         }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 8)
+        .padding(.horizontal, isLandscape ? 12 : 16)
+        .padding(.vertical, isLandscape ? 4 : 2)
+        .padding(.bottom, isLandscape ? 0 : 6)
+        // spacing: 0 batches glass rendering without merging adjacent circles (Apple HIG).
+        .liquidGlassGroup(spacing: 0)
+        .environment(\.liquidGlassIsNested, false)
     }
 
-    // MARK: - Slot persistence and customization
+    // MARK: - Slot customization (long-press any circle, all text lives only inside the system menu)
 
-    private func slots(for group: HubSlotGroup) -> [HubActionKind] {
-        let raw: String
-        switch group {
-        case .circle: raw = circleRaw
-        case .card: raw = cardRaw
-        case .mini: raw = miniRaw
-        }
-        let parsed = raw.split(separator: ",").compactMap { HubActionKind(rawValue: String($0)) }
-        if parsed.isEmpty { return group.defaults }
-        var result = parsed
-        var fillIndex = 0
-        while result.count < group.count {
-            result.append(group.defaults[fillIndex % group.defaults.count])
-            fillIndex += 1
-        }
-        return Array(result.prefix(group.count))
-    }
-
-    private func setSlots(_ items: [HubActionKind], for group: HubSlotGroup) {
-        let raw = items.map { $0.rawValue }.joined(separator: ",")
-        switch group {
-        case .circle: circleRaw = raw
-        case .card: cardRaw = raw
-        case .mini: miniRaw = raw
-        }
-    }
-
-    private func replaceSlot(group: HubSlotGroup, index: Int, with kind: HubActionKind) {
-        var items = slots(for: group)
-        guard items.indices.contains(index) else { return }
-        items[index] = kind
-        HapticFeedback.play(.selection)
+    private func setItems(_ newItems: [HubActionKind]) {
         withAnimation(.easeInOut(duration: 0.2)) {
-            setSlots(items, for: group)
+            gridRaw = newItems.map { $0.rawValue }.joined(separator: ",")
         }
     }
 
-    private func moveSlot(group: HubSlotGroup, index: Int, offset: Int) {
-        var items = slots(for: group)
+    private func replaceSlot(index: Int, with kind: HubActionKind) {
+        var next = items
+        guard next.indices.contains(index) else { return }
+        next[index] = kind
+        HapticFeedback.play(.selection)
+        setItems(next)
+    }
+
+    private func moveSlot(index: Int, offset: Int) {
+        var next = items
         let target = index + offset
-        guard items.indices.contains(index), items.indices.contains(target) else { return }
-        items.swapAt(index, target)
+        guard next.indices.contains(index), next.indices.contains(target) else { return }
+        next.swapAt(index, target)
         HapticFeedback.play(.selection)
-        withAnimation(.easeInOut(duration: 0.2)) {
-            setSlots(items, for: group)
-        }
-    }
-
-    private func resetSlots(group: HubSlotGroup) {
-        HapticFeedback.play(.selection)
-        withAnimation(.easeInOut(duration: 0.2)) {
-            setSlots(group.defaults, for: group)
-        }
+        setItems(next)
     }
 
     @ViewBuilder
-    private func slotMenu(group: HubSlotGroup, index: Int, current: HubActionKind) -> some View {
+    private func slotMenu(index: Int, current: HubActionKind) -> some View {
         Section {
             ForEach(HubActionKind.toggleKinds, id: \.self) { option in
                 Button {
-                    replaceSlot(group: group, index: index, with: option)
+                    replaceSlot(index: index, with: option)
                 } label: {
                     Label(option.title, systemImage: option == current ? "checkmark" : option.menuIcon)
                 }
             }
         } header: {
-            Text("替换为开关")
+            Text("替换开关")
         }
 
         Section {
             ForEach(HubActionKind.actionKinds, id: \.self) { option in
                 Button {
-                    replaceSlot(group: group, index: index, with: option)
+                    replaceSlot(index: index, with: option)
                 } label: {
                     Label(option.title, systemImage: option == current ? "checkmark" : option.menuIcon)
                 }
             }
         } header: {
-            Text("替换为页面或切换")
+            Text("替换功能或页面")
         }
 
         Section {
             Button {
-                moveSlot(group: group, index: index, offset: -1)
+                moveSlot(index: index, offset: -1)
             } label: {
                 Label("前移一位", systemImage: "arrow.left")
             }
             .disabled(index == 0)
 
             Button {
-                moveSlot(group: group, index: index, offset: 1)
+                moveSlot(index: index, offset: 1)
             } label: {
                 Label("后移一位", systemImage: "arrow.right")
             }
-            .disabled(index >= group.count - 1)
+            .disabled(index >= items.count - 1)
 
             Button {
-                resetSlots(group: group)
+                HapticFeedback.play(.selection)
+                setItems(HubActionKind.defaultGrid)
             } label: {
                 Label("恢复默认布局", systemImage: "arrow.counterclockwise")
             }
@@ -795,109 +747,121 @@ private struct ControlCenterHubGrid: View {
         }
     }
 
-    // MARK: - Action presentation and execution
+    // MARK: - Presentation & actions
 
     private func presentation(for kind: HubActionKind) -> HubActionPresentation {
         switch kind {
         case .flash:
             return HubActionPresentation(
                 icon: cam.flashEnabled ? "bolt.fill" : "bolt.slash.fill",
-                title: "闪光灯", shortTitle: "闪光灯",
+                title: "闪光灯",
                 subtitle: cam.flashEnabled ? "开启" : "关闭",
-                isActive: cam.flashEnabled, tint: .yellow, disabled: false
+                isActive: cam.flashEnabled, disabled: false
             )
         case .livePhoto:
             return HubActionPresentation(
-                icon: "livephoto", title: "实况照片", shortTitle: "实况",
+                icon: cam.cfg.livePhoto ? "livephoto" : "livephoto.slash",
+                title: "实况照片",
                 subtitle: cam.cfg.livePhoto ? "开启" : "关闭",
                 isActive: cam.cfg.livePhoto && cam.captureMode == .photo,
-                tint: .yellow, disabled: !cam.canToggleLivePhoto
+                disabled: !cam.canToggleLivePhoto
             )
         case .timer:
             return HubActionPresentation(
-                icon: "timer", title: "计时器",
-                shortTitle: cam.timerSeconds > 0 ? "\(cam.timerSeconds) 秒" : "计时器",
+                icon: cam.timerSeconds > 0 ? "timer.circle.fill" : "timer",
+                title: "计时器",
                 subtitle: cam.timerSeconds > 0 ? "\(cam.timerSeconds) 秒" : "关闭",
-                isActive: cam.timerSeconds > 0, tint: .yellow, disabled: false
+                isActive: cam.timerSeconds > 0, disabled: false
             )
         case .grid:
             return HubActionPresentation(
-                icon: "grid", title: "参考线", shortTitle: "参考线",
+                icon: "grid", title: "参考线",
                 subtitle: cam.cfg.showGrid ? "开启" : "关闭",
-                isActive: cam.cfg.showGrid, tint: .yellow, disabled: false
+                isActive: cam.cfg.showGrid, disabled: false
             )
         case .night:
             return HubActionPresentation(
-                icon: "moon.stars.fill", title: "夜间助手", shortTitle: "夜间",
+                icon: "moon.stars.fill", title: "夜间助手",
                 subtitle: "夜间补光设置",
-                isActive: false, tint: .white, disabled: false
+                isActive: false, disabled: false
             )
         case .lowLight:
             return HubActionPresentation(
-                icon: "moon.fill", title: "弱光增亮", shortTitle: "弱光",
+                icon: "moon.fill", title: "弱光增亮",
                 subtitle: cam.cfg.lowLight ? "开启" : "关闭",
-                isActive: cam.cfg.lowLight, tint: .yellow, disabled: false
+                isActive: cam.cfg.lowLight, disabled: false
             )
         case .stabilization:
             return HubActionPresentation(
-                icon: "hand.raised.fill", title: "视频防抖", shortTitle: "防抖",
+                icon: "hand.raised.fill", title: "视频防抖",
                 subtitle: cam.cfg.stabilization ? "开启" : "关闭",
-                isActive: cam.cfg.stabilization, tint: .yellow, disabled: cam.isRecording
+                isActive: cam.cfg.stabilization, disabled: cam.isRecording
             )
         case .mirror:
             return HubActionPresentation(
-                icon: "arrow.left.and.right", title: "前置镜像", shortTitle: "镜像",
+                icon: "arrow.left.and.right", title: "前置镜像",
                 subtitle: cam.cfg.mirrorFront ? "开启" : "关闭",
-                isActive: cam.cfg.mirrorFront, tint: .yellow, disabled: false
+                isActive: cam.cfg.mirrorFront, disabled: false
             )
         case .swapCamera:
             return HubActionPresentation(
-                icon: "arrow.triangle.2.circlepath", title: "翻转摄像头", shortTitle: "翻转",
+                icon: "arrow.triangle.2.circlepath", title: "翻转摄像头",
                 subtitle: "切换前后镜头",
-                isActive: false, tint: .white, disabled: cam.isRecording || cam.isCapturingPhoto
+                isActive: false, disabled: cam.isRecording || cam.isCapturingPhoto
             )
-        case .aspectCycle:
+        case .aspectCycle, .aspectMenu:
             return HubActionPresentation(
-                icon: "aspectratio", title: "画幅比例", shortTitle: "画幅",
+                icon: "aspectratio", title: "画幅比例",
                 subtitle: cam.cfg.aspect.specTitle,
-                isActive: false, tint: .white, disabled: false
+                isActive: cam.cfg.aspect != .free, disabled: false
             )
         case .layoutCycle:
+            let layoutIcon: String
+            switch cam.cfg.layout {
+            case .pip: layoutIcon = "rectangle.on.rectangle"
+            case .split: layoutIcon = Compositor.splitIsSideBySide(cfg: cam.cfg) ? "rectangle.split.2x1" : "rectangle.split.1x2"
+            case .single: layoutIcon = "camera"
+            }
             return HubActionPresentation(
-                icon: "rectangle.on.rectangle", title: "双摄布局", shortTitle: "布局",
+                icon: layoutIcon, title: "双摄布局",
                 subtitle: cam.cfg.layout.rawValue,
-                isActive: cam.cfg.layout != .single,
-                tint: cam.cfg.layout != .single ? .yellow : .white, disabled: false
+                isActive: cam.cfg.layout != .single, disabled: false
             )
-        case .outputCycle:
+        case .outputCycle, .outputMenu:
+            let outputIcon: String
+            switch cam.cfg.outputMode {
+            case .original: outputIcon = "viewfinder"
+            case .composite: outputIcon = "square.on.square"
+            case .both: outputIcon = "photo.stack"
+            }
             return HubActionPresentation(
-                icon: "square.and.arrow.down", title: "保存方式", shortTitle: "保存",
+                icon: outputIcon, title: "保存方式",
                 subtitle: cam.cfg.outputMode.rawValue,
-                isActive: false, tint: .white, disabled: cam.isRecording
+                isActive: cam.cfg.outputMode == .original, disabled: cam.isRecording
             )
         case .pageParams:
             return HubActionPresentation(
-                icon: PanelTab.params.icon, title: "参数", shortTitle: "参数",
+                icon: PanelTab.params.icon, title: "参数",
                 subtitle: String(format: "%+.1f EV", Double(cam.slotStates[0].exposureBias)),
-                isActive: false, tint: .yellow, disabled: false
+                isActive: false, disabled: false
             )
         case .pageFilter:
             return HubActionPresentation(
-                icon: PanelTab.filter.icon, title: "滤镜", shortTitle: "滤镜",
+                icon: PanelTab.filter.icon, title: "滤镜",
                 subtitle: cam.cfg.filter.rawValue,
-                isActive: false, tint: cam.cfg.filter == .original ? .white : .pink, disabled: false
+                isActive: cam.cfg.filter != .original, disabled: false
             )
         case .pagePip:
             return HubActionPresentation(
-                icon: PanelTab.pip.icon, title: "双摄", shortTitle: "双摄",
+                icon: PanelTab.pip.icon, title: "双摄",
                 subtitle: cam.cfg.layout.rawValue,
-                isActive: false, tint: cam.cfg.layout != .single ? .yellow : .white, disabled: false
+                isActive: cam.cfg.layout != .single, disabled: false
             )
         case .pageSettings:
             return HubActionPresentation(
-                icon: PanelTab.settings.icon, title: "设置", shortTitle: "设置",
+                icon: PanelTab.settings.icon, title: "设置",
                 subtitle: "\(cam.resolutionStatusText) · \(cam.cfg.fps) fps",
-                isActive: false, tint: .white, disabled: false
+                isActive: false, disabled: false
             )
         }
     }
@@ -932,14 +896,14 @@ private struct ControlCenterHubGrid: View {
             cam.cfg.mirrorFront.toggle()
         case .swapCamera:
             cam.swapCameras()
-        case .aspectCycle:
+        case .aspectCycle, .aspectMenu:
             let all = CanvasAspect.allCases
             if let idx = all.firstIndex(of: cam.cfg.aspect), !all.isEmpty {
                 cam.cfg.aspect = all[(idx + 1) % all.count]
             }
         case .layoutCycle:
             cam.toggleLayout()
-        case .outputCycle:
+        case .outputCycle, .outputMenu:
             let all = OutputMode.allCases
             if let idx = all.firstIndex(of: cam.cfg.outputMode), !all.isEmpty {
                 cam.cfg.outputMode = all[(idx + 1) % all.count]
@@ -955,122 +919,85 @@ private struct ControlCenterHubGrid: View {
         }
     }
 
-    private func circleButton(info: HubActionPresentation, action: @escaping () -> Void) -> some View {
-        Button {
-            guard !info.disabled else { return }
-            HapticFeedback.play(.selection)
-            action()
-        } label: {
-            ZStack {
-                Circle()
-                    .fill(info.isActive ? Color.white.opacity(0.96) : Color.white.opacity(0.15))
-                Circle()
-                    .strokeBorder(Color.white.opacity(info.isActive ? 0.0 : 0.32), lineWidth: 0.7)
-                Image(systemName: info.icon)
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(info.isActive ? Color.black : Color.white)
-                    .shadow(color: Color.black.opacity(info.isActive ? 0 : 0.30), radius: 2, x: 0, y: 0.5)
-            }
-            .frame(width: 50, height: 50)
-            .frame(maxWidth: .infinity)
-            .frame(height: 52)
-            .contentShape(Rectangle())
-            .opacity(info.disabled ? 0.38 : 1)
-        }
-        .buttonStyle(LiquidGlassPressStyle())
-        .accessibilityLabel(info.title)
-    }
+    // MARK: - Pure-icon glass circle controls (zero text, zero chevrons, unified geometry)
 
-    private func hubCard(info: HubActionPresentation, action: @escaping () -> Void) -> some View {
-        Button {
-            guard !info.disabled else { return }
-            HapticFeedback.play(.selection)
-            action()
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: info.icon)
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(info.isActive ? Color.white : Color.white.opacity(0.94))
-                    .frame(width: 22, height: 22)
-                Text(info.title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(info.isActive ? 1.0 : 0.9))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                Spacer(minLength: 2)
-                Circle()
-                    .fill(Color.white)
-                    .frame(width: 5, height: 5)
-                    .opacity(info.isActive ? 1 : 0)
-            }
-            .shadow(color: Color.black.opacity(0.24), radius: 1.8, x: 0, y: 0.5)
-            .padding(.horizontal, 13)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: 50)
-            .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Color.white.opacity(info.isActive ? 0.20 : 0.13))
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color.white.opacity(info.isActive ? 0.38 : 0.26), lineWidth: 0.7)
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .opacity(info.disabled ? 0.45 : 1)
-        }
-        .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.97))
-    }
-
-    private func menuCapsuleLabel(icon: String, text: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.system(size: 12, weight: .semibold))
-            Text(text)
-                .font(.system(size: 12, weight: .medium))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            Spacer(minLength: 2)
-            Image(systemName: "chevron.up.chevron.down")
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.78))
-        }
-        .foregroundStyle(Color.white.opacity(0.96))
-        .shadow(color: Color.black.opacity(0.24), radius: 1.8, x: 0, y: 0.5)
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity)
-        .frame(height: 36)
-        .background(Capsule().fill(Color.white.opacity(0.13)))
-        .overlay { Capsule().strokeBorder(Color.white.opacity(0.26), lineWidth: 0.7) }
-    }
-
-    private func miniCapsule(info: HubActionPresentation, action: @escaping () -> Void) -> some View {
-        Button {
-            guard !info.disabled else { return }
-            HapticFeedback.play(.selection)
-            action()
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: info.icon)
-                    .font(.system(size: 10.5, weight: .semibold))
-                Text(info.shortTitle)
-                    .font(.system(size: 11, weight: .medium))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-            }
-            .foregroundStyle(info.isActive ? Color.black : Color.white.opacity(0.96))
-            .shadow(color: Color.black.opacity(info.isActive ? 0 : 0.24), radius: 1.5, x: 0, y: 0.5)
-            .frame(maxWidth: .infinity)
-            .frame(height: 32)
-            .background(Capsule().fill(info.isActive ? Color.white.opacity(0.95) : Color.white.opacity(0.13)))
-            .overlay {
-                if !info.isActive {
-                    Capsule().strokeBorder(Color.white.opacity(0.26), lineWidth: 0.7)
+    @ViewBuilder
+    private func slotControl(index: Int, kind: HubActionKind) -> some View {
+        let info = presentation(for: kind)
+        Group {
+            if kind == .aspectMenu {
+                Menu {
+                    Picker("画幅", selection: Binding(
+                        get: { cam.cfg.aspect },
+                        set: { newValue in
+                            if newValue != cam.cfg.aspect { HapticFeedback.play(.selection) }
+                            cam.cfg.aspect = newValue
+                        }
+                    )) {
+                        ForEach(CanvasAspect.allCases, id: \.self) { item in
+                            Text(item.rawValue).tag(item)
+                        }
+                    }
+                } label: {
+                    circleLabel(info: info)
                 }
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+            } else if kind == .outputMenu {
+                Menu {
+                    Picker("保存", selection: Binding(
+                        get: { cam.cfg.outputMode },
+                        set: { newValue in
+                            if newValue != cam.cfg.outputMode { HapticFeedback.play(.selection) }
+                            cam.cfg.outputMode = newValue
+                        }
+                    )) {
+                        ForEach(OutputMode.allCases, id: \.self) { item in
+                            Text(item.rawValue).tag(item)
+                        }
+                    }
+                } label: {
+                    circleLabel(info: info)
+                }
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+            } else {
+                Button {
+                    guard !info.disabled else { return }
+                    HapticFeedback.play(.selection)
+                    perform(kind)
+                } label: {
+                    circleLabel(info: info)
+                }
+                .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.90))
             }
-            .contentShape(Capsule())
-            .opacity(info.disabled ? 0.4 : 1)
         }
-        .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.96))
+        .frame(maxWidth: .infinity)
+        .frame(height: circleSize + 8)
+        .disabled(info.disabled)
+        .opacity(info.disabled ? 0.36 : 1)
+        .accessibilityLabel(info.title)
+        .accessibilityValue(info.subtitle)
+        .contextMenu {
+            slotMenu(index: index, current: kind)
+        }
+    }
+
+    private func circleLabel(info: HubActionPresentation) -> some View {
+        Image(systemName: info.icon)
+            .font(.system(size: circleIconSize, weight: .semibold))
+            .foregroundStyle(info.isActive ? Color.black : Color.white)
+            .contentTransition(.symbolEffect(.replace))
+            .frame(width: circleSize, height: circleSize)
+            .background {
+                AppleCircleGlassBackground(
+                    tint: info.isActive ? Color.yellow : nil,
+                    interactive: true
+                )
+            }
+            .contentShape(Circle())
+            .frame(maxWidth: .infinity, alignment: .center)
+            .frame(height: circleSize + 8)
     }
 }
 
