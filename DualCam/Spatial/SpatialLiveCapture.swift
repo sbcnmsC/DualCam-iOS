@@ -1923,19 +1923,25 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
         guard let maskCG = ctx.makeImage() else { return source }
         let rawMaskCI = CIImage(cgImage: maskCG)
         let scale = srcW / maskWf
-        let scaledMask = CIFilter(name: "CILanczosScaleTransform", parameters: [
-            "inputImage": rawMaskCI,
-            "inputScale": scale,
-            "inputAspectRatio": 1.0
-        ])?.outputImage.cropped(to: source.extent) ?? rawMaskCI.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        // SolidBgTypeCheck v53: explicit CIFilter outputImage unwrap
+        let fallbackMask = rawMaskCI.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        var scaledMask = fallbackMask
+        if let filter = CIFilter(name: "CILanczosScaleTransform") {
+            filter.setValue(rawMaskCI, forKey: kCIInputImageKey)
+            filter.setValue(scale, forKey: "inputScale")
+            filter.setValue(1.0, forKey: "inputAspectRatio")
+            if let output = filter.outputImage {
+                scaledMask = output.cropped(to: source.extent)
+            }
+        }
 
         let backdrop = CIImage(color: Self.ciBackdropColor(colorIndex)).cropped(to: source.extent)
-        let blended = CIFilter(name: "CIBlendWithMask", parameters: [
-            "inputImage": source,
-            "inputBackgroundImage": backdrop,
-            "inputMaskImage": scaledMask
-        ])?.outputImage
-        return blended?.cropped(to: source.extent) ?? source
+        guard let blendFilter = CIFilter(name: "CIBlendWithMask") else { return source }
+        blendFilter.setValue(source, forKey: kCIInputImageKey)
+        blendFilter.setValue(backdrop, forKey: kCIInputBackgroundImageKey)
+        blendFilter.setValue(scaledMask, forKey: kCIInputMaskImageKey)
+        guard let blended = blendFilter.outputImage else { return source }
+        return blended.cropped(to: source.extent)
     }
 
     private func makeColorBuffer(from image: CIImage) throws -> CVPixelBuffer {
