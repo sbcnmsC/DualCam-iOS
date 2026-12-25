@@ -563,6 +563,16 @@ private extension HubActionKind {
     ]
 }
 
+private struct HubActionPresentation {
+    let icon: String
+    let title: String
+    let shortTitle: String
+    let subtitle: String
+    let isActive: Bool
+    let tint: Color
+    let disabled: Bool
+}
+
 private struct ControlCenterHubGrid: View {
     @EnvironmentObject private var cam: CameraManager
     @Binding var tab: PanelTab
