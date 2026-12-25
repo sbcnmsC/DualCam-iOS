@@ -9,30 +9,56 @@ enum Compositor {
 
     /// forStill：兼容路径（实况 / 回退）的照片画布可以比录像大——单帧编码 JPEG 不受实时编码器限制，
     /// 「最高」档直接用摄像头全部像素；录像和预览合成仍封顶 4K 级，避免实时 HEVC 编码跟不上。
+    // IQMax v42: aspect-inscribed canvas inside oriented source pixels (never upscales, true 4K)
     static func canvasSize(aspect: CanvasAspect, resolution: ResolutionOption, sourceWidth: CGFloat,
-                           aspectRatio: CGFloat? = nil, forStill: Bool = false) -> CGSize {
+                           aspectRatio: CGFloat? = nil, forStill: Bool = false,
+                           sourceHeight: CGFloat? = nil) -> CGSize {
         let ratio = max(aspectRatio ?? aspect.value, 0.1)
+        if let sourceHeight, sourceWidth >= 360, sourceHeight >= 360 {
+            // Oriented source pixel dimensions (width along canvas X, height along canvas Y).
+            // Inscribe the largest exact-aspect rectangle inside the source so every output
+            // pixel is real sensor data — zero fake upscaling and zero wrong short-edge clamp.
+            let fittedW = min(sourceWidth, sourceHeight * ratio)
+            let fittedH = fittedW / ratio
+            var outW = fittedW
+            var outH = fittedH
+            if !forStill {
+                if resolution == .maximum {
+                    // Long edge capped at 4K UHD (3840) for real-time HEVC throughput.
+                    // Portrait 9:16 on a 2160x3840 stream yields true 2160x3840; landscape 16:9
+                    // on a 3840x2160 stream yields true 3840x2160 (not 2160x1215).
+                    let capScale = min(1, 3840 / max(outW, outH))
+                    outW *= capScale
+                    outH *= capScale
+                } else {
+                    // 720p / 1080p tiers describe the short edge, bounded by source resolution.
+                    let targetShort: CGFloat = resolution == .p720 ? 720 : 1080
+                    let shortEdge = max(min(outW, outH), 1)
+                    let scale = min(1, targetShort / shortEdge)
+                    outW *= scale
+                    outH *= scale
+                }
+            }
+            let w = max(2, floor(outW / 2) * 2)
+            let h = max(2, floor(outH / 2) * 2)
+            return CGSize(width: w, height: h)
+        }
+
+        // Legacy fallback when only a single width hint is supplied.
         var w: CGFloat
         if forStill {
-            // 静态帧（实况静态画面 / 兼容回退）不跟随录像分辨率档位，也没有 4K / 4032 上限：
-            // 直接用摄像头缓冲的原始像素宽度构图，再按画幅比例裁切。
             w = max(sourceWidth, 720)
         } else {
             switch resolution {
             case .p720:
-                // Resolution tiers describe the short edge, so landscape 16:9 is 1280×720
-                // while portrait 9:16 is 720×1280.
                 w = 720 * max(1, ratio)
             case .p1080:
                 w = 1080 * max(1, ratio)
             case .maximum:
-                // Landscape 4K needs a 3840-pixel width; portrait 4K is 2160×3840.
-                // Recording and preview composition stay capped at 4K-class output.
                 let widthLimit: CGFloat = ratio > 1.2 ? 3840 : 2160
                 w = min(max(sourceWidth, 720), widthLimit)
             }
         }
-        // Never upscale beyond the actual camera buffer.
         if sourceWidth >= 360 { w = min(w, sourceWidth) }
         w = floor(w / 2) * 2
         let h = (w / ratio / 2).rounded() * 2

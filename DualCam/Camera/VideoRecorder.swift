@@ -15,7 +15,7 @@ final class VideoRecorder {
     private let queue = DispatchQueue(label: "dualcam.writer")
     private let width: Int
     private let height: Int
-    private let outputColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    private let outputColorSpace = CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
     // Bound the number of video buffers in flight. Under encoder pressure, dropping a
     // late frame is preferable to retaining an unbounded queue of large BGRA buffers.
@@ -37,34 +37,48 @@ final class VideoRecorder {
         url = fileURL
         writer = w
 
-        // Live Photo motion is only 1.6 seconds, so spend more bitrate on preserving fine
-        // texture and reducing HEVC smearing than on long-form recording. Keep a hard ceiling
-        // to avoid oversized 4K buffers/files; ordinary video recording keeps its existing profile.
-        // Hardware-limit HEVC quality: ~0.16 bits per pixel per frame with resolution floors
-        // matching iPhone native Pro-grade bitrates (1080p ~24 Mbps, 4K30 ~48 Mbps, 4K60 ~82 Mbps).
+        // IQMax v42: HEVC with B-frames + explicit BT.709 tags + native-grade bitrate.
+        // Previously frame reordering was disabled and the stream had no color tags while
+        // frames were rendered in sRGB, causing both wasted bitrate and washed-out/greyish color.
+        // Now render colorSpace and AVVideoColorPropertiesKey match Rec.709 end to end.
         let px = Double(width) * Double(height)
         let rate = Double(max(fps, 24))
         let bitrate: Int
         if liveID != nil {
-            bitrate = min(80_000_000, max(20_000_000, Int(px * 0.16)))
+            bitrate = min(80_000_000, max(24_000_000, Int(px * 0.20)))
         } else {
-            let floorBitrate = min(width, height) >= 2000 ? 48_000_000 : (min(width, height) >= 1080 ? 24_000_000 : 10_000_000)
-            bitrate = min(120_000_000, max(floorBitrate, Int(px * rate * 0.16)))
+            let minDim = min(width, height)
+            let floorBitrate = minDim >= 2000 ? 55_000_000 : (minDim >= 1080 ? 28_000_000 : 12_000_000)
+            bitrate = min(110_000_000, max(floorBitrate, Int(px * rate * 0.20)))
         }
-        let compression: [String: Any] = [
+        var compression: [String: Any] = [
             AVVideoAverageBitRateKey: bitrate,
             AVVideoExpectedSourceFrameRateKey: fps,
             AVVideoMaxKeyFrameIntervalDurationKey: 1.0,
-            AVVideoAllowFrameReorderingKey: false
+            AVVideoAllowFrameReorderingKey: true
+        ]
+        let colorTags: [String: String] = [
+            AVVideoColorPrimariesKey: "ITU_R_709-5",
+            AVVideoTransferFunctionKey: "ITU_R_709-5",
+            AVVideoYCbCrMatrixKey: "ITU-R-709-5"
         ]
         var settings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.hevc,
             AVVideoWidthKey: width,
             AVVideoHeightKey: height,
+            AVVideoColorPropertiesKey: colorTags,
             AVVideoCompressionPropertiesKey: compression
         ]
+        // Probe progressively simpler variants so unsupported combinations never break start().
+        if !w.canApply(outputSettings: settings, forMediaType: .video) {
+            compression.removeValue(forKey: AVVideoAllowFrameReorderingKey)
+            settings[AVVideoCompressionPropertiesKey] = compression
+        }
         if !w.canApply(outputSettings: settings, forMediaType: .video) {
             settings[AVVideoCodecKey] = AVVideoCodecType.h264
+        }
+        if !w.canApply(outputSettings: settings, forMediaType: .video) {
+            settings.removeValue(forKey: AVVideoColorPropertiesKey)
         }
         let vInput = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         vInput.expectsMediaDataInRealTime = true

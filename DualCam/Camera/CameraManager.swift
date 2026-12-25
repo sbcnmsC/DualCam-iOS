@@ -260,6 +260,9 @@ final class CameraManager: NSObject, ObservableObject {
     /// 缩略图专用，和实时渲染互不干扰。
     private let thumbContext = CIContext(options: [.cacheIntermediates: false])
     private let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    // IQMax v42: wide-color P3 stills with EXIF and lossless native passthrough
+    /// Native iPhone photos are Display P3 wide color; encoding in sRGB compressed gamut.
+    private let stillColorSpace = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
 
     // sessionQueue 独占
     private var devices: [AVCaptureDevice?] = [nil, nil]
@@ -568,6 +571,10 @@ final class CameraManager: NSObject, ObservableObject {
             return
         }
 
+        // IQMax v42: disable the idle sensor connection first in single-camera mode so
+        // hardwareCost reflects real single-stream ISP load (allows 4K instead of false step-down).
+        applyCameraConnectionMode()
+
         // HardwareLimit v36: only hardwareCost is a hard ISP limit; systemPressureCost briefly
         // exceeds 1.0 right after commit and used to drop 4K down to 1080p/720p at launch.
         if session.hardwareCost > 1.0 && step + 1 < heights.count {
@@ -664,9 +671,13 @@ final class CameraManager: NSObject, ObservableObject {
             let h = Int(min(d.width, d.height))
             let w = Int(max(d.width, d.height))
             let is169 = abs(Double(w) / Double(max(h, 1)) - 16.0 / 9.0) < 0.02
-            // Same target height: prefer native 16:9 FOV and formats with higher frame-rate headroom.
+            // Same target height: prefer native 16:9 FOV, frame-rate headroom, and formats
+            // whose supportedMaxPhotoDimensions also allow full-resolution native stills
+            // (some 1080p video formats cap stills near 1080p — IQMax v42 avoids those).
             let rateBonus = maxRate(f) >= 120 ? 0 : (maxRate(f) >= 60 ? 1 : 4)
-            return abs(h - targetHeight) * 100 + (is169 ? 0 : 40) + rateBonus
+            let maxStillW = f.supportedMaxPhotoDimensions.map { Int($0.width) }.max() ?? 0
+            let stillPenalty = maxStillW >= 4000 ? 0 : (maxStillW >= 3000 ? 40 : (maxStillW >= 2000 ? 110 : 220))
+            return abs(h - targetHeight) * 100 + (is169 ? 0 : 40) + rateBonus + stillPenalty
         }
 
         let multi = dev.formats.filter { $0.isMultiCamSupported }
@@ -683,6 +694,25 @@ final class CameraManager: NSObject, ObservableObject {
                 chosenFPS = tier
                 pool = candidates
                 break
+            }
+        }
+        // IQMax v42: for "最高" resolution, a 1080p60 stream loses to true 4K30 — native
+        // Camera also defaults to 30fps for maximum resolution. Only switch when the 30fps
+        // pool offers a substantially larger sensor readout (>=1440 short edge and >=1.3x).
+        if snapshot().resolution == .maximum, fps >= 60 {
+            let highPool = multi.filter { supports($0, 60) }
+            let highBestShort = highPool.map { f -> Int in
+                let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+                return Int(min(d.width, d.height))
+            }.max() ?? 0
+            let pool30 = multi.filter { supports($0, 30) }
+            let best30Short = pool30.map { f -> Int in
+                let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+                return Int(min(d.width, d.height))
+            }.max() ?? 0
+            if !pool30.isEmpty, best30Short >= 1440, best30Short * 10 >= highBestShort * 13 {
+                pool = pool30
+                chosenFPS = 30
             }
         }
         if pool.isEmpty {
@@ -1017,7 +1047,8 @@ final class CameraManager: NSObject, ObservableObject {
         // The capture canvas remains full resolution. Only downscale the idle preview render graph.
         // Composite video and Live Photo motion still use the full-resolution canvas.
         let proposedCanvas = Compositor.canvasSize(aspect: c.aspect, resolution: c.resolution,
-                                                   sourceWidth: mainImage.extent.width, aspectRatio: c.aspectRatio)
+                                                   sourceWidth: mainImage.extent.width, aspectRatio: c.aspectRatio,
+                                                   sourceHeight: mainImage.extent.height)
         recLock.lock()
         let rec = recorder
         let live = liveComposite
@@ -2058,7 +2089,9 @@ final class CameraManager: NSObject, ObservableObject {
                             secondaryImages: compositeSecondaryDatas
                         )
                     } else {
-                        let singleToArchive = singleOriginalDatas.isEmpty ? datas : singleOriginalDatas
+                        let singleToArchive = captureConfig.outputMode.savesComposite
+                            ? (datas.isEmpty ? singleOriginalDatas : datas)
+                            : (singleOriginalDatas.isEmpty ? datas : singleOriginalDatas)
                         self.archiveSinglePhotos(singleToArchive)
                     }
                     // Show the exact saved composite / filtered result in the gallery button,
@@ -2320,9 +2353,9 @@ final class CameraManager: NSObject, ObservableObject {
         let composed = Compositor.compose(main: main, sub: sub, cfg: config, canvas: canvas)
         let filtered = config.filter.apply(to: composed, intensity: config.filterIntensity).cropped(to: bounds)
         if let liveIdentifier {
-            return jpegWithIdentifier(filtered, id: liveIdentifier)
+            return jpegWithIdentifier(filtered, id: liveIdentifier, metadataFrom: mainPhotoData)
         }
-        return jpeg(filtered)
+        return jpeg(filtered, metadataFrom: mainPhotoData)
     }
 
     /// Latest video frame per slot, retained without encoding. They preserve the previous behavior
@@ -2452,6 +2485,10 @@ final class CameraManager: NSObject, ObservableObject {
         let flashMode: AVCaptureDevice.FlashMode? = useHardwareFlash ? .on : .off
         let useFrontScreenFlash = batch.flashSlot != nil && device.position == .front && !fillLightActive
         let dims = nativeStillDimensions[slot] ?? bestPhotoDimensions(in: device.activeFormat)
+        if let dims,
+           output.maxPhotoDimensions.width != dims.width || output.maxPhotoDimensions.height != dims.height {
+            output.maxPhotoDimensions = dims
+        }
         let settings = makeNativePhotoSettings(
             for: output,
             dimensions: dims,
@@ -2799,11 +2836,47 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    private func jpeg(_ image: CIImage) -> Data? {
-        // PhotoSpeed v25: 0.95 is visually transparent for camera output and much faster /
-        // lighter to encode than 0.99 on 12–48 MP frames.
+    // IQMax v42: Display P3 wide color + JPEG quality 1.0 + EXIF metadata retention.
+    private static func stillDestinationProperties(sourceData: Data?, width: Int, height: Int) -> [CFString: Any] {
+        var props: [CFString: Any] = [:]
+        if let sourceData,
+           let source = CGImageSourceCreateWithData(sourceData as CFData, nil),
+           let raw = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
+            props = raw
+        }
+        props[kCGImagePropertyPixelWidth] = width
+        props[kCGImagePropertyPixelHeight] = height
+        // CIImage is already upright here; never let original EXIF orientation rotate it again.
+        props[kCGImagePropertyOrientation] = 1
+        if var tiff = props[kCGImagePropertyTIFFDictionary] as? [CFString: Any] {
+            tiff.removeValue(forKey: kCGImagePropertyTIFFOrientation)
+            props[kCGImagePropertyTIFFDictionary] = tiff
+        }
+        if var exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any] {
+            exif[kCGImagePropertyExifPixelXDimension] = width
+            exif[kCGImagePropertyExifPixelYDimension] = height
+            props[kCGImagePropertyExifDictionary] = exif
+        }
+        return props
+    }
+
+    private func jpeg(_ image: CIImage, metadataFrom sourceData: Data? = nil) -> Data? {
+        // PhotoSpeed v25: still runs off main on compositeRenderQueue. IQMax v42 upgrades
+        // sRGB 0.98 -> Display P3 quality 1.0 with real focal length / aperture / ISO retained.
+        let bounds = image.extent
+        if let cg = stillCIContext.createCGImage(image, from: bounds, format: .RGBA8, colorSpace: stillColorSpace) {
+            let data = NSMutableData()
+            if let dest = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) {
+                var props = Self.stillDestinationProperties(sourceData: sourceData, width: cg.width, height: cg.height)
+                props[kCGImageDestinationLossyCompressionQuality] = 1.0
+                CGImageDestinationAddImage(dest, cg, props as CFDictionary)
+                if CGImageDestinationFinalize(dest) {
+                    return data as Data
+                }
+            }
+        }
         let key = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
-        return stillCIContext.jpegRepresentation(of: image, colorSpace: srgb, options: [key: 0.98])
+        return stillCIContext.jpegRepresentation(of: image, colorSpace: stillColorSpace, options: [key: 1.0])
     }
 
     /// 读取 JPEG 的像素尺寸，用于保存成功后的提示（如「8064×6048」）。
@@ -2817,20 +2890,18 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     /// 实况照片的静态图（含高清升级后的静态帧）：JPEG 的 Apple MakerNote 里写入与视频相同的 content identifier。
-    private func jpegWithIdentifier(_ image: CIImage, id: String) -> Data? {
-        guard let cg = stillCIContext.createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: srgb) else {
+    private func jpegWithIdentifier(_ image: CIImage, id: String, metadataFrom sourceData: Data? = nil) -> Data? {
+        guard let cg = stillCIContext.createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: stillColorSpace) else {
             return nil
         }
         let data = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else {
             return nil
         }
-        let props: [CFString: Any] = [
-            // Live Photo's still frame is the visual anchor for the motion clip; retain
-            // more fine detail when embedding the pairing identifier in its JPEG.
-            kCGImageDestinationLossyCompressionQuality: 0.98,
-            kCGImagePropertyMakerAppleDictionary: ["17": id]
-        ]
+        var props = Self.stillDestinationProperties(sourceData: sourceData, width: cg.width, height: cg.height)
+        // Live Photo's still frame is the visual anchor for the motion clip; IQMax v42 keeps P3 + q1.0.
+        props[kCGImageDestinationLossyCompressionQuality] = 1.0
+        props[kCGImagePropertyMakerAppleDictionary] = ["17": id]
         CGImageDestinationAddImage(dest, cg, props as CFDictionary)
         guard CGImageDestinationFinalize(dest) else { return nil }
         return data as Data
@@ -3362,6 +3433,7 @@ final class CameraManager: NSObject, ObservableObject {
             self.lock.lock()
             let c = self.sharedCfg
             let sizes = self.bufferSizes
+            let buffers = self.latest
             let fps = self.sharedFPS
             self.lock.unlock()
 
@@ -3370,8 +3442,23 @@ final class CameraManager: NSObject, ObservableObject {
                 self.showToast("还没有画面")
                 return
             }
+            // IQMax v42: bufferSizes is stored portrait-normalized (short, long). Convert to
+            // the oriented stream size for the current UI orientation so landscape recording
+            // uses true 3840x2160 instead of being squeezed to 2160x1215 / 1080x608.
+            let shortSide = min(mainSize.width, mainSize.height)
+            let longSide = max(mainSize.width, mainSize.height)
+            let orientedMain = self.interfaceOrientationSnapshot().isLandscape
+                ? CGSize(width: longSide, height: shortSide)
+                : CGSize(width: shortSide, height: longSide)
             let canvas = Compositor.canvasSize(aspect: c.aspect, resolution: c.resolution,
-                                               sourceWidth: mainSize.width, aspectRatio: c.aspectRatio)
+                                               sourceWidth: orientedMain.width, aspectRatio: c.aspectRatio,
+                                               sourceHeight: orientedMain.height)
+            // Raw camera buffers are fed straight to appendRaw, so raw writers must use the
+            // exact pixel buffer dimensions rather than portrait-normalized bufferSizes.
+            let rawSizes: [CGSize] = buffers.map { buf in
+                guard let buf else { return CGSize.zero }
+                return CGSize(width: CVPixelBufferGetWidth(buf), height: CVPixelBufferGetHeight(buf))
+            }
 
             var audioSettings: [String: Any]? = nil
             if self.audioActive {
@@ -3401,7 +3488,8 @@ final class CameraManager: NSObject, ObservableObject {
                 var raws: [VideoRecorder?] = [nil, nil]
                 if c.outputMode.savesOriginal {
                     for i in 0..<2 where sizes[i].width > 0 {
-                        if let r = try? VideoRecorder(width: Int(sizes[i].width), height: Int(sizes[i].height), fps: fps, audioSettings: audioSettings),
+                        let rawSize = rawSizes[i].width > 0 ? rawSizes[i] : sizes[i]
+                        if let r = try? VideoRecorder(width: Int(rawSize.width), height: Int(rawSize.height), fps: fps, audioSettings: audioSettings),
                            r.start() {
                             raws[i] = r
                         }

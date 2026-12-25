@@ -185,13 +185,14 @@ struct Config: Equatable, Codable {
     var filter: FilterKind = .original
     var filterIntensity: CGFloat = 1
     // 采集
+    // IQMax v42: native 30fps 4K default and standard video stabilization
     var resolution: ResolutionOption = .maximum
-    var fps = 60
+    var fps = 30
     var outputMode: OutputMode = .composite
     var livePhoto = false
     var liveMotion: LiveMotionSource = .composite
     var lowLight = false
-    var stabilization = false   // 默认关闭：防抖会让预览多延迟几帧
+    var stabilization = true   // 与系统原相机一致：默认开启标准录像防抖（可在设置中切换）
     var showGrid = true
 }
 

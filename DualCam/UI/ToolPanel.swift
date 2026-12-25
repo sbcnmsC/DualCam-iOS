@@ -154,7 +154,7 @@ struct ToolPanel: View {
                         .frame(maxWidth: .infinity)
                 }
                 .scrollIndicators(.hidden)
-                .scrollBounceBehavior(.basedOnSize)
+                .scrollBounceBehavior(.never)
                 .frame(maxHeight: 278)
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
@@ -165,7 +165,7 @@ struct ToolPanel: View {
                 }
                 .id(tab.id)
                 .scrollIndicators(.hidden)
-                .scrollBounceBehavior(.basedOnSize)
+                .scrollBounceBehavior(.never)
                 .frame(maxHeight: 300)
             }
         }
@@ -289,70 +289,109 @@ struct ToolPanel: View {
 }
 
 // HardwareLimit v38: smooth pull container
+// SmoothPull v42: pixel-aligned single-state pull without gesture-state race
 /// Isolates pull-to-dismiss offset from ToolPanel's view tree: dragging updates only this
-/// wrapper's GPU offset transform and never re-evaluates ToolPanel, its hub grid, sliders
-/// or context menus. Gesture lives solely on the top 28pt button-free grabber strip.
+/// wrapper's rigid transform and never re-evaluates ToolPanel, its hub grid, sliders or
+/// context menus. Physical-pixel alignment keeps Liquid Glass rims/refraction from shimmering
+/// at fractional offsets, and a single state owner eliminates the @GestureState / onChange
+/// double-spring race that shook the bar on tiny drags.
 struct PanelPullContainer<Content: View>: View {
     var onDismiss: () -> Void
     let content: Content
 
+    @Environment(\.displayScale) private var displayScale
     @State private var pullOffset: CGFloat = 0
-    @State private var endedCleanly = false
-    @GestureState private var gestureActive = false
+    @State private var stripDragging = false
+    @State private var headerDragging = false
 
     init(onDismiss: @escaping () -> Void, @ViewBuilder content: () -> Content) {
         self.onDismiss = onDismiss
         self.content = content()
     }
 
-    private var pullGesture: some Gesture {
-        DragGesture(minimumDistance: 0, coordinateSpace: .local)
-            .updating($gestureActive) { _, active, _ in
-                active = true
+    /// C1-smooth 1:1 tracking below 160pt, gentle resistance above, then snapped to the
+    /// physical pixel grid so every frame lands on exact screen pixels.
+    private static func snappedOffset(_ dy: CGFloat, scale: CGFloat) -> CGFloat {
+        let raw: CGFloat
+        if dy >= 0 {
+            let knee: CGFloat = 160
+            if dy <= knee {
+                raw = dy
+            } else {
+                let span: CGFloat = 120
+                let over = dy - knee
+                raw = knee + span * (over / (over + span))
             }
+        } else {
+            let limit: CGFloat = 12
+            let up = -dy
+            raw = -limit * (up / (up + limit))
+        }
+        let s = max(scale, 1)
+        return (raw * s).rounded() / s
+    }
+
+    private func updateOffset(height dy: CGFloat) {
+        let next = Self.snappedOffset(dy, scale: displayScale)
+        guard abs(next - pullOffset) > 0.0001 else { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        transaction.animation = nil
+        withTransaction(transaction) {
+            pullOffset = next
+        }
+    }
+
+    private func settle(height dy: CGFloat, projected: CGFloat) {
+        // Dismiss on a deliberate downward pull or brisk downward flick; otherwise spring back once.
+        if dy > 96 || projected > 210 {
+            HapticFeedback.play(.button)
+            withAnimation(.easeIn(duration: 0.22)) {
+                pullOffset = max(pullOffset + 90, 300)
+            }
+            onDismiss()
+        } else {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.92)) {
+                pullOffset = 0
+            }
+        }
+    }
+
+    private var stripGesture: some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .local)
             .onChanged { value in
-                let next = Self.rubberBanded(value.translation.height)
-                guard abs(next - pullOffset) > 0.01 else { return }
-                var transaction = Transaction()
-                transaction.disablesAnimations = true
-                withTransaction(transaction) {
-                    pullOffset = next
-                }
+                stripDragging = true
+                headerDragging = false
+                updateOffset(height: value.translation.height)
             }
             .onEnded { value in
-                endedCleanly = true
-                let dy = value.translation.height
-                let projected = value.predictedEndTranslation.height
-                // Dismiss on a deliberate downward pull or a brisk downward flick; otherwise spring back.
-                if dy > 96 || projected > 210 {
-                    HapticFeedback.play(.button)
-                    // Keep sliding down from the current finger position (never snap back to 0 first).
-                    withAnimation(.easeIn(duration: 0.22)) {
-                        pullOffset = max(pullOffset + 90, 300)
-                    }
-                    onDismiss()
-                } else {
-                    withAnimation(.spring(response: 0.30, dampingFraction: 0.92)) {
-                        pullOffset = 0
-                    }
-                }
+                guard stripDragging else { return }
+                stripDragging = false
+                settle(height: value.translation.height, projected: value.predictedEndTranslation.height)
             }
     }
 
-    /// C1-continuous with unit slope at dy == 0: 1:1 tracking below 160pt, smooth exponential
-    /// resistance above 160pt (no hard wall), and gentle rubber-band above 0 (never sticks negative).
-    private static func rubberBanded(_ dy: CGFloat) -> CGFloat {
-        if dy >= 0 {
-            let knee: CGFloat = 160
-            if dy <= knee { return dy }
-            let span: CGFloat = 120
-            let over = dy - knee
-            return knee + span * (over / (over + span))
-        } else {
-            let limit: CGFloat = 18
-            let up = -dy
-            return -limit * (up / (up + limit))
-        }
+    /// Dragging the title band (between the 28pt grabber and the grid) also moves the panel,
+    /// while taps on Back / Close buttons still pass through (`minimumDistance: 8` and `simultaneous`).
+    private var headerGesture: some Gesture {
+        DragGesture(minimumDistance: 8, coordinateSpace: .local)
+            .onChanged { value in
+                let y = value.startLocation.y
+                guard !stripDragging,
+                      y >= ToolPanel.grabberStripHeight,
+                      y <= ToolPanel.grabberStripHeight + 38 else { return }
+                let dy = value.translation.height
+                guard headerDragging || abs(dy) > abs(value.translation.width) * 1.2 else { return }
+                headerDragging = true
+                // Compensate the 8pt recognition distance so tracking begins from 0 without a jump.
+                let adjusted = dy > 0 ? max(0, dy - 8) : min(0, dy + 8)
+                updateOffset(height: adjusted)
+            }
+            .onEnded { value in
+                guard headerDragging, !stripDragging else { return }
+                headerDragging = false
+                settle(height: value.translation.height, projected: value.predictedEndTranslation.height)
+            }
     }
 
     var body: some View {
@@ -362,26 +401,21 @@ struct PanelPullContainer<Content: View>: View {
                     .frame(maxWidth: .infinity)
                     .frame(height: ToolPanel.grabberStripHeight)
                     .contentShape(Rectangle())
-                    .highPriorityGesture(pullGesture)
+                    .highPriorityGesture(stripGesture)
                     .accessibilityHidden(true)
             }
+            .simultaneousGesture(headerGesture)
+            // Treat position changes as a rigid layer transform, not a glass shape morph.
+            .geometryGroup()
             .offset(y: pullOffset)
-            .onChange(of: gestureActive) { _, active in
-                guard !active else { return }
-                if !endedCleanly {
-                    // Gesture ended/cancelled without onEnded running: always return to zero.
-                    withAnimation(.spring(response: 0.30, dampingFraction: 0.92)) {
-                        pullOffset = 0
-                    }
-                }
-                endedCleanly = false
-            }
             .onDisappear {
                 pullOffset = 0
-                endedCleanly = false
+                stripDragging = false
+                headerDragging = false
             }
     }
 }
+
 
 // MARK: - 控制中心多页面导航（v19）
 

@@ -6,6 +6,7 @@ import SwiftUI
 import UIKit
 
 // SpatialGalleryLink v39: unified native camera gallery (photos, videos, 3D) with pure clear Liquid Glass.
+// GalleryMarquee v42: marquee selection, EXIF info capsule and frame-region crop in clear Liquid Glass
 
 private enum CreativeAlbumTab: String, CaseIterable {
     case photos = "照片"
@@ -25,6 +26,13 @@ private enum CreativeDetailRoute: Identifiable {
     }
 }
 
+private struct GalleryCellFrameKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+
 /// DualCam 统一内置相册：照片（双摄合成 + 单摄）、录像与 3D 场景共用原生苹果深色液态玻璃设计。
 struct CreativeGalleryView: View {
     @EnvironmentObject private var cam: CameraManager
@@ -40,6 +48,9 @@ struct CreativeGalleryView: View {
     @State private var selectedScene: SpatialSceneRecord?
     @State private var deleteConfirm = false
     @State private var toastMessage: String?
+    @State private var cellFrames: [String: CGRect] = [:]
+    @State private var marqueeStart: CGPoint? = nil
+    @State private var marqueeCurrent: CGPoint? = nil
 
     private let photoColumns = [
         GridItem(.flexible(), spacing: 2),
@@ -141,6 +152,9 @@ struct CreativeGalleryView: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: toastMessage)
+        .onPreferenceChange(GalleryCellFrameKey.self) { frames in
+            cellFrames = frames
+        }
     }
 
     private var currentItems: [URL] {
@@ -254,10 +268,34 @@ struct CreativeGalleryView: View {
                         .overlay(alignment: .topTrailing) {
                             selectionIndicator(for: url)
                         }
+                        .overlay {
+                            if selectionMode && selectedPaths.contains(url.path) {
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.95), lineWidth: 2)
+                            }
+                        }
+                        .background {
+                            GeometryReader { geo in
+                                Color.clear.preference(
+                                    key: GalleryCellFrameKey.self,
+                                    value: [url.path: geo.frame(in: .global)]
+                                )
+                            }
+                        }
                     }
                     .buttonStyle(.plain)
                 }
             }
+            .background {
+                GeometryReader { geo in
+                    Color.clear.preference(
+                        key: GalleryCellFrameKey.self,
+                        value: ["__grid_origin__": CGRect(origin: geo.frame(in: .global).origin, size: .zero)]
+                    )
+                }
+            }
+            .overlay { marqueeOverlay }
+            .simultaneousGesture(marqueeGesture)
             .padding(.horizontal, 2)
             .padding(.bottom, 24)
         }
@@ -300,10 +338,34 @@ struct CreativeGalleryView: View {
                         .overlay(alignment: .topTrailing) {
                             selectionIndicator(for: url)
                         }
+                        .overlay {
+                            if selectionMode && selectedPaths.contains(url.path) {
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .strokeBorder(Color.white.opacity(0.95), lineWidth: 2)
+                            }
+                        }
+                        .background {
+                            GeometryReader { geo in
+                                Color.clear.preference(
+                                    key: GalleryCellFrameKey.self,
+                                    value: [url.path: geo.frame(in: .global)]
+                                )
+                            }
+                        }
                     }
                     .buttonStyle(.plain)
                 }
             }
+            .background {
+                GeometryReader { geo in
+                    Color.clear.preference(
+                        key: GalleryCellFrameKey.self,
+                        value: ["__grid_origin__": CGRect(origin: geo.frame(in: .global).origin, size: .zero)]
+                    )
+                }
+            }
+            .overlay { marqueeOverlay }
+            .simultaneousGesture(marqueeGesture)
             .padding(.horizontal, 2)
             .padding(.bottom, 24)
         }
@@ -392,10 +454,16 @@ struct CreativeGalleryView: View {
             }
             .buttonStyle(.plain)
 
-            Text("\(selectedPaths.count)")
-                .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.65))
-                .monospacedDigit()
+            if selectedPaths.isEmpty {
+                Text("可滑动框选")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.6))
+            } else {
+                Text("\(selectedPaths.count)")
+                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .monospacedDigit()
+            }
 
             Spacer(minLength: 0)
 
@@ -443,6 +511,63 @@ struct CreativeGalleryView: View {
                 .foregroundStyle(.white.opacity(0.5))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private var marqueeOverlay: some View {
+        if selectionMode, let s = marqueeStart, let c = marqueeCurrent {
+            let globalRect = Self.rectBetween(s, c)
+            let origin = cellFrames["__grid_origin__"]?.origin ?? .zero
+            let r = CGRect(
+                x: globalRect.minX - origin.x,
+                y: globalRect.minY - origin.y,
+                width: globalRect.width,
+                height: globalRect.height
+            )
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.white.opacity(0.14))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.85), lineWidth: 1.2)
+                }
+                .frame(width: max(r.width, 2), height: max(r.height, 2))
+                .position(x: r.midX, y: r.midY)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private var marqueeGesture: some Gesture {
+        DragGesture(minimumDistance: 14, coordinateSpace: .global)
+            .onChanged { value in
+                guard selectionMode, tab != .scenes else { return }
+                let start = marqueeStart ?? value.startLocation
+                if marqueeStart == nil { marqueeStart = start }
+                marqueeCurrent = value.location
+                let rect = Self.rectBetween(start, value.location)
+                guard rect.width > 4 || rect.height > 4 else { return }
+                let validPaths = Set(currentItems.map(\.path))
+                let hits = cellFrames.compactMap { (path, frame) -> String? in
+                    frame.intersects(rect) ? path : nil
+                }.filter { validPaths.contains($0) }
+                let next = selectedPaths.union(hits)
+                if next != selectedPaths {
+                    HapticFeedback.play(.selection)
+                    selectedPaths = next
+                }
+            }
+            .onEnded { _ in
+                marqueeStart = nil
+                marqueeCurrent = nil
+            }
+    }
+
+    private static func rectBetween(_ a: CGPoint, _ b: CGPoint) -> CGRect {
+        CGRect(
+            x: min(a.x, b.x),
+            y: min(a.y, b.y),
+            width: abs(a.x - b.x),
+            height: abs(a.y - b.y)
+        )
     }
 
     private func handleTap(_ url: URL) {
@@ -707,6 +832,11 @@ private struct GalleryPhotoDetailView: View {
     @State private var pinchStartZoom: CGFloat = 1
     @State private var showDeleteConfirm = false
     @State private var showShare = false
+    @State private var exifText = ""
+    @State private var dateText = ""
+    @State private var cropSelectMode = false
+    @State private var cropRectNorm: CGRect? = nil
+    @State private var cropToast: String? = nil
 
     init(photoURLs: [URL], initialURL: URL, onExport: @escaping ([URL]) -> Void, onDelete: @escaping (URL) -> Void) {
         self.photoURLs = photoURLs
@@ -764,7 +894,7 @@ private struct GalleryPhotoDetailView: View {
                             .tint(.white)
                     }
 
-                    if photoURLs.count > 1 {
+                    if photoURLs.count > 1 && !cropSelectMode {
                         HStack {
                             if currentIndex > 0 {
                                 edgeButton(systemName: "chevron.left") { movePhoto(by: -1) }
@@ -780,11 +910,16 @@ private struct GalleryPhotoDetailView: View {
                         }
                         .padding(.horizontal, 8)
                     }
+
+                    if cropSelectMode {
+                        cropSelectionLayer(in: geo.size)
+                    }
                 }
                 .contentShape(Rectangle())
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 36, coordinateSpace: .local)
                         .onEnded { value in
+                            guard !cropSelectMode else { return }
                             let dx = value.translation.width
                             let dy = value.translation.height
                             guard abs(dx) >= 60, abs(dx) > abs(dy) * 1.25 else { return }
@@ -794,6 +929,7 @@ private struct GalleryPhotoDetailView: View {
                 .simultaneousGesture(
                     MagnificationGesture()
                         .onChanged { value in
+                            guard !cropSelectMode else { return }
                             zoom = min(max(pinchStartZoom * value, 1), 5)
                         }
                         .onEnded { _ in
@@ -802,6 +938,7 @@ private struct GalleryPhotoDetailView: View {
                         }
                 )
                 .onTapGesture(count: 2) {
+                    guard !cropSelectMode else { return }
                     withAnimation(.easeOut(duration: 0.2)) {
                         zoom = zoom > 1.1 ? 1 : 2
                         pinchStartZoom = zoom
@@ -854,8 +991,14 @@ private struct GalleryPhotoDetailView: View {
 
                 Spacer(minLength: 0)
 
-                bottomToolbar
-                    .padding(.bottom, 16)
+                VStack(spacing: 10) {
+                    infoCapsule
+                    if !cropSelectMode {
+                        bottomToolbar
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 16)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -864,6 +1007,9 @@ private struct GalleryPhotoDetailView: View {
         .preferredColorScheme(.dark)
         .task(id: currentURL) {
             await loadCurrentPhoto()
+        }
+        .task(id: currentDisplayedURL) {
+            await loadCapsuleInfo()
         }
         .onDisappear {
             livePlayer?.pause()
@@ -882,6 +1028,20 @@ private struct GalleryPhotoDetailView: View {
         .sheet(isPresented: $showShare) {
             SplatActivitySheet(items: [currentDisplayedURL])
         }
+        .overlay(alignment: .top) {
+            if let cropToast {
+                Text(cropToast)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .frame(height: 34)
+                    .liquidGlassCapsule(prominence: 1)
+                    .padding(.top, 62)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: cropToast)
     }
 
     private var bottomToolbar: some View {
@@ -994,6 +1154,312 @@ private struct GalleryPhotoDetailView: View {
         .buttonStyle(.plain)
     }
 
+    /// Reference-style translucent capsule: circular preview, short date, real EXIF
+    /// (mm / f/ / ISO), hairline divider and compact region-frame action. Pure clear glass, zero tint.
+    private var infoCapsule: some View {
+        HStack(spacing: 10) {
+            ZStack {
+                if let img = displayedBaseImage {
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Circle().fill(Color.white.opacity(0.12))
+                    Image(systemName: "camera.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.85))
+                }
+            }
+            .frame(width: 36, height: 36)
+            .clipShape(Circle())
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(dateText.isEmpty ? "照片" : dateText)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Text(exifText.isEmpty ? " " : exifText)
+                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.8))
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
+
+            Rectangle()
+                .fill(Color.white.opacity(0.28))
+                .frame(width: 1, height: 26)
+                .allowsHitTesting(false)
+
+            if cropSelectMode {
+                HStack(spacing: 6) {
+                    Button {
+                        HapticFeedback.play(.button)
+                        cancelCropSelection()
+                    } label: {
+                        Text("取消")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .frame(height: 28)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        HapticFeedback.play(.button)
+                        saveCroppedSelection()
+                    } label: {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.black)
+                            .frame(width: 30, height: 28)
+                            .background(
+                                Color.white.opacity(cropRectNorm == nil ? 0.4 : 1),
+                                in: Capsule()
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(cropRectNorm == nil)
+                    .accessibilityLabel("保存框选画面")
+                }
+            } else {
+                Button {
+                    HapticFeedback.play(.button)
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        zoom = 1
+                        pinchStartZoom = 1
+                        cropRectNorm = nil
+                        cropSelectMode = true
+                    }
+                } label: {
+                    Image(systemName: "viewfinder")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 38, height: 28)
+                        .background(Color.white.opacity(0.14), in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("框选画面局部")
+            }
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, 8)
+        .padding(.vertical, 6)
+        .frame(maxWidth: 340)
+        .liquidGlassCapsule(prominence: 1)
+    }
+
+    private var displayedBaseImage: UIImage? {
+        if showingPrimaryOriginal { return primaryImage ?? image }
+        if showingSubwindow { return secondaryImage ?? image }
+        return image
+    }
+
+    private func loadCapsuleInfo() async {
+        let target = currentDisplayedURL
+        let info = await Task.detached(priority: .userInitiated) { () -> (String, String) in
+            Self.capsuleInfo(for: target)
+        }.value
+        guard !Task.isCancelled, currentDisplayedURL == target else { return }
+        dateText = info.0
+        exifText = info.1
+    }
+
+    private static func numericValue(_ any: Any?) -> Double? {
+        if let n = any as? NSNumber { return n.doubleValue }
+        if let d = any as? Double { return d }
+        if let i = any as? Int { return Double(i) }
+        return nil
+    }
+
+    private static func capsuleInfo(for url: URL) -> (String, String) {
+        var dateString = ""
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+           let modDate = attrs[.modificationDate] as? Date {
+            let fmt = DateFormatter()
+            fmt.locale = Locale(identifier: "zh_CN")
+            fmt.dateFormat = "M月d日 HH:mm"
+            dateString = fmt.string(from: modDate)
+        }
+
+        var exifString = ""
+        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+        if let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions),
+           let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
+            let exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any]
+            var parts: [String] = []
+            if let focal = numericValue(exif?[kCGImagePropertyExifFocalLength]), focal > 0 {
+                parts.append(focal.truncatingRemainder(dividingBy: 1) == 0
+                    ? "\(Int(focal.rounded()))mm"
+                    : String(format: "%.1fmm", focal))
+            }
+            if let fNumber = numericValue(exif?[kCGImagePropertyExifFNumber]), fNumber > 0 {
+                parts.append(fNumber.truncatingRemainder(dividingBy: 1) == 0
+                    ? String(format: "f/%.0f", fNumber)
+                    : String(format: "f/%.1f", fNumber))
+            }
+            if let isoList = exif?[kCGImagePropertyExifISOSpeedRatings] as? [Any],
+               let iso = isoList.compactMap({ numericValue($0) }).first, iso > 0 {
+                parts.append("ISO\(Int(iso.rounded()))")
+            }
+            if parts.count >= 2 {
+                exifString = parts.joined(separator: " ")
+            } else {
+                let w = numericValue(props[kCGImagePropertyPixelWidth]) ?? 0
+                let h = numericValue(props[kCGImagePropertyPixelHeight]) ?? 0
+                if w > 0, h > 0 {
+                    exifString = "\(Int(w))×\(Int(h))"
+                }
+            }
+        }
+        return (dateString, exifString)
+    }
+
+    private func fittedFrame(in size: CGSize) -> CGRect {
+        guard let img = displayedBaseImage else { return CGRect(origin: .zero, size: size) }
+        let fit = fittedSize(img.size, in: size)
+        return CGRect(
+            x: (size.width - fit.width) / 2,
+            y: (size.height - fit.height) / 2,
+            width: fit.width,
+            height: fit.height
+        )
+    }
+
+    @ViewBuilder
+    private func cropSelectionLayer(in size: CGSize) -> some View {
+        ZStack {
+            Color.clear
+                .contentShape(Rectangle())
+                .gesture(cropGesture(in: size))
+
+            if let norm = cropRectNorm {
+                let frame = fittedFrame(in: size)
+                let rect = CGRect(
+                    x: frame.minX + norm.minX * frame.width,
+                    y: frame.minY + norm.minY * frame.height,
+                    width: norm.width * frame.width,
+                    height: norm.height * frame.height
+                )
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(Color.white.opacity(0.08))
+                    .frame(width: rect.width, height: rect.height)
+                    .position(x: rect.midX, y: rect.midY)
+                    .allowsHitTesting(false)
+
+                Path { p in
+                    let arm = min(20, min(rect.width, rect.height) * 0.25)
+                    // Top-left
+                    p.move(to: CGPoint(x: rect.minX, y: rect.minY + arm))
+                    p.addLine(to: CGPoint(x: rect.minX, y: rect.minY))
+                    p.addLine(to: CGPoint(x: rect.minX + arm, y: rect.minY))
+                    // Top-right
+                    p.move(to: CGPoint(x: rect.maxX - arm, y: rect.minY))
+                    p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+                    p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + arm))
+                    // Bottom-right
+                    p.move(to: CGPoint(x: rect.maxX, y: rect.maxY - arm))
+                    p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+                    p.addLine(to: CGPoint(x: rect.maxX - arm, y: rect.maxY))
+                    // Bottom-left
+                    p.move(to: CGPoint(x: rect.minX + arm, y: rect.maxY))
+                    p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+                    p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - arm))
+                }
+                .stroke(Color.white, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                .allowsHitTesting(false)
+            }
+        }
+        .frame(width: size.width, height: size.height)
+    }
+
+    private func cropGesture(in size: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 4, coordinateSpace: .local)
+            .onChanged { value in
+                let frame = fittedFrame(in: size)
+                guard frame.width > 2, frame.height > 2 else { return }
+                let startX = min(max(value.startLocation.x, frame.minX), frame.maxX)
+                let startY = min(max(value.startLocation.y, frame.minY), frame.maxY)
+                let curX = min(max(value.location.x, frame.minX), frame.maxX)
+                let curY = min(max(value.location.y, frame.minY), frame.maxY)
+                let nx = (min(startX, curX) - frame.minX) / frame.width
+                let ny = (min(startY, curY) - frame.minY) / frame.height
+                let nw = abs(curX - startX) / frame.width
+                let nh = abs(curY - startY) / frame.height
+                guard nw > 0.01, nh > 0.01 else { return }
+                cropRectNorm = CGRect(x: nx, y: ny, width: min(nw, 1 - nx), height: min(nh, 1 - ny))
+            }
+    }
+
+    private func cancelCropSelection() {
+        withAnimation(.easeOut(duration: 0.18)) {
+            cropSelectMode = false
+            cropRectNorm = nil
+        }
+    }
+
+    private func showCropToast(_ text: String) {
+        withAnimation { cropToast = text }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+            withAnimation {
+                if self.cropToast == text { self.cropToast = nil }
+            }
+        }
+    }
+
+    private func saveCroppedSelection() {
+        guard let img = displayedBaseImage,
+              let cg = img.cgImage,
+              let norm = cropRectNorm else { return }
+        let full = CGRect(x: 0, y: 0, width: cg.width, height: cg.height)
+        let pixelRect = CGRect(
+            x: norm.minX * CGFloat(cg.width),
+            y: norm.minY * CGFloat(cg.height),
+            width: norm.width * CGFloat(cg.width),
+            height: norm.height * CGFloat(cg.height)
+        ).integral.intersection(full)
+        guard pixelRect.width >= 2, pixelRect.height >= 2,
+              let cropped = cg.cropping(to: pixelRect),
+              let jpegData = UIImage(cgImage: cropped).jpegData(compressionQuality: 1.0) else {
+            showCropToast("框选区域太小")
+            return
+        }
+        let tmpURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dualcam-crop-\(UUID().uuidString).jpg")
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                try jpegData.write(to: tmpURL, options: .atomic)
+            } catch {
+                DispatchQueue.main.async { self.showCropToast("保存失败") }
+                return
+            }
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+                guard status == .authorized || status == .limited else {
+                    try? FileManager.default.removeItem(at: tmpURL)
+                    DispatchQueue.main.async { self.showCropToast("请在设置中允许添加照片") }
+                    return
+                }
+                PHPhotoLibrary.shared().performChanges({
+                    let request = PHAssetCreationRequest.forAsset()
+                    request.addResource(with: .photo, fileURL: tmpURL, options: nil)
+                }, completionHandler: { success, _ in
+                    try? FileManager.default.removeItem(at: tmpURL)
+                    DispatchQueue.main.async {
+                        if success {
+                            HapticFeedback.play(.button)
+                            self.cancelCropSelection()
+                            self.showCropToast("已保存框选画面")
+                        } else {
+                            self.showCropToast("保存失败")
+                        }
+                    }
+                })
+            }
+        }
+    }
+
     private func loadCurrentPhoto() async {
         livePlayer?.pause()
         livePlayer = nil
@@ -1006,6 +1472,8 @@ private struct GalleryPhotoDetailView: View {
         loadFailed = false
         zoom = 1
         pinchStartZoom = 1
+        cropSelectMode = false
+        cropRectNorm = nil
 
         let requestedURL = currentURL
         let primaryURL = cam.archivedPrimaryPreviewURL(for: requestedURL)
