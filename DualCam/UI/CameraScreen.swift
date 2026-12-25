@@ -504,6 +504,28 @@ struct CameraScreen: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .zIndex(5)
 
+                // PreviewFPS v62: native Camera style 4K·fps Liquid Glass capsule right on the viewfinder.
+                // Hidden while a bottom panel or night-assist panel is open (never overlaps existing controls).
+                if wirelessSession.mode != .receiving && wirelessSession.mode != .sending {
+                    ZStack(alignment: .topLeading) {
+                        PreviewFPSMenuButton(
+                            iconRotationDegrees: iconRotationDegrees,
+                            onOpenVideoSpec: {
+                                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                                    selectPanelParameter("帧率")
+                                }
+                            }
+                        )
+                        .padding(.top, topControlsBottom + 10)
+                        .padding(.leading, insets.leading + 16)
+                    }
+                    .frame(width: canvasSize.width, height: canvasSize.height, alignment: .topLeading)
+                    .offset(x: canvasOffset.width, y: canvasOffset.height)
+                    .opacity(showPanel || showNightAssistControls ? 0 : 1)
+                    .allowsHitTesting(!(showPanel || showNightAssistControls))
+                    .animation(.easeOut(duration: 0.2), value: showPanel)
+                    .zIndex(6)
+                }
 
                 // When the device is physically landscape, render a real landscape-sized
                 // parameter canvas and rotate that panel as one unit. The camera interface and
@@ -3004,6 +3026,90 @@ struct ShutterButton: View {
 
 // MARK: - 提示层
 
+/// PreviewFPS v62: iPhone native Camera style floating 4K·60 badge with pure iOS 26 Liquid Glass Menu.
+/// Label always shows real effective stream fps (cam.effectiveFPS), never a wishful number.
+struct PreviewFPSMenuButton: View {
+    @EnvironmentObject private var cam: CameraManager
+    var iconRotationDegrees: CGFloat = 0
+    var onOpenVideoSpec: () -> Void = {}
+
+    private var menuTiers: [ResolutionOption] { [.maximum, .p1080, .p720] }
+
+    private var shownFPS: Int {
+        cam.ready ? max(cam.effectiveFPS, 1) : cam.cfg.fps
+    }
+
+    private var badgeText: String {
+        "\(cam.resolutionStatusText)·\(shownFPS)"
+    }
+
+    var body: some View {
+        Menu {
+            if cam.captureMode == .photo {
+                Section("拍照预览帧率（当前 \(cam.effectiveFPS) fps）") {
+                    Button {
+                        HapticFeedback.play(.selection)
+                        cam.setPreviewFPS(30)
+                    } label: {
+                        if cam.cfg.previewFPS == 30 {
+                            Label("30 fps · 省电标准", systemImage: "checkmark")
+                        } else {
+                            Text("30 fps · 省电标准")
+                        }
+                    }
+                    Button {
+                        HapticFeedback.play(.selection)
+                        cam.setPreviewFPS(60)
+                    } label: {
+                        if cam.cfg.previewFPS == 60 {
+                            Label("60 fps · 流畅取景", systemImage: "checkmark")
+                        } else {
+                            Text("60 fps · 流畅取景")
+                        }
+                    }
+                }
+                Section {
+                    Button("录像帧率与分辨率…") {
+                        onOpenVideoSpec()
+                    }
+                }
+            } else {
+                ForEach(menuTiers) { tier in
+                    Section(tier.displayTitle) {
+                        ForEach(cam.nativeFPSOptions(for: tier), id: \.self) { fps in
+                            Button {
+                                HapticFeedback.play(.selection)
+                                cam.applyVideoSpec(resolution: tier, fps: fps)
+                            } label: {
+                                if cam.cfg.resolution == tier && cam.cfg.fps == fps {
+                                    Label("\(fps) fps", systemImage: "checkmark")
+                                } else {
+                                    Text("\(fps) fps")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } label: {
+            Text(badgeText)
+                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(Color.yellow)
+                .frame(minWidth: 52)
+                .frame(height: 32)
+                .padding(.horizontal, 8)
+                .contentShape(Capsule(style: .continuous))
+                .liquidGlassCapsule(prominence: 1, interactive: true)
+        }
+        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
+        .disabled(cam.isRecording)
+        .opacity(cam.isRecording ? 0.8 : 1)
+        .accessibilityLabel("帧率与预览帧率设置，当前 \(badgeText)")
+    }
+}
+
 struct OverlayLayer: View {
     @EnvironmentObject private var cam: CameraManager
     let topSafeAreaInset: CGFloat
@@ -3028,7 +3134,8 @@ struct OverlayLayer: View {
                         .padding(.vertical, 10)
                         .liquidGlassCapsule(prominence: 1.1)
                         .padding(.horizontal, 24)
-                        .padding(.top, topSafeAreaInset + 64)
+                        // PreviewFPS v62: sit below both TopBar and the leading 4K·fps badge.
+                        .padding(.top, topSafeAreaInset + 110)
                     Spacer()
                 }
                 .allowsHitTesting(false)

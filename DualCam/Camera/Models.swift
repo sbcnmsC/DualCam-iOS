@@ -233,6 +233,8 @@ struct Config: Equatable, Codable {
     var resolution: ResolutionOption = .maximum
     var photoResolution: PhotoResolutionOption = .high
     var fps = 30
+    // PreviewFPS v62: photo viewfinder target refresh rate (30 or 60 fps), independent of video recording fps.
+    var previewFPS = 60
     var outputMode: OutputMode = .composite
     var livePhoto = false
     var liveMotion: LiveMotionSource = .composite
@@ -245,7 +247,7 @@ extension Config {
     private enum CodingKeys: String, CodingKey {
         case layout, swapped, aspect, freeAspect, pipCenter, pipWidth, pipRatio, pipShape
         case pipCorner, pipBorder, pipOpacity, pipSnap, splitRatio, mirrorFront, filter, filterIntensity
-        case resolution, photoResolution, fps, outputMode, livePhoto, liveMotion, lowLight, stabilization, showGrid
+        case resolution, photoResolution, fps, previewFPS, outputMode, livePhoto, liveMotion, lowLight, stabilization, showGrid
     }
 
     init(from decoder: Decoder) throws {
@@ -270,6 +272,7 @@ extension Config {
         resolution = (try? c.decode(ResolutionOption.self, forKey: .resolution)) ?? resolution
         photoResolution = (try? c.decode(PhotoResolutionOption.self, forKey: .photoResolution)) ?? photoResolution
         fps = (try? c.decode(Int.self, forKey: .fps)) ?? fps
+        previewFPS = (try? c.decode(Int.self, forKey: .previewFPS)) ?? previewFPS
         outputMode = (try? c.decode(OutputMode.self, forKey: .outputMode)) ?? outputMode
         livePhoto = (try? c.decode(Bool.self, forKey: .livePhoto)) ?? livePhoto
         liveMotion = (try? c.decode(LiveMotionSource.self, forKey: .liveMotion)) ?? liveMotion
@@ -299,6 +302,7 @@ extension Config {
         try c.encode(resolution, forKey: .resolution)
         try c.encode(photoResolution, forKey: .photoResolution)
         try c.encode(fps, forKey: .fps)
+        try c.encode(previewFPS, forKey: .previewFPS)
         try c.encode(outputMode, forKey: .outputMode)
         try c.encode(livePhoto, forKey: .livePhoto)
         try c.encode(liveMotion, forKey: .liveMotion)

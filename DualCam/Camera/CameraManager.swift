@@ -572,8 +572,9 @@ final class CameraManager: NSObject, ObservableObject {
         let heights = targetHeights()
         let step = attempt + errorStepDown
         let height = heights[min(step, heights.count - 1)]
-        // Photo mode runs viewfinder/sensor stream at <=30 fps so photo formats (48MP / HPS) are eligible.
-        let wantFPS = modeNow == .photo ? min(cSnap.fps, 30) : cSnap.fps
+        // PreviewFPS v62: photo viewfinder targets previewFPS (up to 60 fps). configureFormat restricts pool to
+        // formats that still expose the photo tier's still dimensions and naturally steps down to 30 fps if needed.
+        let wantFPS = modeNow == .photo ? min(max(cSnap.previewFPS, 24), 60) : cSnap.fps
         var usedFPS = wantFPS
         let primarySlot = cSnap.swapped ? 1 : 0
         let targetSlots: [Int] = useSingle ? [primarySlot] : [0, 1]
@@ -593,12 +594,14 @@ final class CameraManager: NSObject, ObservableObject {
             session.addInputWithNoConnections(input)
             // PiP secondary sensor only feeds a small overlay window: 1080p short edge is plenty and halves ISP load.
             let slotHeight = (!useSingle && cSnap.layout == .pip && i != primarySlot) ? min(height, 1080) : height
+            let stillFloor: Int64 = modeNow == .photo ? photoStillFloorArea(device: dev, tier: cSnap.photoResolution) : 0
             usedFPS = min(usedFPS, configureFormat(
                 dev,
                 targetHeight: slotHeight,
                 fps: wantFPS,
                 allowNonMultiCam: allowNonMultiCam,
-                preferFullStills: preferFullStills
+                preferFullStills: preferFullStills,
+                minStillArea: stillFloor
             ))
 
             let out = outputs[i]
@@ -788,7 +791,8 @@ final class CameraManager: NSObject, ObservableObject {
             self.supportedFPSRates = fpsRates
             self.supportedFPSRatesByResolution = fpsByResolution
             self.photoTierLabels = tierLabels
-            if !fpsRates.contains(self.cfg.fps),
+            // PreviewFPS v62: in photo mode cfg.fps is the saved video rate; never overwrite it from preview fpsRates.
+            if modeNow == .video, !fpsRates.contains(self.cfg.fps),
                let fallbackFPS = fpsRates.last(where: { $0 <= self.cfg.fps }) ?? fpsRates.last {
                 // LaunchPerf v46: session is already running at a supported fps; sync cfg without rebuilding session.
                 self.suppressFPSRebuild = true
@@ -804,6 +808,11 @@ final class CameraManager: NSObject, ObservableObject {
                 self.applyFocus(i)
                 self.applyExposure(i)
                 self.applyWhiteBalance(i)
+            }
+        }
+        if modeNow == .photo, running, cSnap.previewFPS >= 60, usedFPS < 60 {
+            DispatchQueue.main.async { [weak self] in
+                self?.showToast("当前像素档位取景最高 \(usedFPS) fps，已优先保留拍照像素")
             }
         }
     }
@@ -831,7 +840,8 @@ final class CameraManager: NSObject, ObservableObject {
         targetHeight: Int,
         fps: Int,
         allowNonMultiCam: Bool = false,
-        preferFullStills: Bool = false
+        preferFullStills: Bool = false,
+        minStillArea: Int64 = 0
     ) -> Int {
         func supports(_ f: AVCaptureDevice.Format, _ rate: Int) -> Bool {
             return f.videoSupportedFrameRateRanges.contains {
@@ -885,9 +895,18 @@ final class CameraManager: NSObject, ObservableObject {
         var pool: [AVCaptureDevice.Format] = []
         var nonUHDFallback: (fps: Int, formats: [AVCaptureDevice.Format])?
         for tier in tiers {
-            let candidates = multi.filter { supports($0, tier) }
-            guard !candidates.isEmpty else { continue }
-            if nonUHDFallback == nil { nonUHDFallback = (tier, candidates) }
+            let baseCandidates = multi.filter { supports($0, tier) }
+            guard !baseCandidates.isEmpty else { continue }
+            if nonUHDFallback == nil { nonUHDFallback = (tier, baseCandidates) }
+            let candidates: [AVCaptureDevice.Format]
+            if minStillArea > 0 {
+                let stillCapable = baseCandidates.filter { maxStillArea($0) >= minStillArea }
+                // PreviewFPS v62: never trade away photo MP tier just to hit a higher preview fps — try lower tier instead.
+                guard !stillCapable.isEmpty else { continue }
+                candidates = stillCapable
+            } else {
+                candidates = baseCandidates
+            }
             if preferFullStills {
                 // Prefer dedicated photo formats (isHighestPhotoQualitySupported) exposing >=44MP stills
                 // at <=30 fps; they also feed screen-resolution preview buffers with minimal overhead.
@@ -1068,7 +1087,7 @@ final class CameraManager: NSObject, ObservableObject {
         lock.unlock()
         let new = cfg
 
-        if !suppressFPSRebuild && (old.resolution != new.resolution || old.fps != new.fps) {
+        if !suppressFPSRebuild && (old.resolution != new.resolution || old.fps != new.fps || (old.previewFPS != new.previewFPS && captureMode == .photo)) {
             // 重建会话期间预览会停住：先标记未就绪，让预览显示「切换中」遮罩而不是卡死的画面
             if !combos.isEmpty { ready = false }
             // PiPLiveDrag v50 / NativeSpec: coalesce rapid spec taps into one rebuild after 0.18s.
@@ -1081,7 +1100,7 @@ final class CameraManager: NSObject, ObservableObject {
                 self.lock.lock()
                 let isLatest = self.specRebuildGeneration == generation
                 self.lock.unlock()
-                guard isLatest else { return }
+                guard isLatest, !self.isRecording else { return }
                 self.errorStepDown = 0
                 self.rebuild()
             }
@@ -1927,7 +1946,7 @@ final class CameraManager: NSObject, ObservableObject {
 
     func applyZoom(_ slot: Int) {
         let z = slotStates[slot].zoom
-        withDeviceCoalesced(slot, key: "zoom", minimumInterval: 1.0 / 30.0) { d in
+        withDeviceCoalesced(slot, key: "zoom", minimumInterval: 1.0 / 60.0) { d in
             let targetZoom = min(max(z, 1), d.activeFormat.videoMaxZoomFactor)
             if abs(d.videoZoomFactor - targetZoom) > 0.0005 {
                 d.videoZoomFactor = targetZoom
@@ -2944,6 +2963,19 @@ final class CameraManager: NSObject, ObservableObject {
 
     private func maxStillArea(_ format: AVCaptureDevice.Format) -> Int64 {
         return format.supportedMaxPhotoDimensions.map { Int64($0.width) * Int64($0.height) }.max() ?? 0
+    }
+
+    /// PreviewFPS v62: minimum photo-still area a preview format must keep for the current photo MP tier and lens.
+    private func photoStillFloorArea(device: AVCaptureDevice, tier: PhotoResolutionOption) -> Int64 {
+        let lensMax = device.formats.map { maxStillArea($0) }.max() ?? 0
+        guard lensMax > 0 else { return 0 }
+        let tierTarget: Int64
+        switch tier {
+        case .ultra: tierTarget = 44_000_000
+        case .high: tierTarget = 20_000_000
+        case .standard: tierTarget = 10_500_000
+        }
+        return min(tierTarget, Int64(Double(lensMax) * 0.92))
     }
 
     private static func prioritization(for tier: PhotoResolutionOption) -> AVCapturePhotoOutput.QualityPrioritization {
@@ -4666,6 +4698,17 @@ extension CameraManager {
         next.resolution = resolution
         next.fps = fps
         cfg = next
+    }
+
+    /// PreviewFPS v62: set photo-mode viewfinder frame rate (30 or 60 fps) without changing video fps or pixel tier.
+    func setPreviewFPS(_ fps: Int) {
+        guard !isRecording else {
+            showToast("录像中不能修改预览帧率")
+            return
+        }
+        let value = fps >= 60 ? 60 : 30
+        guard cfg.previewFPS != value else { return }
+        cfg.previewFPS = value
     }
 
     /// Switch video resolution and clamp fps to a supported native rate in the same commit.

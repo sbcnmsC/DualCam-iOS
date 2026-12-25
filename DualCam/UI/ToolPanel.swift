@@ -1454,6 +1454,15 @@ private struct SettingsCapturePage: View {
                     disabled: cam.isRecording
                 )
                 SpecPillRow(
+                    title: "预览帧率",
+                    options: [(value: 30, label: "30 fps"), (value: 60, label: "60 fps")],
+                    selection: Binding(
+                        get: { cam.cfg.previewFPS },
+                        set: { cam.setPreviewFPS($0) }
+                    ),
+                    disabled: cam.isRecording
+                )
+                SpecPillRow(
                     title: "画幅",
                     options: CanvasAspect.allCases.map { (value: $0, label: $0.specTitle) },
                     selection: $cam.cfg.aspect
@@ -1502,7 +1511,10 @@ private struct SettingsCapturePage: View {
                 SpecPillRow(
                     title: "帧率",
                     options: fpsOptions,
-                    selection: $cam.cfg.fps,
+                    selection: Binding(
+                        get: { cam.cfg.fps },
+                        set: { cam.applyVideoSpec(resolution: cam.cfg.resolution, fps: $0) }
+                    ),
                     disabled: cam.isRecording,
                     showsDivider: false
                 )
@@ -2777,14 +2789,31 @@ struct QuickParamsTab: View {
                 )
             }
         case .frameRate:
-            SpecPillRow(
-                title: "帧率",
-                options: cam.nativeFPSOptions(for: cam.cfg.resolution).map { (value: $0, label: "\($0)") },
-                selection: $cam.cfg.fps,
-                disabled: cam.isRecording,
-                showsDivider: false,
-                inCard: false
-            )
+            VStack(spacing: 0) {
+                if cam.captureMode == .photo {
+                    SpecPillRow(
+                        title: "预览帧率",
+                        options: [(value: 30, label: "30 fps"), (value: 60, label: "60 fps")],
+                        selection: Binding(
+                            get: { cam.cfg.previewFPS },
+                            set: { cam.setPreviewFPS($0) }
+                        ),
+                        disabled: cam.isRecording,
+                        inCard: false
+                    )
+                }
+                SpecPillRow(
+                    title: "帧率",
+                    options: cam.nativeFPSOptions(for: cam.cfg.resolution).map { (value: $0, label: "\($0)") },
+                    selection: Binding(
+                        get: { cam.cfg.fps },
+                        set: { cam.applyVideoSpec(resolution: cam.cfg.resolution, fps: $0) }
+                    ),
+                    disabled: cam.isRecording,
+                    showsDivider: false,
+                    inCard: false
+                )
+            }
         case .timer:
             HStack {
                 Text("定时器").font(.system(size: 13, weight: .semibold))
