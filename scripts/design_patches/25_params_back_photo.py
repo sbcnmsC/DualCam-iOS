@@ -84,5 +84,7 @@ def main():
     apply_cached("p56b_*.b64", CAMERA, "CameraPerfSpec v56b:", "56b_compile_fixes")
 
 
+    apply_cached("p56c_*.b64", CAMERA, "CameraPerfSpec v56c:", "56c_compile_fixes")
+
 if __name__ == "__main__":
     main()
