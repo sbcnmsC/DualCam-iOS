@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreImage
+import CoreVideo
 import Foundation
 
 /// 对 AVAssetWriter 的封装：写入合成画面（或单路原片）和可选的音频。
@@ -211,7 +212,8 @@ final class VideoRecorder {
             kCVImageBufferColorPrimariesKey as String: kCVImageBufferColorPrimaries_ITU_R_709_2 as String,
             kCVImageBufferTransferFunctionKey as String: kCVImageBufferTransferFunction_ITU_R_709_2 as String
         ]
-        CVBufferSetAttachments(buffer, attachments as CFDictionary, kCVAttachmentMode_ShouldPropagate)
+        // CameraPerfSpec v56b: kCVAttachmentMode_ShouldPropagate is a C CFSTR macro not imported into Swift.
+        CVBufferSetAttachments(buffer, attachments as CFDictionary, "ShouldPropagate" as CFString)
     }
 
     /// Raw camera frames use the same bounded admission policy, avoiding a growing queue

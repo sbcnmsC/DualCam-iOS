@@ -598,10 +598,14 @@ final class CameraManager: NSObject, ObservableObject {
 
             let out = outputs[i]
             out.alwaysDiscardsLateVideoFrames = true
-            // CameraPerfSpec v56 / TN3121: native 420v instead of BGRA (1/2.6 memory & conversion bandwidth).
-            let preferredFormat = out.availableVideoPixelFormatTypes.contains {
-                $0.uint32Value == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-            } ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange : kCVPixelFormatType_32BGRA
+            // CameraPerfSpec v56b: TN3121 native 420v instead of BGRA (1/2.6 memory & conversion bandwidth).
+            // CameraPerfSpec v56: availableVideoPixelFormatTypes is [NSNumber]; use contains(where:).
+            let supports420v = out.availableVideoPixelFormatTypes.contains(where: { (pixelFormat: NSNumber) -> Bool in
+                pixelFormat.uint32Value == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            })
+            let preferredFormat: OSType = supports420v
+                ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                : kCVPixelFormatType_32BGRA
             out.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: preferredFormat]
             out.setSampleBufferDelegate(self, queue: i == 0 ? videoQueue : videoQueueB)
             guard session.canAddOutput(out) else {
