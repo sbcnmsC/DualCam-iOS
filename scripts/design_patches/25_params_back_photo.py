@@ -54,6 +54,7 @@ def main():
     apply_cached("p35_*.b64", CAMERA, "d.iso", "35_avcapture_iso_rename")
     apply_cached("p36_*.b64", os.path.join(ROOT, "DualCam", "UI", "ToolPanel.swift"), "HardwareLimit v36: pure clear glass", "36_hardware_limit_clear_glass")
     apply_cached("p37_*.b64", os.path.join(ROOT, "DualCam", "UI", "LiquidGlass.swift"), "HardwareLimit v37: Shape stroke fix", "37_liquidglass_shape_stroke_fix")
+    apply_cached("p38_*.b64", os.path.join(ROOT, "DualCam", "UI", "ToolPanel.swift"), "HardwareLimit v38: smooth pull container", "38_smooth_pull_container")
 
 
 if __name__ == "__main__":
