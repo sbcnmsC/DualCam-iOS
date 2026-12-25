@@ -268,6 +268,8 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
     func requestObjectLock(atNormalizedPoint point: CGPoint) {
         let uv = CGPoint(x: min(max(point.x, 0.02), 0.98), y: min(max(point.y, 0.02), 0.98))
         captureQueue.async {
+            // SingleObjectOrb v60: an explicit tap always re-arms lock acquisition before capture.
+            self.isObjectLockFrozen = false
             self.pendingTapLockUV = uv
         }
     }
@@ -420,9 +422,44 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
                 self.lastSurfaceUpdateTimestamp = 0
                 self.lastKeyframeTransform = nil
                 if self.focusesSingleObject {
+                    // SingleObjectOrb v60: guarantee tight single-object radius and tabletop cutoff before freeze,
+                    // so tapping shutter right away never bakes the table/background into the 3D model.
+                    if self.focusTargetWorldPosition == nil || self.lockedObjectBottomY < -1000,
+                       let frame = self.arSession?.currentFrame,
+                       let depthData = frame.smoothedSceneDepth ?? frame.sceneDepth {
+                        let viewSize = self.currentViewportSize()
+                        let projection = frame.camera.projectionMatrix(for: .portrait, viewportSize: viewSize, zNear: 0.05, zFar: 50)
+                        let viewMatrix = simd_inverse(frame.camera.transform)
+                        let matrixPV = projection * viewMatrix
+                        let probe = frame.camera.transform * SIMD4<Float>(0, 0, -1, 1)
+                        let probeClip = matrixPV * probe
+                        let wSign: Float = probeClip.w >= 0 ? 1 : -1
+                        let depthMap = depthData.depthMap
+                        let step = max(2, max(CVPixelBufferGetWidth(depthMap), CVPixelBufferGetHeight(depthMap)) / 88)
+                        let samples = self.sampleObjectDepthGrid(
+                            frame: frame,
+                            depthData: depthData,
+                            matrixPV: matrixPV,
+                            wSign: wSign,
+                            strideStep: step
+                        )
+                        let seedUV = self.pendingTapLockUV ?? self.objectSeedUV
+                        let cluster = self.acquireObjectCluster(samples: samples, aroundUV: seedUV)
+                            ?? self.acquireObjectCluster(samples: samples, aroundUV: CGPoint(x: 0.5, y: 0.5))
+                        if let cluster {
+                            self.focusTargetWorldPosition = cluster.center
+                            self.objectLockRadiusMeters = min(max(cluster.radius, 0.11), 0.75)
+                            self.lockedObjectBottomY = cluster.bottomY
+                            self.isUserPinnedObject = true
+                        }
+                    }
+                    self.pendingTapLockUV = nil
                     self.isObjectLockFrozen = true
                     if self.objectLockRadiusMeters < 0.1 || self.objectLockRadiusMeters > 0.85 {
                         self.objectLockRadiusMeters = 0.35
+                    }
+                    if self.lockedObjectBottomY < -1000, let center = self.focusTargetWorldPosition {
+                        self.lockedObjectBottomY = center.y - self.objectLockRadiusMeters * 1.25
                     }
                 } else {
                     self.focusTargetWorldPosition = nil
@@ -2395,38 +2432,14 @@ struct SpatialLiveCaptureView: View {
                     .onChange(of: geometry.size) { _, newSize in capture.updateViewportSize(newSize) }
                     .allowsHitTesting(false)
 
-                if scanMode == .object {
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .onTapGesture { location in
-                            guard !capture.isCapturing, !isLoadingCapture, geometry.size.width > 1, geometry.size.height > 1 else { return }
-                            capture.requestObjectLock(atNormalizedPoint: CGPoint(x: location.x / geometry.size.width, y: location.y / geometry.size.height))
-                        }
-
-                    if capture.solidBackgroundEnabled && !capture.solidBackgroundCutout.isEmpty {
-                        SpatialSolidBackgroundLayer(
-                            polygon: capture.solidBackgroundCutout,
-                            fallbackRect: capture.objectScreenRect,
-                            color: currentSolidColor
-                        )
-                        .allowsHitTesting(false)
-                    }
-
-                    if capture.isObjectLocked && capture.objectScreenRect.width > 0.01 {
-                        SpatialObjectLockReticle(
-                            normalizedRect: capture.objectScreenRect,
-                            isCapturing: capture.isCapturing
-                        )
-                        .allowsHitTesting(false)
-                    }
-                }
+                scanFieldLayer(size: geometry.size)
 
                 VStack {
                     topBar
                         .padding(.top, max(geometry.safeAreaInsets.top, 44) + 8)
                     Spacer(minLength: 0)
                     bottomControls
-                        .padding(.bottom, max(geometry.safeAreaInsets.bottom, 18) + 14)
+                        .padding(.bottom, max(geometry.safeAreaInsets.bottom, 18) + 12)
                 }
             }
         }
@@ -2472,49 +2485,118 @@ struct SpatialLiveCaptureView: View {
         }
     }
 
+    private var contentColor: Color {
+        (capture.solidBackgroundEnabled && capture.solidBackgroundColorIndex == 2 && scanMode == .object)
+            ? Color.black.opacity(0.88)
+            : Color.white
+    }
+
+    @ViewBuilder
+    private func scanFieldLayer(size: CGSize) -> some View {
+        if scanMode == .object {
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture { location in
+                    guard !capture.isCapturing, !isLoadingCapture, size.width > 1, size.height > 1 else { return }
+                    capture.requestObjectLock(atNormalizedPoint: CGPoint(
+                        x: location.x / size.width,
+                        y: location.y / size.height
+                    ))
+                }
+
+            if capture.solidBackgroundEnabled && !capture.solidBackgroundCutout.isEmpty {
+                SpatialSolidBackgroundLayer(
+                    polygon: capture.solidBackgroundCutout,
+                    fallbackRect: capture.objectScreenRect,
+                    color: currentSolidColor
+                )
+                .allowsHitTesting(false)
+            }
+        }
+
+        SpatialRotatingScanSphere(
+            viewSize: size,
+            normalizedRect: scanMode == .object ? capture.objectScreenRect : .zero,
+            isObjectLocked: scanMode == .object && capture.isObjectLocked,
+            isObjectMode: scanMode == .object,
+            isCapturing: capture.isCapturing,
+            sectors: capture.orbitSectors,
+            coverage: capture.orbitCoverage,
+            angleDegrees: capture.orbitIndicatorAngle,
+            preferredDirectionSign: capture.orbitPreferredDirectionSign
+        )
+        .allowsHitTesting(false)
+
+        if scanMode == .object, capture.isObjectLocked, !capture.isCapturing, capture.objectScreenRect.width > 0.01 {
+            lockBadgeOverlay(size: size)
+        }
+    }
+
+    private func lockBadgeOverlay(size: CGSize) -> some View {
+        let r = capture.objectScreenRect
+        let cx = (r.minX + r.width * 0.5) * size.width
+        let objectMax = max(r.width * size.width, r.height * size.height)
+        let orbR = min(max(objectMax * 0.66, 76), min(size.width, size.height) * 0.40)
+        let cy = (r.minY + r.height * 0.5) * size.height
+        let badgeY = max(cy - orbR - 30, 146)
+        return Image(systemName: "lock.fill")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(contentColor)
+            .frame(width: 30, height: 30)
+            .background {
+                SpatialOrbGlassCircleBackground()
+            }
+            .position(x: cx, y: badgeY)
+            .allowsHitTesting(false)
+            .accessibilityLabel("已锁定单个物体，点按画面可换物")
+    }
+
     private var topBar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             Button {
                 HapticFeedback.play(.button)
                 closeCaptureAndExit()
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(contentColor)
                     .frame(width: 44, height: 44)
                     .contentShape(Circle())
-                    .liquidGlassCircle(prominence: 1, interactive: true)
+                    .background {
+                        SpatialOrbGlassCircleBackground(interactive: true)
+                    }
             }
-            .buttonStyle(LiquidGlassPressStyle())
+            .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.94))
             .accessibilityLabel("关闭 3D 采集")
 
             Spacer(minLength: 0)
 
-            HStack(spacing: 7) {
+            HStack(spacing: 8) {
                 Circle()
-                    .fill(capture.isSessionReady ? Color.white : Color.white.opacity(0.35))
-                    .frame(width: 6, height: 6)
-                Text(scanMode == .object ? "物体" : "场景")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .fill(capture.isSessionReady ? contentColor : contentColor.opacity(0.38))
+                    .frame(width: 5, height: 5)
+                Image(systemName: scanMode == .object ? "cube.transparent" : "cube")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(contentColor)
+                    .frame(width: 20, height: 20)
             }
             .padding(.horizontal, 15)
             .frame(height: 40)
-            .liquidGlassCapsule(prominence: 1)
-            .accessibilityLabel(capture.isSessionReady ? "空间相机已就绪" : "正在初始化空间相机")
+            .background {
+                SpatialOrbGlassCapsuleBackground()
+            }
+            .accessibilityLabel(capture.isSessionReady ? "单物体空间相机已就绪" : "正在初始化空间相机")
 
             Spacer(minLength: 0)
 
-            Color.clear
-                .frame(width: 44, height: 44)
-        }
-        .liquidGlassGroup(spacing: 10)
-        .padding(.horizontal, 20)
-        .overlay(alignment: .trailing) {
             if scanMode == .object {
                 solidBackdropMenu
+            } else {
+                Color.clear
+                    .frame(width: 44, height: 44)
             }
         }
+        .padding(.horizontal, 20)
     }
 
     private static let solidColorTitles = ["纯黑", "深灰", "纯白", "影棚蓝"]
@@ -2565,17 +2647,19 @@ struct SpatialLiveCaptureView: View {
         } label: {
             Image(systemName: "paintpalette")
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(contentColor)
                 .frame(width: 44, height: 44)
                 .contentShape(Circle())
-                .liquidGlassCircle(prominence: 1, interactive: true)
+                .background {
+                    SpatialOrbGlassCircleBackground(interactive: true)
+                }
                 .overlay(alignment: .bottomTrailing) {
                     if capture.solidBackgroundEnabled {
                         Circle()
                             .fill(currentSolidColor)
-                            .frame(width: 9, height: 9)
-                            .overlay(Circle().stroke(Color.white.opacity(0.85), lineWidth: 1))
-                            .offset(x: -8, y: -7)
+                            .frame(width: 10, height: 10)
+                            .overlay(Circle().stroke(Color.white.opacity(0.9), lineWidth: 1.2))
+                            .offset(x: -7, y: -7)
                     }
                 }
         }
@@ -2585,10 +2669,6 @@ struct SpatialLiveCaptureView: View {
 
     private var orbitPercentText: String {
         "\(Int((capture.orbitCoverage * 100).rounded()))%"
-    }
-
-    private var onSolidBackdropTextColor: Color {
-        (capture.solidBackgroundEnabled && capture.solidBackgroundColorIndex == 2) ? Color.black.opacity(0.88) : Color.white
     }
 
     private var statusHint: String {
@@ -2601,7 +2681,7 @@ struct SpatialLiveCaptureView: View {
             if scanMode == .object {
                 return capture.isObjectLocked ? "已锁定 · 点按换物" : "轻点物体锁定"
             }
-            return "已就绪 · 对准场景"
+            return "已就绪"
         }
         switch capture.guidanceHint {
         case "", "曝光稳定中", "继续环绕": return scanMode == .object ? "环绕 360°" : "环绕中"
@@ -2618,88 +2698,103 @@ struct SpatialLiveCaptureView: View {
     }
 
     private var bottomControls: some View {
-        VStack(spacing: 12) {
-            SpatialPointCloudStrip(points: capture.cloudPoints)
-                .frame(width: 248, height: 80)
-                .allowsHitTesting(false)
-
+        VStack(spacing: 16) {
             Text(statusHint)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(onSolidBackdropTextColor)
-                .padding(.horizontal, 13)
-                .frame(height: 28)
-                .liquidGlassCapsule(prominence: 0.9)
+                .font(.system(size: 12, weight: .medium, design: .rounded))
+                .foregroundStyle(contentColor)
+                .lineLimit(1)
+                .padding(.horizontal, 14)
+                .frame(height: 30)
+                .background {
+                    SpatialOrbGlassCapsuleBackground()
+                }
+                .allowsHitTesting(false)
                 .animation(.easeOut(duration: 0.2), value: statusHint)
 
             HStack(spacing: 0) {
                 ZStack {
-                    if scanMode == .object {
-                        if capture.isSessionReady || capture.isCapturing || capture.orbitCoverage > 0.001 {
-                            Text(orbitPercentText)
-                                .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                                .monospacedDigit()
-                                .foregroundStyle(onSolidBackdropTextColor)
-                                .frame(minWidth: 44, minHeight: 34)
-                                .padding(.horizontal, 8)
-                                .liquidGlassCapsule(prominence: 0.85)
-                                .accessibilityLabel("360 度环绕覆盖率 \(orbitPercentText)")
-                        }
-                    } else if capture.isCapturing || capture.frameCount > 0 {
-                        Text("\(capture.frameCount)")
-                            .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(.white)
-                            .frame(minWidth: 36, minHeight: 34)
-                            .padding(.horizontal, 8)
-                            .liquidGlassCapsule(prominence: 0.85)
-                            .accessibilityLabel("已采集视角数 \(capture.frameCount)")
-                    }
+                    leftBottomAccessory
                 }
-                .frame(width: 76, alignment: .center)
+                .frame(width: 80, alignment: .center)
+
+                Spacer(minLength: 0)
+
+                shutterButton
+                    .frame(width: 90, height: 90)
 
                 Spacer(minLength: 0)
 
                 ZStack {
-                    if scanMode == .object {
-                        SpatialOrbit360Ring(
-                            sectors: capture.orbitSectors,
-                            angleDegrees: capture.orbitIndicatorAngle,
-                            preferredDirectionSign: capture.orbitPreferredDirectionSign
-                        )
-                        .frame(width: 110, height: 110)
-                        .shadow(color: Color.black.opacity(0.32), radius: 1.5, x: 0, y: 0.5)
-                        .allowsHitTesting(false)
-                    }
-                    shutterButton
+                    rightBottomAccessory
                 }
-                .frame(width: 110, height: 110)
-
-                Spacer(minLength: 0)
-
-                ZStack {
-                    if capture.isCapturing {
-                        Button {
-                            HapticFeedback.play(.selection)
-                            guard canFinishEarly else { return }
-                            capture.stopCapture()
-                        } label: {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 17, weight: .semibold))
-                                .foregroundStyle(.white.opacity(canFinishEarly ? 1 : 0.3))
-                                .frame(width: 48, height: 48)
-                                .contentShape(Circle())
-                                .liquidGlassCircle(prominence: 1, interactive: canFinishEarly)
-                        }
-                        .buttonStyle(LiquidGlassPressStyle())
-                        .accessibilityLabel("提前完成采集")
-                    }
-                }
-                .frame(width: 76, alignment: .center)
+                .frame(width: 80, alignment: .center)
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, 22)
+        }
+    }
 
-            SpatialThinProgressLine(coverage: capture.orbitCoverage)
-                .padding(.bottom, 2)
+    @ViewBuilder
+    private var leftBottomAccessory: some View {
+        if capture.isCapturing {
+            Text(orbitPercentText)
+                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(contentColor)
+                .frame(minWidth: 46, minHeight: 34)
+                .padding(.horizontal, 9)
+                .background {
+                    SpatialOrbGlassCapsuleBackground()
+                }
+                .accessibilityLabel("360 度环绕覆盖率 \(orbitPercentText)")
+        } else if scanMode == .object {
+            Button {
+                HapticFeedback.play(.selection)
+                capture.centerObjectLockToReticle()
+            } label: {
+                Image(systemName: "scope")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(contentColor)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+                    .background {
+                        SpatialOrbGlassCircleBackground(interactive: true)
+                    }
+            }
+            .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.94))
+            .accessibilityLabel("自动锁定画面中心物体")
+        } else if capture.frameCount > 0 {
+            Text("\(capture.frameCount)")
+                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(contentColor)
+                .frame(minWidth: 42, minHeight: 34)
+                .padding(.horizontal, 9)
+                .background {
+                    SpatialOrbGlassCapsuleBackground()
+                }
+                .accessibilityLabel("已采集视角数 \(capture.frameCount)")
+        }
+    }
+
+    @ViewBuilder
+    private var rightBottomAccessory: some View {
+        if capture.isCapturing {
+            Button {
+                HapticFeedback.play(.selection)
+                guard canFinishEarly else { return }
+                capture.stopCapture()
+            } label: {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(contentColor.opacity(canFinishEarly ? 1 : 0.35))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+                    .background {
+                        SpatialOrbGlassCircleBackground(interactive: canFinishEarly)
+                    }
+            }
+            .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.94))
+            .accessibilityLabel("完成单物体采集")
         }
     }
 
@@ -2708,7 +2803,11 @@ struct SpatialLiveCaptureView: View {
     }
 
     private var shutterButton: some View {
-        Button {
+        let ready = capture.isSessionReady || capture.isCapturing
+        let strokeColor: Color = ready ? Color.white.opacity(0.95) : Color.white.opacity(0.4)
+        let innerColor: Color = ready ? Color.white : Color.white.opacity(0.4)
+
+        return Button {
             HapticFeedback.play(.button)
             if capture.isCapturing {
                 capture.stopCapture()
@@ -2722,25 +2821,29 @@ struct SpatialLiveCaptureView: View {
         } label: {
             ZStack {
                 if isLoadingCapture {
-                    LiquidGlassSpinner(diameter: 68)
-                        .transition(.scale(scale: 0.86).combined(with: .opacity))
+                    LiquidGlassSpinner(diameter: 70, bare: true)
+                        .transition(.opacity)
                 } else {
                     Circle()
-                        .strokeBorder(Color.white.opacity(capture.isSessionReady || capture.isCapturing ? 0.95 : 0.35), lineWidth: 3.5)
-                        .frame(width: 78, height: 78)
+                        .strokeBorder(strokeColor, lineWidth: 3.2)
+                        .frame(width: 74, height: 74)
                     if capture.isCapturing {
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.white)
-                            .frame(width: 30, height: 30)
+                            .fill(innerColor)
+                            .frame(width: 28, height: 28)
                     } else {
                         Circle()
-                            .fill(Color.white.opacity(capture.isSessionReady ? 1 : 0.38))
-                            .frame(width: 64, height: 64)
+                            .fill(innerColor)
+                            .frame(width: 60, height: 60)
                     }
                 }
             }
             .frame(width: 84, height: 84)
+            .background {
+                SpatialOrbGlassCircleBackground(interactive: false)
+            }
             .contentShape(Circle())
+            .shadow(color: Color.black.opacity(0.3), radius: 7, x: 0, y: 2)
             .animation(.easeOut(duration: 0.2), value: isLoadingCapture)
         }
         .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.95))
@@ -2985,6 +3088,337 @@ private struct SpatialOrbit360Ring: View {
             tri.addLine(to: CGPoint(x: CGFloat(ax - tx * 3.0 - nx * 3.6), y: CGFloat(ay - ty * 3.0 - ny * 3.6)))
             tri.closeSubpath()
             context.fill(tri, with: .color(coveredColor))
+        }
+    }
+}
+
+
+// MARK: - SingleObjectOrb v60 rotating sphere single-object scanner (pure native Liquid Glass + 3D Canvas)
+
+private struct SpatialOrbGlassCircleBackground: View {
+    var interactive: Bool = false
+
+    var body: some View {
+        if #available(iOS 26.0, *) {
+            Color.clear
+                .glassEffect(makeGlass(), in: Circle())
+                .allowsHitTesting(false)
+        } else {
+            Circle()
+                .fill(.ultraThinMaterial)
+                .overlay {
+                    Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.8)
+                }
+                .allowsHitTesting(false)
+        }
+    }
+
+    @available(iOS 26.0, *)
+    private func makeGlass() -> Glass {
+        interactive ? Glass.regular.interactive() : Glass.regular
+    }
+}
+
+private struct SpatialOrbGlassCapsuleBackground: View {
+    var body: some View {
+        if #available(iOS 26.0, *) {
+            Color.clear
+                .glassEffect(Glass.regular, in: Capsule(style: .continuous))
+                .allowsHitTesting(false)
+        } else {
+            Capsule(style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay {
+                    Capsule(style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.2), lineWidth: 0.8)
+                }
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+/// 3D rotating wireframe orb that wraps the single locked object, with 24-sector 360° orbit
+/// coverage, current camera azimuth bead, direction chevron and a rotating scan meridian.
+/// Pure Canvas + TimelineView (30 fps, batched strokes), zero impact on capture pipeline.
+private struct SpatialRotatingScanSphere: View {
+    let viewSize: CGSize
+    let normalizedRect: CGRect
+    let isObjectLocked: Bool
+    let isObjectMode: Bool
+    let isCapturing: Bool
+    let sectors: [Bool]
+    let coverage: Double
+    let angleDegrees: Double
+    let preferredDirectionSign: Double
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: false)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            let wrapLocked = isObjectMode && isObjectLocked && normalizedRect.width > 0.01
+
+            let objectMaxDim = max(normalizedRect.width * viewSize.width, normalizedRect.height * viewSize.height)
+            let desiredR: CGFloat = wrapLocked
+                ? min(max(objectMaxDim * 0.66, 76), min(viewSize.width, viewSize.height) * 0.40)
+                : min(viewSize.width, viewSize.height) * 0.205
+
+            let rawCX: CGFloat = wrapLocked ? (normalizedRect.minX + normalizedRect.width * 0.5) * viewSize.width : viewSize.width * 0.5
+            let rawCY: CGFloat = wrapLocked ? (normalizedRect.minY + normalizedRect.height * 0.5) * viewSize.height : viewSize.height * 0.43
+
+            let margin: CGFloat = 22
+            let minCX = desiredR * 1.25 + margin
+            let maxCX = max(minCX, viewSize.width - desiredR * 1.25 - margin)
+            let cx = min(max(rawCX, min(minCX, viewSize.width * 0.5)), maxCX)
+            let minCY = desiredR * 1.25 + 170
+            let maxCY = max(minCY, viewSize.height - desiredR * 1.25 - 218)
+            let cy = min(max(rawCY, min(minCY, viewSize.height * 0.43)), maxCY)
+            let center = CGPoint(x: cx, y: cy)
+
+            let speed: Double = isCapturing ? 0.58 : 0.24
+            let yaw = t * speed
+            let pitch = 0.38 + sin(t * 0.37) * 0.06
+            let roll = -0.22
+            let sweepAngle = t * 1.65
+
+            Canvas { context, size in
+                let centerPoint = center
+                let radius = min(desiredR, max(44, min(size.width * 0.42, size.height * 0.27)))
+
+                // 1) Soft inner volumetric glow (glass orb body).
+                let haloRect = CGRect(
+                    x: centerPoint.x - radius * 1.05,
+                    y: centerPoint.y - radius * 1.05,
+                    width: radius * 2.1,
+                    height: radius * 2.1
+                )
+                context.fill(
+                    Path(ellipseIn: haloRect),
+                    with: .radialGradient(
+                        Gradient(colors: [Color.white.opacity(wrapLocked ? 0.085 : 0.06), Color.clear]),
+                        center: centerPoint,
+                        startRadius: 0,
+                        endRadius: radius * 1.05
+                    )
+                )
+
+                // 2) Sphere latitude & longitude wireframe (batched into 2 continuous-run paths).
+                var frontWire = Path()
+                var backWire = Path()
+                let latDegrees: [Double] = [-60, -30, 0, 30, 60]
+                for latDeg in latDegrees {
+                    let lat = latDeg * Double.pi / 180.0
+                    var ring: [(Double, Double, Double)] = []
+                    ring.reserveCapacity(49)
+                    for i in 0...48 {
+                        let phi = Double(i) / 48.0 * 2.0 * Double.pi
+                        ring.append((cos(lat) * cos(phi), sin(lat), cos(lat) * sin(phi)))
+                    }
+                    appendHemisphereRuns(
+                        ring: ring,
+                        radius: radius,
+                        center: centerPoint,
+                        yaw: yaw,
+                        pitch: pitch,
+                        roll: roll,
+                        intoFront: &frontWire,
+                        intoBack: &backWire
+                    )
+                }
+
+                for k in 0..<12 {
+                    let lon = Double(k) * Double.pi / 6.0
+                    var ring: [(Double, Double, Double)] = []
+                    ring.reserveCapacity(49)
+                    for i in 0...48 {
+                        let psi = Double(i) / 48.0 * 2.0 * Double.pi
+                        ring.append((cos(psi) * cos(lon), sin(psi), cos(psi) * sin(lon)))
+                    }
+                    appendHemisphereRuns(
+                        ring: ring,
+                        radius: radius,
+                        center: centerPoint,
+                        yaw: yaw,
+                        pitch: pitch,
+                        roll: roll,
+                        intoFront: &frontWire,
+                        intoBack: &backWire
+                    )
+                }
+
+                context.stroke(backWire, with: .color(Color.white.opacity(0.13)), style: StrokeStyle(lineWidth: 0.75, lineCap: .round))
+                context.stroke(frontWire, with: .color(Color.white.opacity(0.34)), style: StrokeStyle(lineWidth: 0.95, lineCap: .round))
+
+                // Outer contour hairline.
+                context.stroke(
+                    Path(ellipseIn: CGRect(
+                        x: centerPoint.x - radius,
+                        y: centerPoint.y - radius,
+                        width: radius * 2,
+                        height: radius * 2
+                    )),
+                    with: .color(Color.white.opacity(0.20)),
+                    style: StrokeStyle(lineWidth: 0.8)
+                )
+
+                // 3) Active scan sweep meridians (3 trailing luminous meridians rotating around Y).
+                if isCapturing {
+                    var sweepMain = Path()
+                    var sweepMid = Path()
+                    var sweepSoft = Path()
+                    for offset in [0.0, -0.16, -0.32] {
+                        let lon = sweepAngle + offset
+                        var ring: [(Double, Double, Double)] = []
+                        ring.reserveCapacity(37)
+                        for i in 0...36 {
+                            let psi = Double(i) / 36.0 * 2.0 * Double.pi
+                            ring.append((cos(psi) * cos(lon), sin(psi), cos(psi) * sin(lon)))
+                        }
+                        var f = Path()
+                        var b = Path()
+                        appendHemisphereRuns(
+                            ring: ring,
+                            radius: radius,
+                            center: centerPoint,
+                            yaw: 0,
+                            pitch: pitch,
+                            roll: roll,
+                            intoFront: &f,
+                            intoBack: &b
+                        )
+                        if offset == 0 { sweepMain = f }
+                        else if offset < -0.2 { sweepSoft = f }
+                        else { sweepMid = f }
+                    }
+                    context.stroke(sweepSoft, with: .color(Color.white.opacity(0.12)), lineWidth: 3.5)
+                    context.stroke(sweepMid, with: .color(Color.white.opacity(0.22)), lineWidth: 2.4)
+                    context.stroke(sweepMain, with: .color(Color.white.opacity(0.82)), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                }
+
+                // 4) 360-degree orbital coverage ring in sphere equatorial plane (radius 1.24 R).
+                let orbitR = radius * 1.24
+                var coveredPath = Path()
+                var uncoveredPath = Path()
+                let sectorSpan = 2.0 * Double.pi / 24.0
+                let gap: Double = 0.024
+                for s in 0..<24 {
+                    let covered = s < sectors.count ? sectors[s] : false
+                    let a0 = Double(s) * sectorSpan + gap
+                    let a1 = Double(s + 1) * sectorSpan - gap
+                    var sub = Path()
+                    for j in 0...6 {
+                        let a = a0 + (a1 - a0) * Double(j) / 6.0
+                        let p = Self.rotated(
+                            x: cos(a),
+                            y: 0,
+                            z: sin(a),
+                            yaw: 0,
+                            pitch: pitch,
+                            roll: roll
+                        )
+                        let pt = CGPoint(
+                            x: centerPoint.x + CGFloat(p.x) * orbitR,
+                            y: centerPoint.y - CGFloat(p.y) * orbitR
+                        )
+                        if j == 0 { sub.move(to: pt) } else { sub.addLine(to: pt) }
+                    }
+                    if covered { coveredPath.addPath(sub) } else { uncoveredPath.addPath(sub) }
+                }
+                context.stroke(uncoveredPath, with: .color(Color.white.opacity(0.22)), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                context.stroke(coveredPath, with: .color(Color.white.opacity(0.16)), style: StrokeStyle(lineWidth: 7, lineCap: .round))
+                context.stroke(coveredPath, with: .color(Color.white.opacity(0.96)), style: StrokeStyle(lineWidth: 3.0, lineCap: .round))
+
+                // Current camera position bead on orbit ring.
+                let camAngle = angleDegrees * Double.pi / 180.0
+                let cp = Self.rotated(x: cos(camAngle), y: 0, z: sin(camAngle), yaw: 0, pitch: pitch, roll: roll)
+                let beadPoint = CGPoint(x: centerPoint.x + CGFloat(cp.x) * orbitR, y: centerPoint.y - CGFloat(cp.y) * orbitR)
+                context.fill(
+                    Path(ellipseIn: CGRect(x: beadPoint.x - 7.5, y: beadPoint.y - 7.5, width: 15, height: 15)),
+                    with: .color(Color.white.opacity(0.26))
+                )
+                context.fill(
+                    Path(ellipseIn: CGRect(x: beadPoint.x - 4, y: beadPoint.y - 4, width: 8, height: 8)),
+                    with: .color(Color.white)
+                )
+
+                // Direction chevron ahead of bead along preferred orbit direction.
+                let dirSign: Double = preferredDirectionSign >= 0 ? 1 : -1
+                var arrowPath = Path()
+                let spanA: Double = 0.10 * dirSign
+                for j in 0...5 {
+                    let a = camAngle + Double(j) / 5.0 * spanA + 0.14 * dirSign
+                    let p = Self.rotated(x: cos(a), y: 0, z: sin(a), yaw: 0, pitch: pitch, roll: roll)
+                    let pt = CGPoint(x: centerPoint.x + CGFloat(p.x) * orbitR, y: centerPoint.y - CGFloat(p.y) * orbitR)
+                    if j == 0 { arrowPath.move(to: pt) } else { arrowPath.addLine(to: pt) }
+                }
+                context.stroke(arrowPath, with: .color(Color.white.opacity(0.85)), style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
+            }
+            .frame(width: viewSize.width, height: viewSize.height)
+            .allowsHitTesting(false)
+        }
+        .allowsHitTesting(false)
+        .accessibilityLabel("360 度旋转球单物体扫描指示")
+        .accessibilityValue("\(Int((min(max(coverage, 0), 1) * 100).rounded()))%")
+    }
+
+    private static func rotated(
+        x: Double,
+        y: Double,
+        z: Double,
+        yaw: Double,
+        pitch: Double,
+        roll: Double
+    ) -> (x: Double, y: Double, z: Double) {
+        let x1 = x * cos(yaw) + z * sin(yaw)
+        let y1 = y
+        let z1 = -x * sin(yaw) + z * cos(yaw)
+
+        let x2 = x1
+        let y2 = y1 * cos(pitch) - z1 * sin(pitch)
+        let z2 = y1 * sin(pitch) + z1 * cos(pitch)
+
+        let x3 = x2 * cos(roll) - y2 * sin(roll)
+        let y3 = x2 * sin(roll) + y2 * cos(roll)
+        return (x3, y3, z2)
+    }
+
+    private func appendHemisphereRuns(
+        ring: [(Double, Double, Double)],
+        radius: CGFloat,
+        center: CGPoint,
+        yaw: Double,
+        pitch: Double,
+        roll: Double,
+        intoFront front: inout Path,
+        intoBack back: inout Path
+    ) {
+        guard ring.count >= 2 else { return }
+        var openFront = false
+        var openBack = false
+        for i in 0..<(ring.count - 1) {
+            let a = Self.rotated(x: ring[i].0, y: ring[i].1, z: ring[i].2, yaw: yaw, pitch: pitch, roll: roll)
+            let b = Self.rotated(x: ring[i + 1].0, y: ring[i + 1].1, z: ring[i + 1].2, yaw: yaw, pitch: pitch, roll: roll)
+            let pa = CGPoint(x: center.x + CGFloat(a.x) * radius, y: center.y - CGFloat(a.y) * radius)
+            let pb = CGPoint(x: center.x + CGFloat(b.x) * radius, y: center.y - CGFloat(b.y) * radius)
+
+            // Front subpath
+            if a.z >= 0, b.z >= 0 {
+                if !openFront {
+                    front.move(to: pa)
+                    openFront = true
+                }
+                front.addLine(to: pb)
+            } else {
+                openFront = false
+            }
+            // Back subpath
+            if a.z < 0, b.z < 0 {
+                if !openBack {
+                    back.move(to: pa)
+                    openBack = true
+                }
+                back.addLine(to: pb)
+            } else {
+                openBack = false
+            }
         }
     }
 }
