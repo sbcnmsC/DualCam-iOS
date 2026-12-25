@@ -297,6 +297,11 @@ final class CameraManager: NSObject, ObservableObject {
 
     // 渲染线程与主线程共享（用 lock 保护）
     private let lock = NSLock()
+    // LaunchPerf v46: commit-safe photo ceiling, viewfinder-sized preview render & rebuild suppression
+    /// Main-thread-only guard preventing programmatic fps clamp from re-triggering a full session rebuild.
+    private var suppressFPSRebuild = false
+    /// Physical pixel size of the on-screen viewfinder layer (guarded by lock).
+    private var previewDisplayPixelSize: CGSize = .zero
     // 必须和 cfg 用同一份启动设置初始化：属性初始化时 cfg 的 didSet 不会触发，
     // 如果这里仍是出厂默认值，重启后画面（小窗位置/大小、画幅、滤镜、布局）就会用默认值渲染，
     // 而界面手势层用的是恢复的设置，两边对不上（手柄悬在小窗外、小窗被截掉一半）。
@@ -574,6 +579,22 @@ final class CameraManager: NSObject, ObservableObject {
         if failure == nil, audioGranted {
             addAudio()
         }
+        // LaunchPerf v46: configure photo output ceiling and prepared settings inside beginConfiguration()
+        // BEFORE commitConfiguration(). Apple docs: setting maxPhotoDimensions outside a configuration
+        // transaction after commit triggers a lengthy pipeline reconfiguration and stalls launch preview.
+        for i in 0..<2 {
+            guard photoConnections[i] != nil, let dev = devices[i] else { continue }
+            let pOut = i == 0 ? photoOutputA : photoOutputB
+            if let maxDims = bestPhotoDimensions(in: dev.activeFormat) {
+                pOut.maxPhotoDimensions = maxDims
+            }
+            let preparedAll = PhotoResolutionOption.allCases.compactMap { tier -> AVCapturePhotoSettings? in
+                let d = preferredPhotoDimensions(in: dev.activeFormat, tier: tier)
+                return makeNativePhotoSettings(for: pOut, dimensions: d, prioritization: .quality, flashMode: .off)
+            }
+            nativeStillDimensions[i] = preferredPhotoDimensions(in: dev.activeFormat, tier: snapshot().photoResolution)
+            pOut.setPreparedPhotoSettingsArray(preparedAll, completionHandler: nil)
+        }
         session.commitConfiguration()
 
         if let failure = failure {
@@ -587,7 +608,14 @@ final class CameraManager: NSObject, ObservableObject {
 
         // HardwareLimit v36: only hardwareCost is a hard ISP limit; systemPressureCost briefly
         // exceeds 1.0 right after commit and used to drop 4K down to 1080p/720p at launch.
-        if session.hardwareCost > 1.0 && step + 1 < heights.count {
+        let chosenShortEdgeNow = devices[0]?.activeFormat.map {
+            let d = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+            return Int(min(d.width, d.height))
+        } ?? height
+        let nextTargetHeight = heights[min(step + 1, heights.count - 1)]
+        // LaunchPerf v46: never rebuild an identical video format graph when hardwareCost spikes;
+        // only step down when the next tier can actually select a lower-resolution format.
+        if session.hardwareCost > 1.0, step + 1 < heights.count, nextTargetHeight < chosenShortEdgeNow {
             rebuild(attempt: attempt + 1, resetStates: resetStates)
             return
         }
@@ -600,19 +628,7 @@ final class CameraManager: NSObject, ObservableObject {
         lock.unlock()
         applyCameraConnectionMode()
 
-        // ResolutionTier v45: set output ceiling once inside beginConfiguration so per-tier changes
-        // only adjust AVCapturePhotoSettings.maxPhotoDimensions with zero pipeline reconfiguration.
-        for i in 0..<2 {
-            guard let dev = devices[i], let pOut = nativePhotoOutput(for: i) else { continue }
-            guard let maxDims = bestPhotoDimensions(in: dev.activeFormat) else { continue }
-            pOut.maxPhotoDimensions = maxDims
-            let preparedAll = PhotoResolutionOption.allCases.compactMap { tier -> AVCapturePhotoSettings? in
-                let d = preferredPhotoDimensions(in: dev.activeFormat, tier: tier)
-                return makeNativePhotoSettings(for: pOut, dimensions: d, prioritization: .quality, flashMode: .off)
-            }
-            nativeStillDimensions[i] = preferredPhotoDimensions(in: dev.activeFormat, tier: snapshot().photoResolution)
-            pOut.setPreparedPhotoSettingsArray(preparedAll, completionHandler: nil)
-        }
+        // LaunchPerf v46: maxPhotoDimensions and prepared settings were configured inside beginConfiguration() above.
 
         // AVCaptureSession captures microphone input whenever the audio input is attached.
         // iOS mutes haptics/system sounds during audio input by default; opt in before starting
@@ -637,7 +653,7 @@ final class CameraManager: NSObject, ObservableObject {
             let d = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
             return Int(min(d.width, d.height))
         } ?? height
-        let fpsRates = supportedMultiCamFPSRates(targetHeight: height)
+        let fpsRates = supportedMultiCamFPSRates(targetHeight: activeShortEdge)
         let tierLabels = makePhotoTierLabels()
         DispatchQueue.main.async {
             self.slotInfos = infos
@@ -647,7 +663,10 @@ final class CameraManager: NSObject, ObservableObject {
             self.photoTierLabels = tierLabels
             if !fpsRates.contains(self.cfg.fps),
                let fallbackFPS = fpsRates.last(where: { $0 <= self.cfg.fps }) ?? fpsRates.last {
+                // LaunchPerf v46: session is already running at a supported fps; sync cfg without rebuilding session.
+                self.suppressFPSRebuild = true
                 self.cfg.fps = fallbackFPS
+                self.suppressFPSRebuild = false
             }
             self.ready = running
             if running { self.hasStarted = true }
@@ -879,7 +898,7 @@ final class CameraManager: NSObject, ObservableObject {
         lock.unlock()
         let new = cfg
 
-        if old.resolution != new.resolution || old.fps != new.fps {
+        if !suppressFPSRebuild && (old.resolution != new.resolution || old.fps != new.fps) {
             // 重建会话期间预览会停住：先标记未就绪，让预览显示「切换中」遮罩而不是卡死的画面
             if !combos.isEmpty { ready = false }
             sessionQueue.async {
@@ -1047,6 +1066,17 @@ final class CameraManager: NSObject, ObservableObject {
         return image
     }
 
+    /// Called from PreviewUIView.layoutSubviews() on the main thread. Never publishes SwiftUI state.
+    func updatePreviewDisplayPixelSize(_ size: CGSize) {
+        guard size.width.isFinite, size.height.isFinite, size.width >= 200, size.height >= 200 else { return }
+        lock.lock()
+        if abs(previewDisplayPixelSize.width - size.width) > 8 ||
+            abs(previewDisplayPixelSize.height - size.height) > 8 {
+            previewDisplayPixelSize = size
+        }
+        lock.unlock()
+    }
+
     private func processFrame(_ pts: CMTime) {
         lock.lock()
         let c = sharedCfg
@@ -1055,6 +1085,7 @@ final class CameraManager: NSObject, ObservableObject {
         let front = slotFront
         let isPiPDragging = sharedPiPDragActive
         let orientation = sharedInterfaceOrientation
+        let targetPreviewPx = previewDisplayPixelSize
         lock.unlock()
         let imgA: CIImage? = a.map { buffer in
             var image = orient(CIImage(cvPixelBuffer: buffer), for: orientation)
@@ -1085,11 +1116,15 @@ final class CameraManager: NSObject, ObservableObject {
         // Keep the movie writer's input dimensions stable when the user swaps the main camera.
         let canvas = lockedRecordingCanvas ?? proposedCanvas
         let needsFullResolution = rec != nil || live != nil || lockedRecordingCanvas != nil
+        // LaunchPerf v46: render preview only at the viewfinder's real physical pixel size (clamped 1080...1920)
+        // instead of up to 2560 (~4.8 MP per frame) so Core Image GPU rendering sustains 30/60 fps without drops.
+        let measuredPreviewLongEdge = max(targetPreviewPx.width, targetPreviewPx.height)
+        let previewLongEdgeCap: CGFloat = measuredPreviewLongEdge >= 500 ? min(1920, max(1080, measuredPreviewLongEdge)) : 1440
         let renderCanvas: CGSize
         if needsFullResolution {
             renderCanvas = canvas
         } else {
-            let scale = min(1, 2560 / max(canvas.width, canvas.height))
+            let scale = min(1, previewLongEdgeCap / max(canvas.width, canvas.height))
             renderCanvas = CGSize(
                 width: max(2, floor(canvas.width * scale / 2) * 2),
                 height: max(2, floor(canvas.height * scale / 2) * 2)
@@ -1123,7 +1158,7 @@ final class CameraManager: NSObject, ObservableObject {
         // which added a full extra resampling pass and blurred the image. Render the already
         // composed image once at native preview canvas size; only recording / live-motion
         // sessions use the larger <=2560 preview canvas for external monitor fidelity.
-        let previewScale = needsFullResolution ? min(1, 2560 / max(renderCanvas.width, renderCanvas.height)) : 1
+        let previewScale = needsFullResolution ? min(1, previewLongEdgeCap / max(renderCanvas.width, renderCanvas.height)) : 1
         let pw = max(2, (renderCanvas.width * previewScale / 2).rounded() * 2)
         let ph = max(2, (renderCanvas.height * previewScale / 2).rounded() * 2)
         let previewImage = (abs(pw - renderCanvas.width) < 0.5 && abs(ph - renderCanvas.height) < 0.5)

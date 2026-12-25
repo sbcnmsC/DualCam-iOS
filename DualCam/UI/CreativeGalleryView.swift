@@ -636,7 +636,8 @@ struct CreativeGalleryView: View {
                 switch value {
                 case .first:
                     break
-                case .second(let drag):
+                case .second(let pair):
+                    guard let drag = pair.1 else { return }
                     if !frameStore.strokeActive {
                         frameStore.strokeActive = true
                         frameStore.strokeVisited.removeAll(keepingCapacity: true)
@@ -965,7 +966,7 @@ private enum GalleryImageLoader {
     }()
 
     private static let stateQueue = DispatchQueue(label: "dualcam.gallery.state")
-    private static var inFlight: [String: [GalleryDecodeTicket]] = [:]
+    private static var inFlight: [NSString: [GalleryDecodeTicket]] = [:]
 
     private static func cache(for maxPixel: Int) -> NSCache<NSString, UIImage> {
         maxPixel <= 512 ? gridCache : detailCache

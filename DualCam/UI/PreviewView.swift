@@ -7,6 +7,7 @@ import UIKit
 /// 所以延迟只有「相机出帧 → 一次 GPU 合成」。
 final class PreviewUIView: UIView {
     private var hosted: CALayer?
+    weak var camera: CameraManager?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -35,6 +36,9 @@ final class PreviewUIView: UIView {
         CATransaction.setDisableActions(true)
         hosted?.frame = bounds
         CATransaction.commit()
+        // LaunchPerf v46: feed exact on-screen physical pixel size to preview renderer.
+        let scale = window?.screen.nativeScale ?? traitCollection.displayScale
+        camera?.updatePreviewDisplayPixelSize(CGSize(width: bounds.width * scale, height: bounds.height * scale))
     }
 }
 
@@ -43,11 +47,13 @@ struct PreviewRepresentable: UIViewRepresentable {
 
     func makeUIView(context: Context) -> PreviewUIView {
         let view = PreviewUIView()
+        view.camera = cam
         view.attach(cam.displayLayer)
         return view
     }
 
     func updateUIView(_ uiView: PreviewUIView, context: Context) {
+        uiView.camera = cam
         uiView.attach(cam.displayLayer)
     }
 }
