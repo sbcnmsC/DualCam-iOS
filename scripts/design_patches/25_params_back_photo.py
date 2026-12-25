@@ -92,5 +92,7 @@ def main():
 
     apply_cached("p58_*.b64", os.path.join(ROOT, "DualCam", "UI", "CreativeGalleryView.swift"), "LensGlassDetail v58:", "58_gallery_lens_live_unified")
 
+    apply_cached("p59_*.b64", SCREEN, "LinearZoomBar v59:", "59_linear_zoom_focal_bar")
+
 if __name__ == "__main__":
     main()
