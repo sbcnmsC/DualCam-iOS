@@ -88,5 +88,7 @@ def main():
 
     apply_cached("p56d_*.b64", os.path.join(ROOT, "DualCam", "Camera", "VideoRecorder.swift"), "CameraPerfSpec v56d:", "56d_compile_fixes")
 
+    apply_cached("p57_*.b64", SCREEN, "CameraUIGlyph v57:", "57_apple_cc_icons_red_glass")
+
 if __name__ == "__main__":
     main()
