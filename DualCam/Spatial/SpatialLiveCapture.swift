@@ -2916,9 +2916,9 @@ private struct SpatialObjectLockReticle: View {
                         .font(.system(size: 10, weight: .semibold))
                 }
                 .foregroundStyle(Color.white)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(Capsule().fill(Color.black.opacity(0.62)))
+                .padding(.horizontal, 9)
+                .frame(height: 22)
+                .liquidGlassCapsule(prominence: 1)
                 .position(x: r.midX, y: max(r.minY - 14, 96))
             }
         }

@@ -61,14 +61,15 @@ private struct NestedGlassFill<S: Shape>: View {
 
     // HardwareLimit v37: Shape stroke fix (Shape.stroke instead of InsettableShape.strokeBorder)
     var body: some View {
+        // UnifiedLiquidGlass v55: legible flat fill for controls inside clear glass (zero blur, zero stacked glass).
         let level = Double(p - 0.35)
         ZStack {
-            shape.fill(Color.white.opacity(0.03 + 0.05 * level))
+            shape.fill(Color.white.opacity(0.07 + 0.07 * level))
         }
         .overlay {
             shape.stroke(
                 LinearGradient(
-                    colors: [Color.white.opacity(0.20 + 0.06 * level), Color.white.opacity(0.06)],
+                    colors: [Color.white.opacity(0.22 + 0.06 * level), Color.white.opacity(0.07)],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 ),
@@ -144,25 +145,31 @@ struct LiquidGlassModifier<S: Shape>: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
+        // UnifiedLiquidGlass v55: a glass container scopes its content as nested so inner
+        // liquidGlass* controls automatically become flat fills (never glass-on-glass).
         if isNested {
             content.background {
                 NestedGlassFill(shape: shape, tint: tint, prominence: prominence)
             }
+            .environment(\.liquidGlassIsNested, true)
         } else if #available(iOS 26.0, *) {
             content
+                .environment(\.liquidGlassIsNested, true)
                 .glassEffect(
                     appleGlassStyle(tint: tint, interactive: interactive, variant: variant),
                     in: shape
                 )
         } else {
-            content.background {
-                FrostedFallbackSurface(
-                    shape: shape,
-                    tint: tint,
-                    prominence: prominence,
-                    variant: variant
-                )
-            }
+            content
+                .background {
+                    FrostedFallbackSurface(
+                        shape: shape,
+                        tint: tint,
+                        prominence: prominence,
+                        variant: variant
+                    )
+                }
+                .environment(\.liquidGlassIsNested, true)
         }
     }
 }
@@ -291,5 +298,51 @@ struct LiquidGlassSpinner: View {
             .animation(.linear(duration: 0.85).repeatForever(autoreverses: false), value: isRotating)
             .onAppear { isRotating = true }
             .allowsHitTesting(false)
+    }
+}
+
+
+/// UnifiedLiquidGlass v55: one segmented capsule style shared by camera panels, PiP and timer.
+/// Track uses native Liquid Glass when floating and a flat nested fill inside a glass panel;
+/// the active segment is a white capsule with black text.
+struct GlassSegmentedControl<Value: Hashable>: View {
+    let options: [(value: Value, label: String)]
+    @Binding var selection: Value
+    var height: CGFloat = 32
+    var fontSize: CGFloat = 12.5
+
+    private func isSelected(_ index: Int) -> Bool {
+        options[index].value == selection
+    }
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(options.indices, id: \.self) { index in
+                Button {
+                    let next = options[index].value
+                    if next != selection {
+                        HapticFeedback.play(.selection)
+                        selection = next
+                    }
+                } label: {
+                    Text(options[index].label)
+                        .font(.system(size: fontSize, weight: .semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .foregroundStyle(isSelected(index) ? Color.black : Color.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: height)
+                        .background {
+                            if isSelected(index) {
+                                Capsule(style: .continuous).fill(Color.white)
+                            }
+                        }
+                        .contentShape(Capsule(style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(4)
+        .liquidGlassCapsule(prominence: 0.85)
     }
 }

@@ -1352,14 +1352,18 @@ struct CaptureProcessingMask: View {
     var body: some View {
         VStack {
             if let text {
-                ProgressView()
-                    .tint(Color.white)
-                    .scaleEffect(0.85)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Capsule().fill(Color.white.opacity(0.12)))
-                    .padding(.top, 12)
-                    .transition(.opacity)
+                HStack(spacing: 8) {
+                    LiquidGlassSpinner(diameter: 20, bare: true)
+                    Text(text)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Color.white)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 14)
+                .frame(height: 38)
+                .liquidGlassCapsule(prominence: 1)
+                .padding(.top, 12)
+                .transition(.opacity)
             }
             Spacer(minLength: 0)
         }
@@ -1475,7 +1479,7 @@ struct FocusMarkerView: View {
                         .font(.system(size: 20, weight: .medium))
                         .foregroundStyle(isExposureLocked ? Color.yellow.opacity(0.45) : Color.yellow)
                         .frame(width: 42, height: 42)
-                        .background(Color.black.opacity(0.16), in: Circle())
+                        .liquidGlassCircle(prominence: 1)
                         .position(x: proxy.size.width / 2, y: sunY)
                 }
                 .contentShape(Rectangle())
@@ -1814,10 +1818,13 @@ struct TimerSettingsOverlay: View {
                         HapticFeedback.play(.button)
                         isPresented = false
                     } label: {
-                        Image(systemName: "xmark.circle.fill")
+                        Image(systemName: "xmark")
                             .rotationEffect(.degrees(iconRotationDegrees))
                             .animation(.smooth(duration: 0.28), value: iconRotationDegrees)
-                            .foregroundStyle(.white.opacity(0.6))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .frame(width: 28, height: 28)
+                            .liquidGlassCircle(prominence: 0.85)
                     }
                 }
                 HStack(spacing: 14) {
@@ -1854,6 +1861,7 @@ struct TimerSettingsOverlay: View {
                         if !editing { HapticFeedback.play(.selection) }
                     }
                 )
+                .tint(Color.yellow)
                 HStack(spacing: 10) {
                     Button("关闭") {
                         HapticFeedback.play(.button)
@@ -1920,7 +1928,7 @@ struct TopBar: View {
     }
     private var availableActionKeys: [String] { Self.allActionKeys.filter { !actionKeys.contains($0) } }
     private var actionSpacing: CGFloat {
-        if isCustomizing { return 3 }
+        if isCustomizing { return 8 }
         if compactLayout { return 4 }
         return showLiveSource ? 14 : 22
     }
@@ -1973,11 +1981,12 @@ struct TopBar: View {
                                         }
                                     }
                                 } label: {
-                                    Image(systemName: "plus.circle.fill")
-                                        .font(.system(size: compactLayout ? 23 : 27, weight: .semibold))
+                                    Image(systemName: "plus")
+                                        .font(.system(size: compactLayout ? 15 : 17, weight: .semibold))
                                         .foregroundStyle(Color.white)
-                                        .frame(width: compactLayout ? 28 : 32, height: compactLayout ? 28 : 32)
-                                        .liquidGlassCircle(prominence: 0.75)
+                                        .frame(width: actionIconSize, height: actionIconSize)
+                                        .contentShape(Circle())
+                                        .liquidGlassCircle(prominence: 1, interactive: true)
                                 }
                                 .disabled(availableActionKeys.isEmpty)
                                 .accessibilityLabel("添加按钮或独立参数")
@@ -1987,10 +1996,12 @@ struct TopBar: View {
                                         isCustomizing = false
                                     }
                                 } label: {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .font(.system(size: compactLayout ? 22 : 25, weight: .semibold))
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: compactLayout ? 14 : 16, weight: .bold))
                                         .foregroundStyle(Color.yellow)
-                                        .frame(width: compactLayout ? 28 : 32, height: compactLayout ? 28 : 32)
+                                        .frame(width: actionIconSize, height: actionIconSize)
+                                        .contentShape(Circle())
+                                        .liquidGlassCircle(prominence: 1, interactive: true)
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("完成自定义")
@@ -2173,15 +2184,11 @@ struct TopBar: View {
             Image(systemName: icon)
                 .rotationEffect(.degrees(iconRotationDegrees))
                 .animation(.smooth(duration: 0.28), value: iconRotationDegrees)
-                .font(.system(size: compactLayout ? 16 : 18, weight: .semibold))
+                .font(.system(size: isCustomizing ? 15 : (compactLayout ? 15 : 17), weight: .semibold))
                 .foregroundStyle(active ? activeTint : Color.white)
                 .frame(width: actionIconSize, height: actionIconSize)
-                // Apple Camera 风格：顶栏仅保留纯符号，不叠玻璃圆底；玻璃材质留给底部主控制层。
-                .background {
-                    if isCustomizing {
-                        Circle().fill(Color.white.opacity(0.12))
-                    }
-                }
+                .contentShape(Circle())
+                .liquidGlassCircle(prominence: active ? 1.15 : 1, interactive: true)
                 .overlay(alignment: .topTrailing) {
                     if let badge, !isCustomizing {
                         Text(badge)
@@ -2189,8 +2196,8 @@ struct TopBar: View {
                             .foregroundStyle(Color.white)
                             .padding(.horizontal, 4)
                             .frame(minHeight: 15)
-                            .background(Capsule().fill(Color.white.opacity(0.20)))
-                            .offset(x: 5, y: -3)
+                            .background(Capsule().fill(Color.black.opacity(0.65)))
+                            .offset(x: 3, y: -3)
                     }
                 }
                 .overlay(alignment: .topLeading) {

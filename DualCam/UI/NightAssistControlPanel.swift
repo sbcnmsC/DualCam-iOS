@@ -54,7 +54,7 @@ struct NightAssistControlPanel: View {
                             .foregroundStyle(.white)
                     }
                     Slider(value: $screenFillRingBrightness, in: 0.10...1.0)
-                        .tint(.white)
+                        .tint(.yellow)
 
                     HStack {
                         Text("补光范围")
@@ -67,7 +67,7 @@ struct NightAssistControlPanel: View {
                             .foregroundStyle(.white)
                     }
                     Slider(value: $screenFillRingWidth, in: 0.04...0.20)
-                        .tint(.white)
+                        .tint(.yellow)
 
                     HStack {
                         Text("屏幕亮度")
@@ -80,7 +80,7 @@ struct NightAssistControlPanel: View {
                             .foregroundStyle(.white)
                     }
                     Slider(value: $screenFillIntensity, in: 0.55...1.0)
-                        .tint(.white)
+                        .tint(.yellow)
                 }
             }
 

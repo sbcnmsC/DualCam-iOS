@@ -700,9 +700,17 @@ struct WirelessMonitorSheet: View {
             .padding(.horizontal, 18)
             .padding(.top, 14)
             .padding(.bottom, 24)
+            .environment(\.liquidGlassIsNested, true)
         }
         .scrollBounceBehavior(.basedOnSize)
-        .background(Color.clear)
+        // UnifiedLiquidGlass v55: single native Liquid Glass sheet surface; inner cards become flat nested fills.
+        .background {
+            LiquidGlassSurface(
+                shape: RoundedRectangle(cornerRadius: 36, style: .continuous),
+                prominence: 1.2
+            )
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 36, style: .continuous))
         .presentationBackground(Color.clear)
         .presentationDetents([.medium, .large], selection: $sheetDetent)
         .preferredColorScheme(.dark)
@@ -923,9 +931,10 @@ struct WirelessMonitorSheet: View {
             } label: {
                 Text("取消")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.7))
+                    .foregroundStyle(.white.opacity(0.85))
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
+                    .frame(height: 30)
+                    .liquidGlassCapsule(prominence: 0.85)
             }
             .buttonStyle(.plain)
         }
@@ -1299,8 +1308,11 @@ struct WirelessMonitorRolePickerSheet: View {
                 onDisconnect()
             } label: {
                 Text("断开设备")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.55))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.red)
+                    .padding(.horizontal, 22)
+                    .frame(height: 36)
+                    .liquidGlassCapsule(prominence: 0.85, interactive: true)
                     .padding(.top, 4)
             }
             .buttonStyle(.plain)
@@ -1309,7 +1321,14 @@ struct WirelessMonitorRolePickerSheet: View {
         .padding(.top, 16)
         .padding(.bottom, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(Color.clear)
+        .environment(\.liquidGlassIsNested, true)
+        .background {
+            LiquidGlassSurface(
+                shape: RoundedRectangle(cornerRadius: 36, style: .continuous),
+                prominence: 1.2
+            )
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 36, style: .continuous))
         .presentationBackground(Color.clear)
         .preferredColorScheme(.dark)
     }
@@ -1333,10 +1352,10 @@ struct WirelessMonitorRolePickerSheet: View {
             }
             .padding(.horizontal, 18)
             .frame(height: 68)
-            .contentShape(Rectangle())
-            .liquidGlassCard(cornerRadius: 24, prominence: 1, interactive: true)
+            .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .liquidGlassCard(cornerRadius: 24, prominence: 1)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.98))
     }
 }
 
@@ -1384,7 +1403,7 @@ struct WirelessLinkHUDView: View {
 
                 if expanded {
                     VStack(spacing: 10) {
-                        HStack(spacing: 2) {
+                        HStack(spacing: 3) {
                             ForEach(MonitorQualityPreset.allCases) { preset in
                                 Button {
                                     session.setStreamQuality(preset)
@@ -1404,6 +1423,8 @@ struct WirelessLinkHUDView: View {
                                 .buttonStyle(.plain)
                             }
                         }
+                        .padding(3)
+                        .liquidGlassCapsule(prominence: 0.75)
 
                         if !metricsDetail.isEmpty {
                             Text(metricsDetail)
@@ -1422,7 +1443,7 @@ struct WirelessLinkHUDView: View {
                                     .frame(maxWidth: .infinity)
                                     .frame(height: 32)
                                     .contentShape(Capsule(style: .continuous))
-                                    .background(Color.white.opacity(0.1), in: Capsule(style: .continuous))
+                                    .liquidGlassCapsule(prominence: 0.85)
                             }
                             .buttonStyle(.plain)
 

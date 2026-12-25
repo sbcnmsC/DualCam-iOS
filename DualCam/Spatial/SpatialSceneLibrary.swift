@@ -340,10 +340,11 @@ struct SpatialCaptureResultView: View {
                 training.cancelTraining()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
+                    .frame(width: 32, height: 32)
                     .contentShape(Circle())
+                    .liquidGlassCircle(prominence: 0.85, interactive: true)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("停止优化")
@@ -467,15 +468,40 @@ struct SpatialSceneLibraryView: View {
                 onDelete: { library.delete(scene) }
             )
         }
-        .confirmationDialog("删除这个 3D 场景？", isPresented: Binding(
-            get: { sceneToDelete != nil },
-            set: { if !$0 { sceneToDelete = nil } }
-        ), titleVisibility: .visible) {
-            Button("删除", role: .destructive) {
-                if let target = sceneToDelete { library.delete(target) }
-                sceneToDelete = nil
+        // UnifiedLiquidGlass v55: same Liquid Glass delete card as gallery, no system popover bubble.
+        .overlay {
+            if sceneToDelete != nil {
+                ZStack {
+                    Color.black.opacity(0.28)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture { setSceneDeleteConfirm(false) }
+
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        GalleryDeleteConfirmCard(
+                            title: "删除这个 3D 场景？",
+                            message: "删除后无法恢复",
+                            confirmTitle: "删除场景",
+                            onCancel: { setSceneDeleteConfirm(false) },
+                            onConfirm: {
+                                if let target = sceneToDelete { library.delete(target) }
+                                setSceneDeleteConfirm(false)
+                            }
+                        )
+                        .padding(.horizontal, 28)
+                        .padding(.bottom, 96)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
-            Button("取消", role: .cancel) { sceneToDelete = nil }
+        }
+        .animation(.easeOut(duration: 0.2), value: sceneToDelete != nil)
+    }
+
+    private func setSceneDeleteConfirm(_ open: Bool) {
+        withAnimation(open ? .spring(response: 0.34, dampingFraction: 0.86) : .easeOut(duration: 0.18)) {
+            if !open { sceneToDelete = nil }
         }
     }
 

@@ -95,8 +95,10 @@ struct ToolPanel: View {
                     }
                 } label: {
                     Image(systemName: "chevron.left")
-                        .font(.system(size: 17, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Color.white)
+                        .frame(width: 28, height: 28)
+                        .liquidGlassCircle(prominence: 0.8)
                         .frame(width: 44, height: 32, alignment: .leading)
                         .contentShape(Rectangle())
                 }
@@ -120,8 +122,10 @@ struct ToolPanel: View {
                 onClose?()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Color.white.opacity(0.85))
+                    .frame(width: 28, height: 28)
+                    .liquidGlassCircle(prominence: 0.8)
                     .frame(width: 44, height: 32, alignment: .trailing)
                     .contentShape(Rectangle())
             }
@@ -211,11 +215,11 @@ struct ToolPanel: View {
                                 onClose()
                             } label: {
                                 Image(systemName: "xmark")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .frame(width: 96, alignment: .center)
-                                .foregroundStyle(Color.white.opacity(0.6))
-                                .padding(.horizontal, 8)
-                                .frame(width: 96, height: 30)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(Color.white.opacity(0.8))
+                                    .frame(width: 28, height: 28)
+                                    .liquidGlassCircle(prominence: 0.8)
+                                    .frame(width: 96, height: 30, alignment: .center)
                             }
                             .buttonStyle(.plain)
                         }
@@ -279,6 +283,7 @@ struct ToolPanel: View {
         .environment(\.toolPanelIconRotationDegrees, 0)
         .labelStyle(RotatingSymbolLabelStyle(degrees: 0))
         .foregroundStyle(Color.white)
+        .tint(Color.yellow)
         .environment(\.liquidGlassIsNested, true)
         .liquidGlassCard(cornerRadius: 32, prominence: 1.2)
         .padding(.horizontal, isLandscape ? 4 : 8)
@@ -1361,7 +1366,7 @@ private struct SpecPillRow<Value: Hashable>: View {
             if let titleText = title {
                 Text(titleText)
                     .font(.system(size: 15))
-                    .foregroundStyle(Color(uiColor: .label))
+                    .foregroundStyle(Color.white)
             }
             LazyVGrid(columns: columns, spacing: 8) {
                 ForEach(options.indices, id: \.self) { index in
@@ -1382,7 +1387,7 @@ private struct SpecPillRow<Value: Hashable>: View {
             if let titleText = title {
                 Text(titleText)
                     .font(.system(size: 15))
-                    .foregroundStyle(Color(uiColor: .label))
+                    .foregroundStyle(Color.white)
                     .lineLimit(1)
                     .frame(width: 52, alignment: .leading)
             }
@@ -1455,7 +1460,7 @@ private struct SpecVideoComboRow: View {
         HStack(spacing: 8) {
             Text("录像规格")
                 .font(.system(size: 15))
-                .foregroundStyle(Color(uiColor: .label))
+                .foregroundStyle(Color.white)
             Spacer(minLength: 4)
             Text(summaryText)
                 .font(.system(size: 15, weight: .medium))
@@ -1464,7 +1469,7 @@ private struct SpecVideoComboRow: View {
                 .lineLimit(1)
             Image(systemName: "chevron.up.chevron.down")
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(Color(uiColor: .tertiaryLabel))
+                .foregroundStyle(Color.white.opacity(0.45))
         }
         .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
         .contentShape(Rectangle())
@@ -1872,18 +1877,23 @@ struct PiPTab: View {
             Group {
                 HStack {
                     Text("形状").font(.system(size: 13)).frame(width: 64, alignment: .leading)
-                    Picker("", selection: $cam.cfg.pipShape) {
-                        ForEach(PiPShape.allCases) { s in Text(s.rawValue).tag(s) }
-                    }
-                    .pickerStyle(.segmented)
+                    GlassSegmentedControl(
+                        options: PiPShape.allCases.map { (value: $0, label: $0.rawValue) },
+                        selection: $cam.cfg.pipShape,
+                        height: 30,
+                        fontSize: 12
+                    )
+                    .disabled(!isPiP)
                 }
                 HStack {
                     Text("比例").font(.system(size: 13)).frame(width: 64, alignment: .leading)
-                    Picker("", selection: $cam.cfg.pipRatio) {
-                        ForEach(PiPRatio.allCases) { r in Text(r.rawValue).tag(r) }
-                    }
-                    .pickerStyle(.segmented)
-                    .disabled(cam.cfg.pipShape == .circle)
+                    GlassSegmentedControl(
+                        options: PiPRatio.allCases.map { (value: $0, label: $0.rawValue) },
+                        selection: $cam.cfg.pipRatio,
+                        height: 30,
+                        fontSize: 12
+                    )
+                    .disabled(!isPiP || cam.cfg.pipShape == .circle)
                     .opacity(cam.cfg.pipShape == .circle ? 0.4 : 1)
                 }
                 LabeledSlider(title: "大小",
@@ -1912,15 +1922,13 @@ struct PiPTab: View {
                         .font(.system(size: 13, weight: .semibold))
                         .frame(maxWidth: .infinity)
                         .frame(height: 34)
-                        .liquidGlassCard(cornerRadius: 10, prominence: 0.75)
+                        .liquidGlassCapsule(prominence: 0.85)
                 }
                 .buttonStyle(.plain)
             }
             .disabled(!isPiP)
             .opacity(isPiP ? 1 : 0.4)
         }
-        .onChange(of: cam.cfg.pipShape) { _, _ in HapticFeedback.play(.selection) }
-        .onChange(of: cam.cfg.pipRatio) { _, _ in HapticFeedback.play(.selection) }
         .onChange(of: cam.cfg.pipSnap) { _, _ in HapticFeedback.play(.selection) }
     }
 
@@ -1973,7 +1981,7 @@ struct FilterTab: View {
                         .foregroundStyle(pendingFilter == .original ? Color.white.opacity(0.4) : Color.white.opacity(0.85))
                         .frame(height: 28)
                         .padding(.horizontal, 12)
-                        .background(Capsule().fill(Color.white.opacity(0.10)))
+                        .liquidGlassCapsule(prominence: 0.85)
                 }
                 .buttonStyle(.plain)
                 .disabled(pendingFilter == .original)
@@ -2114,8 +2122,8 @@ private struct NativeSettingsToggle: View {
         NativeSettingsRow(showsDivider: showsDivider) {
             Toggle(title, isOn: $isOn)
                 .font(.system(size: 15))
-                .foregroundStyle(Color(uiColor: .label))
-                .tint(Color(uiColor: .systemGreen))
+                .foregroundStyle(Color.white)
+                .tint(Color.yellow)
                 .disabled(disabled)
         }
     }
@@ -2151,7 +2159,7 @@ private struct NativeSettingsPickerRow<Value: Hashable>: View {
                 HStack(spacing: 8) {
                     Text(title)
                         .font(.system(size: 15))
-                        .foregroundStyle(Color(uiColor: .label))
+                        .foregroundStyle(Color.white)
                     Spacer(minLength: 4)
                     Text(selectedLabel)
                         .font(.system(size: 15, weight: .medium))
@@ -2159,7 +2167,7 @@ private struct NativeSettingsPickerRow<Value: Hashable>: View {
                         .lineLimit(1)
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Color(uiColor: .tertiaryLabel))
+                        .foregroundStyle(Color.white.opacity(0.45))
                 }
                 .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
                 .contentShape(Rectangle())
@@ -2525,7 +2533,7 @@ struct QuickParamsTab: View {
                     .foregroundStyle(Color.white.opacity(0.88))
                     .padding(.horizontal, 10)
                     .frame(height: 28)
-                    .background(Capsule().fill(Color.white.opacity(0.10)))
+                    .liquidGlassCapsule(prominence: 0.85)
                 }
                 .accessibilityLabel("调节镜头")
 
@@ -2615,9 +2623,9 @@ struct QuickParamsTab: View {
         } label: {
             Image(systemName: icon)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(active ? Color.white : Color.white.opacity(disabled ? 0.35 : 0.75))
+                .foregroundStyle(active ? Color.yellow : Color.white.opacity(disabled ? 0.35 : 0.85))
                 .frame(width: 28, height: 28)
-                .background(Circle().fill(active ? Color.white.opacity(0.14) : Color.white.opacity(0.08)))
+                .liquidGlassCircle(prominence: 0.85)
         }
         .buttonStyle(.plain)
         .disabled(disabled)
@@ -2648,7 +2656,7 @@ struct QuickParamsTab: View {
             } label: {
                 Image(systemName: controlsLocked ? "lock.open.fill" : "lock.fill")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(controlsLocked ? Color.white : Color.white.opacity(0.85))
+                    .foregroundStyle(controlsLocked ? Color.yellow : Color.white.opacity(0.85))
                     .frame(maxWidth: .infinity)
                     .frame(height: 30)
                     .background {
@@ -2695,7 +2703,7 @@ struct QuickParamsTab: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Color.white)
                         .frame(maxWidth: .infinity).frame(height: 36)
-                        .background { LiquidGlassSurface(shape: Capsule(), prominence: 0.7) }
+                        .liquidGlassCapsule(prominence: 0.85)
                 }.buttonStyle(.plain)
             } else {
                 LabeledSlider(icon: "camera.aperture", title: "ISO",
@@ -2715,7 +2723,7 @@ struct QuickParamsTab: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Color.white)
                         .frame(maxWidth: .infinity).frame(height: 36)
-                        .background { LiquidGlassSurface(shape: Capsule(), prominence: 0.7) }
+                        .liquidGlassCapsule(prominence: 0.85)
                 }.buttonStyle(.plain)
             } else {
                 LabeledSlider(icon: "timer", title: "快门",
@@ -2789,7 +2797,7 @@ struct QuickParamsTab: View {
                     .font(.system(size: 11, weight: .medium))
                     .frame(maxWidth: .infinity)
                     .frame(height: 30)
-                    .liquidGlassCapsule(prominence: 0.7)
+                    .liquidGlassCapsule(prominence: 0.85)
             }
             .buttonStyle(.plain)
         case .zoom:
@@ -2834,12 +2842,12 @@ struct QuickParamsTab: View {
         case .timer:
             HStack {
                 Text("定时器").font(.system(size: 13, weight: .semibold))
-                Picker("定时器", selection: $cam.timerSeconds) {
-                    Text("关闭").tag(0)
-                    Text("3 秒").tag(3)
-                    Text("10 秒").tag(10)
-                }
-                .pickerStyle(.segmented)
+                GlassSegmentedControl(
+                    options: [(value: 0, label: "关闭"), (value: 3, label: "3 秒"), (value: 10, label: "10 秒")],
+                    selection: $cam.timerSeconds,
+                    height: 28,
+                    fontSize: 11.5
+                )
             }
         case .stabilization:
             Toggle("系统视频防抖", isOn: $cam.cfg.stabilization)
@@ -2862,7 +2870,7 @@ struct QuickParamsTab: View {
                     Label("启用手动对焦", systemImage: "scope")
                         .font(.system(size: 13, weight: .semibold))
                         .frame(maxWidth: .infinity).frame(height: 34)
-                        .background(Capsule().fill(Color.white.opacity(0.10)))
+                        .liquidGlassCapsule(prominence: 0.85)
                 }.buttonStyle(.plain).disabled(!info.supportsManualFocus)
             } else {
                 LabeledSlider(icon: "scope", title: "对焦距离",
@@ -2888,7 +2896,7 @@ struct QuickParamsTab: View {
                     Label("开启手动白平衡", systemImage: "thermometer")
                         .font(.system(size: 13, weight: .semibold))
                         .frame(maxWidth: .infinity).frame(height: 34)
-                        .background(Capsule().fill(Color.white.opacity(0.10)))
+                        .liquidGlassCapsule(prominence: 0.85)
                 }.buttonStyle(.plain)
             } else {
                 LabeledSlider(icon: "thermometer", title: "色温",
@@ -2904,7 +2912,7 @@ struct QuickParamsTab: View {
                     Label("开启手动白平衡", systemImage: "circle.lefthalf.filled")
                         .font(.system(size: 13, weight: .semibold))
                         .frame(maxWidth: .infinity).frame(height: 34)
-                        .background(Capsule().fill(Color.white.opacity(0.10)))
+                        .liquidGlassCapsule(prominence: 0.85)
                 }.buttonStyle(.plain)
             } else {
                 LabeledSlider(icon: "circle.lefthalf.filled", title: "色调",
@@ -2918,16 +2926,23 @@ struct QuickParamsTab: View {
         case .pipShape:
             HStack {
                 Text("小窗形状").font(.system(size: 13, weight: .semibold))
-                Picker("小窗形状", selection: $cam.cfg.pipShape) {
-                    ForEach(PiPShape.allCases) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented)
+                GlassSegmentedControl(
+                    options: PiPShape.allCases.map { (value: $0, label: $0.rawValue) },
+                    selection: $cam.cfg.pipShape,
+                    height: 28,
+                    fontSize: 11.5
+                )
             }
         case .pipRatio:
             HStack {
                 Text("小窗比例").font(.system(size: 13, weight: .semibold))
-                Picker("小窗比例", selection: $cam.cfg.pipRatio) {
-                    ForEach(PiPRatio.allCases) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented).disabled(cam.cfg.pipShape == .circle)
+                GlassSegmentedControl(
+                    options: PiPRatio.allCases.map { (value: $0, label: $0.rawValue) },
+                    selection: $cam.cfg.pipRatio,
+                    height: 28,
+                    fontSize: 11.5
+                )
+                .disabled(cam.cfg.pipShape == .circle)
             }
         case .pipCorner:
             LabeledSlider(title: "小窗圆角", value: configNumber(\.pipCorner, range: 0...0.5),
@@ -3105,11 +3120,11 @@ private struct QuickParameterPreferencesSection: View {
                         Image(systemName: item.icon)
                             .rotationEffect(.degrees(iconRotationDegrees))
                             .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(Color(uiColor: .systemBlue))
+                            .foregroundStyle(Color.yellow)
                             .frame(width: 22)
                         Text(item.rawValue)
                             .font(.system(size: 15))
-                            .foregroundStyle(Color(uiColor: .label))
+                            .foregroundStyle(Color.white)
                             .lineLimit(1)
                         Spacer(minLength: 4)
                         Toggle("显示", isOn: Binding(
@@ -3117,7 +3132,7 @@ private struct QuickParameterPreferencesSection: View {
                             set: { setVisible(item, enabled: $0) }
                         ))
                         .labelsHidden()
-                        .tint(Color(uiColor: .systemGreen))
+                        .tint(Color.yellow)
                         .scaleEffect(0.85)
 
                         Button { move(item, offset: -1) } label: {
@@ -3125,10 +3140,10 @@ private struct QuickParameterPreferencesSection: View {
                                 .rotationEffect(.degrees(iconRotationDegrees))
                                 .font(.system(size: 13, weight: .semibold))
                                 .frame(width: 28, height: 28)
-                                .foregroundStyle(index == 0 ? Color(uiColor: .tertiaryLabel) : Color(uiColor: .systemBlue))
+                                .foregroundStyle(index == 0 ? Color.white.opacity(0.45) : Color.white.opacity(0.85))
                                 .background(
                                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .fill(Color(uiColor: .tertiarySystemFill))
+                                        .fill(Color.white.opacity(0.09))
                                 )
                         }
                         .buttonStyle(.plain)
@@ -3140,10 +3155,10 @@ private struct QuickParameterPreferencesSection: View {
                                 .rotationEffect(.degrees(iconRotationDegrees))
                                 .font(.system(size: 13, weight: .semibold))
                                 .frame(width: 28, height: 28)
-                                .foregroundStyle(index == orderedItems.count - 1 ? Color(uiColor: .tertiaryLabel) : Color(uiColor: .systemBlue))
+                                .foregroundStyle(index == orderedItems.count - 1 ? Color.white.opacity(0.45) : Color.white.opacity(0.85))
                                 .background(
                                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .fill(Color(uiColor: .tertiarySystemFill))
+                                        .fill(Color.white.opacity(0.09))
                                 )
                         }
                         .buttonStyle(.plain)

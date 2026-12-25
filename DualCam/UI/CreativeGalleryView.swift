@@ -47,7 +47,8 @@ private final class GalleryFrameStore: ObservableObject {
 
 /// GalleryDelete v54: in-app Liquid Glass confirmation docked above the bottom action bar.
 /// Replaces the system confirmationDialog popover bubble that dropped over the top header/nav.
-private struct GalleryDeleteConfirmCard: View {
+/// UnifiedLiquidGlass v55: shared across gallery (photo/video) and 3D library/viewer delete confirmations.
+struct GalleryDeleteConfirmCard: View {
     let title: String
     let message: String
     let confirmTitle: String
@@ -84,7 +85,7 @@ private struct GalleryDeleteConfirmCard: View {
                         }
                         .contentShape(Capsule(style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.97))
 
                 Button {
                     HapticFeedback.play(.button)
@@ -102,7 +103,7 @@ private struct GalleryDeleteConfirmCard: View {
                     .background(Capsule(style: .continuous).fill(Color(red: 1.0, green: 0.24, blue: 0.20)))
                     .contentShape(Capsule(style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.97))
             }
         }
         .padding(.horizontal, 16)
@@ -644,11 +645,9 @@ struct CreativeGalleryView: View {
                 .padding(.horizontal, 13)
                 .frame(height: 38)
                 .background {
-                    if !selectedPaths.isEmpty {
-                        Capsule(style: .continuous).fill(Color.white)
-                    }
+                    Capsule(style: .continuous)
+                        .fill(selectedPaths.isEmpty ? Color.white.opacity(0.08) : Color.white)
                 }
-                .liquidGlassCapsule(prominence: 0.9, interactive: !selectedPaths.isEmpty)
             }
             .buttonStyle(.plain)
             .disabled(selectedPaths.isEmpty)
@@ -1697,9 +1696,10 @@ private struct GalleryPhotoDetailView: View {
                 } label: {
                     Image(systemName: "rectangle.on.rectangle")
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.black)
+                        .foregroundStyle(.white)
                         .frame(width: 42, height: 42)
-                        .background(Color.white, in: Circle())
+                        .contentShape(Circle())
+                        .liquidGlassCircle(prominence: 0.85, interactive: true)
                 }
                 .buttonStyle(.plain)
                 .padding(.leading, 4)
@@ -2245,10 +2245,11 @@ private struct GalleryVideoDetailView: View {
                                 move(by: -1)
                             } label: {
                                 Image(systemName: "chevron.left")
-                                    .font(.system(size: 16, weight: .semibold))
+                                    .font(.system(size: 15, weight: .semibold))
                                     .foregroundStyle(.white)
-                                    .frame(width: 40, height: 48)
-                                    .contentShape(Rectangle())
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Circle())
+                                    .liquidGlassCircle(prominence: 1, interactive: true)
                             }
                             .buttonStyle(.plain)
                         }
@@ -2258,10 +2259,11 @@ private struct GalleryVideoDetailView: View {
                                 move(by: 1)
                             } label: {
                                 Image(systemName: "chevron.right")
-                                    .font(.system(size: 16, weight: .semibold))
+                                    .font(.system(size: 15, weight: .semibold))
                                     .foregroundStyle(.white)
-                                    .frame(width: 40, height: 48)
-                                    .contentShape(Rectangle())
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Circle())
+                                    .liquidGlassCircle(prominence: 1, interactive: true)
                             }
                             .buttonStyle(.plain)
                         }

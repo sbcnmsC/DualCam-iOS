@@ -194,13 +194,36 @@ struct GaussianSplatViewerScreen: View {
             movePlayer.stop()
             videoExportTask?.cancel()
         }
-        .confirmationDialog("删除这个 3D 场景？", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
-            Button("删除", role: .destructive) {
-                onDelete?()
-                dismiss()
+        // UnifiedLiquidGlass v55: Liquid Glass delete confirmation card matching gallery and 3D library.
+        .overlay {
+            if showDeleteConfirm {
+                ZStack {
+                    Color.black.opacity(0.28)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture { setDeleteConfirm(false) }
+
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        GalleryDeleteConfirmCard(
+                            title: "删除这个 3D 场景？",
+                            message: "删除后无法恢复",
+                            confirmTitle: "删除场景",
+                            onCancel: { setDeleteConfirm(false) },
+                            onConfirm: {
+                                showDeleteConfirm = false
+                                onDelete?()
+                                dismiss()
+                            }
+                        )
+                        .padding(.horizontal, 28)
+                        .padding(.bottom, 108)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
-            Button("取消", role: .cancel) {}
         }
+        .animation(.easeOut(duration: 0.2), value: showDeleteConfirm)
         .sheet(isPresented: $showShareSheet) {
             SplatActivitySheet(items: shareItems)
         }
@@ -236,15 +259,10 @@ struct GaussianSplatViewerScreen: View {
                 } label: {
                     Image(systemName: "rotate.3d")
                         .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(isAutoRotate ? Color.yellow : Color.white)
                         .frame(width: 44, height: 44)
                         .contentShape(Circle())
-                        .background {
-                            if isAutoRotate {
-                                Circle().fill(Color.white.opacity(0.22))
-                            }
-                        }
-                        .liquidGlassCircle(prominence: 1, interactive: true)
+                        .liquidGlassCircle(prominence: isAutoRotate ? 1.12 : 1, interactive: true)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(isAutoRotate ? "暂停自动旋转" : "自动旋转")
@@ -385,10 +403,11 @@ struct GaussianSplatViewerScreen: View {
                 videoExportTask?.cancel()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .bold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: 28, height: 28)
                     .contentShape(Circle())
+                    .liquidGlassCircle(prominence: 0.85, interactive: true)
             }
             .buttonStyle(.plain)
         }
@@ -401,6 +420,12 @@ struct GaussianSplatViewerScreen: View {
 
     private var currentMoveForExport: SplatCameraMove {
         activeMove ?? .orbit
+    }
+
+    private func setDeleteConfirm(_ open: Bool) {
+        withAnimation(open ? .spring(response: 0.34, dampingFraction: 0.86) : .easeOut(duration: 0.18)) {
+            showDeleteConfirm = open
+        }
     }
 
     private func toggleMove(_ move: SplatCameraMove) {
