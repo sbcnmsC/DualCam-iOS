@@ -620,7 +620,8 @@ private struct GaussianSplatMetalView: UIViewRepresentable {
         view.enableSetNeedsDisplay = true
         view.isPaused = true
         view.preferredFramesPerSecond = 60
-        view.clearColor = MTLClearColor(red: 0.012, green: 0.016, blue: 0.026, alpha: 1)
+        // ObjectLockStudio v52: pure solid-color background for 3D model preview
+        view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
 
         if let renderer = GaussianSplatMetalRenderer(
             view: view,

@@ -35,6 +35,9 @@ struct SpatialOrbitGuide {
     private var lastMotionTimestamp: TimeInterval = 0
     private var motionHintUntil: TimeInterval = 0
     private var motionHintText = ""
+    private var lastAzimuthForDirection: Double? = nil
+    private var directionEMA: Double = 0
+    private(set) var orbitDirectionSign: Double = 1
 
     mutating func reset() {
         coveredCells = Array(repeating: false, count: Self.sectorCount * Self.bandCount)
@@ -48,6 +51,9 @@ struct SpatialOrbitGuide {
         lastMotionTimestamp = 0
         motionHintUntil = 0
         motionHintText = ""
+        lastAzimuthForDirection = nil
+        directionEMA = 0
+        orbitDirectionSign = 1
     }
 
     var sectorCovered: [Bool] {
@@ -111,6 +117,20 @@ struct SpatialOrbitGuide {
         if az < 0 { az += 2 * Double.pi }
         let twoPi = 2.0 * Double.pi
         let sector = min(Self.sectorCount - 1, max(0, Int(az / twoPi * Double(Self.sectorCount))))
+
+        // ObjectLockStudio v52: remember the direction the user is orbiting so guidance never flip-flops.
+        if let lastAz = lastAzimuthForDirection {
+            var d = az - lastAz
+            if d > Double.pi { d -= twoPi }
+            if d < -Double.pi { d += twoPi }
+            if abs(d) < 1.2 {
+                directionEMA = directionEMA * 0.88 + d * 0.12
+                if abs(directionEMA) > 0.0035 {
+                    orbitDirectionSign = directionEMA > 0 ? 1 : -1
+                }
+            }
+        }
+        lastAzimuthForDirection = az
         let elevation = asin(max(-1, min(1, Double(rel.y) / relLength)))
         let band = elevation < 0.16 ? 0 : (elevation < 0.58 ? 1 : 2)
 
@@ -190,12 +210,7 @@ struct SpatialOrbitGuide {
             !coveredCells[currentBand * Self.sectorCount + s]
         }
         if Double(uncoveredInBand.count) > 4.0 {
-            let bestSector = uncoveredInBand.min { a, b in
-                angularDistance(from: currentSector, to: a).magnitude < angularDistance(from: currentSector, to: b).magnitude
-            } ?? currentSector
-            let delta = angularDistance(from: currentSector, to: bestSector)
-            if abs(delta) < 0.001 { return "继续环绕" }
-            return delta > 0 ? "向右环绕" : "向左环绕"
+            return orbitDirectionSign > 0 ? "向右环绕" : "向左环绕"
         }
 
         // Current orbit ring mostly covered: guide to the least-covered elevation band.
@@ -205,11 +220,8 @@ struct SpatialOrbitGuide {
             if coverage[2] < 0.5 { return "抬高视角" }
         }
         if coverage[1] < 0.7 { return "回到平视" }
-        let uncoveredSectors: [Int] = (0..<Self.sectorCount).filter { !sectorCovered[$0] }
-        if let target = uncoveredSectors.min(by: {
-            abs(Double($0 - currentSector)) < abs(Double($1 - currentSector))
-        }) {
-            return Double(target - currentSector) >= 0 ? "向右环绕" : "向左环绕"
+        if !sectorCovered.allSatisfy({ $0 }) {
+            return orbitDirectionSign > 0 ? "向右环绕" : "向左环绕"
         }
         return "继续环绕"
     }

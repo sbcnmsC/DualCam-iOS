@@ -24,6 +24,7 @@ enum SpatialScanMode: String, Identifiable {
 // SpatialGalleryLink v39: remy guided 3d capture
 // SpatialPointAxis v45: LiDAR point cloud strip + bottom scan-stripe axis replaces orbit ring
 // CleanDetailScan v49: minimal photo detail, thin scan line and liquid glass loading lens
+// ObjectLockStudio v52: single-object lock, 360 orbit ring, solid-color backdrop
 final class SpatialLiveCaptureManager: NSObject, ObservableObject {
     @Published private(set) var isSupported = false
     @Published private(set) var isCapturing = false
@@ -77,6 +78,14 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
     @Published private(set) var orbitSectorIndex = 0
     @Published private(set) var orbitCoverage = 0.0
     @Published private(set) var guidanceHint = "对准主体"
+    @Published private(set) var shortReadinessHint = "正在启动空间相机"
+    @Published private(set) var isObjectLocked = false
+    @Published private(set) var objectScreenRect: CGRect = .zero
+    @Published private(set) var solidBackgroundCutout: [CGPoint] = []
+    @Published private(set) var orbitIndicatorAngle: Double = 0
+    @Published private(set) var orbitPreferredDirectionSign: Double = 1
+    @Published var solidBackgroundEnabled: Bool = false
+    @Published var solidBackgroundColorIndex: Int = 0
     @Published private(set) var cloudPoints: [SIMD3<Float>] = []
     private var cloudBaseAzimuth: Double? = nil
     private var cloudSmoothedRadius: Float = 1.0
@@ -86,6 +95,25 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
     private var lastOrbitPublishTimestamp: TimeInterval = 0
     private let focusRadiusMeters: Float = 0.95
     private let focusesSingleObject: Bool
+    private let scanStateLock = NSLock()
+    private var viewportSizeStorage: CGSize = CGSize(width: 393, height: 852)
+    private var isSessionPausedStorage = false
+    private var sessionRunStartedUptime: TimeInterval = 0
+    private var activeConfiguration: ARWorldTrackingConfiguration?
+    private var sessionRestartAttempts = 0
+    private var lastConsumedFrameTimestamp: TimeInterval = 0
+    private var lastPublishedReadinessHint = ""
+    private var objectLockRadiusMeters: Float = 0.32
+    private var lockedObjectBottomY: Float = -10_000
+    private var isObjectLockFrozen = false
+    private var isUserPinnedObject = false
+    private var objectSeedUV = CGPoint(x: 0.5, y: 0.5)
+    private var pendingTapLockUV: CGPoint?
+    private var lastObjectLockVisualTimestamp: TimeInterval = -100
+    private var latestSensorObjectPolygon: [CGPoint] = []
+    private var solidBackgroundEnabledStorage: Bool = true
+    private var solidBackgroundColorIndexStorage: Int = 0
+    private var watchdogGeneration: Int = 0
 
     private let minimumFrameInterval: TimeInterval = 0.22
     let maximumFrames: Int
@@ -100,7 +128,9 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
     init(maximumFrames: Int = 96, focusesSingleObject: Bool = true) {
         self.maximumFrames = max(24, min(maximumFrames, 160))
         self.focusesSingleObject = focusesSingleObject
+        self.solidBackgroundEnabledStorage = focusesSingleObject
         super.init()
+        self.solidBackgroundEnabled = focusesSingleObject
     }
 
     private struct VoxelKey: Hashable {
@@ -184,6 +214,80 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
         }
     }
 
+    func updateViewportSize(_ size: CGSize) {
+        guard size.width > 10, size.height > 10 else { return }
+        scanStateLock.lock()
+        viewportSizeStorage = size
+        scanStateLock.unlock()
+    }
+
+    private func currentViewportSize() -> CGSize {
+        scanStateLock.lock()
+        defer { scanStateLock.unlock() }
+        return viewportSizeStorage
+    }
+
+    private func setSessionPausedFlag(_ paused: Bool) {
+        scanStateLock.lock()
+        isSessionPausedStorage = paused
+        scanStateLock.unlock()
+    }
+
+    private func isSessionPausedFlag() -> Bool {
+        scanStateLock.lock()
+        defer { scanStateLock.unlock() }
+        return isSessionPausedStorage
+    }
+
+    func setSolidBackgroundEnabled(_ enabled: Bool) {
+        scanStateLock.lock()
+        solidBackgroundEnabledStorage = enabled
+        scanStateLock.unlock()
+        DispatchQueue.main.async {
+            self.solidBackgroundEnabled = enabled
+        }
+    }
+
+    func setSolidBackgroundColor(_ index: Int) {
+        scanStateLock.lock()
+        solidBackgroundColorIndexStorage = index
+        solidBackgroundEnabledStorage = true
+        scanStateLock.unlock()
+        DispatchQueue.main.async {
+            self.solidBackgroundColorIndex = index
+            self.solidBackgroundEnabled = true
+        }
+    }
+
+    private func currentSolidBackdropSettings() -> (enabled: Bool, colorIndex: Int) {
+        scanStateLock.lock()
+        defer { scanStateLock.unlock() }
+        return (solidBackgroundEnabledStorage, solidBackgroundColorIndexStorage)
+    }
+
+    func requestObjectLock(atNormalizedPoint point: CGPoint) {
+        let uv = CGPoint(x: min(max(point.x, 0.02), 0.98), y: min(max(point.y, 0.02), 0.98))
+        captureQueue.async {
+            self.pendingTapLockUV = uv
+        }
+    }
+
+    func centerObjectLockToReticle() {
+        captureQueue.async {
+            self.isUserPinnedObject = false
+            self.objectSeedUV = CGPoint(x: 0.5, y: 0.5)
+            self.focusTargetWorldPosition = nil
+            self.isObjectLockFrozen = false
+        }
+    }
+
+    func retrySessionConnection() {
+        captureQueue.async {
+            self.sessionRestartAttempts = 0
+            self.forceStreamRestart(resetTracking: false)
+        }
+    }
+
     func startSession() {
         startRequested = true
         guard let session = arSession else {
@@ -195,6 +299,10 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
 
     /// Release camera and rendering work while the Metal Gaussian viewer is on top.
     func pauseSpatialSessionForViewer() {
+        setSessionPausedFlag(true)
+        scanStateLock.lock()
+        watchdogGeneration += 1
+        scanStateLock.unlock()
         arSession?.pause()
         DispatchQueue.main.async {
             self.isSessionReady = false
@@ -242,10 +350,25 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
         trackingStatus = "正在等待 ARKit 首帧与 LiDAR 深度…"
         errorMessage = nil
         status = "正在启动空间相机…"
-        lastReadinessPublishTimestamp = 0
-        lastPublishedReadiness = nil
+        shortReadinessHint = "启动空间相机"
+        scanStateLock.lock()
+        activeConfiguration = configuration
+        sessionRunStartedUptime = ProcessInfo.processInfo.systemUptime
+        isSessionPausedStorage = false
+        watchdogGeneration += 1
+        let generation = watchdogGeneration
+        scanStateLock.unlock()
         session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
-        captureQueue.async { self.startFramePollingIfNeeded() }
+        captureQueue.async {
+            self.lastReadinessPublishTimestamp = 0
+            self.lastPublishedReadiness = nil
+            self.lastPublishedReadinessHint = ""
+            self.resetLockForWorldReset()
+            self.sessionRestartAttempts = 0
+            self.lastConsumedFrameTimestamp = 0
+            self.scheduleStreamWatchdog(generation: generation)
+            self.startFramePollingIfNeeded()
+        }
     }
 
     private func startFramePollingIfNeeded() {
@@ -296,7 +419,14 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
                 self.lastSampleTimestamp = 0
                 self.lastSurfaceUpdateTimestamp = 0
                 self.lastKeyframeTransform = nil
-                self.focusTargetWorldPosition = nil
+                if self.focusesSingleObject {
+                    self.isObjectLockFrozen = true
+                    if self.objectLockRadiusMeters < 0.1 || self.objectLockRadiusMeters > 0.85 {
+                        self.objectLockRadiusMeters = 0.35
+                    }
+                } else {
+                    self.focusTargetWorldPosition = nil
+                }
                 self.orbitGuide.reset()
                 self.orbitAnchor = nil
                 self.cloudBaseAzimuth = nil
@@ -371,6 +501,13 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
             self.lastSurfaceUpdateTimestamp = 0
             self.lastKeyframeTransform = nil
             self.focusTargetWorldPosition = nil
+            self.isObjectLockFrozen = false
+            self.isUserPinnedObject = false
+            self.objectSeedUV = CGPoint(x: 0.5, y: 0.5)
+            self.objectLockRadiusMeters = 0.32
+            self.lockedObjectBottomY = -10_000
+            self.pendingTapLockUV = nil
+            self.latestSensorObjectPolygon = []
             self.orbitGuide.reset()
             self.orbitAnchor = nil
             self.cloudBaseAzimuth = nil
@@ -394,6 +531,10 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
                 self.orbitCoverage = 0
                 self.cloudPoints = []
                 self.guidanceHint = "对准主体"
+                self.isObjectLocked = false
+                self.objectScreenRect = .zero
+                self.solidBackgroundCutout = []
+                self.orbitIndicatorAngle = 0
                 self.status = "准备就绪"
             }
         }
@@ -403,6 +544,10 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
     /// in-flight frame callback and finish the dataset before the ordinary camera resumes.
     func stopSession(completion: @escaping () -> Void) {
         startRequested = false
+        setSessionPausedFlag(true)
+        scanStateLock.lock()
+        watchdogGeneration += 1
+        scanStateLock.unlock()
         arSession?.pause()
         captureQueue.async {
             self.stopFramePolling()
@@ -417,7 +562,16 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
     }
 
     private func consumeCurrentFrame() {
-        guard let frame = arSession?.currentFrame else { return }
+        guard let frame = arSession?.currentFrame else {
+            handleMissingCurrentFrame()
+            return
+        }
+        lastConsumedFrameTimestamp = frame.timestamp
+        let frameDepthData = frame.smoothedSceneDepth ?? frame.sceneDepth
+        evaluateSessionReadiness(frame: frame, hasDepth: frameDepthData != nil)
+        if focusesSingleObject {
+            processObjectLock(frame: frame, depthData: frameDepthData)
+        }
 
         let forward = frame.camera.transform.columns.2
         let rawHeading = atan2(Double(-forward.x), Double(-forward.z)) * 180 / .pi
@@ -448,6 +602,9 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
             let coverage = orbitGuide.coverageFraction
             let sectorIndex = eval.sector
             let hint = eval.hint
+            let rawAzimuth = atan2(Double(camPos.x - anchor.x), Double(camPos.z - anchor.z)) * 180.0 / Double.pi
+            let normalizedOrbitAngle = rawAzimuth >= 0 ? rawAzimuth : rawAzimuth + 360.0
+            let preferredDirSign = orbitGuide.orbitDirectionSign
             DispatchQueue.main.async {
                 if shouldPublishOrbit {
                     if abs(self.headingDegrees - normalizedHeading) >= 0.5 { self.headingDegrees = normalizedHeading }
@@ -457,6 +614,8 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
                     }
                     if abs(self.orbitCoverage - coverage) >= 0.005 { self.orbitCoverage = coverage }
                     if self.orbitSectorIndex != sectorIndex { self.orbitSectorIndex = sectorIndex }
+                    if abs(self.orbitIndicatorAngle - normalizedOrbitAngle) >= 0.5 { self.orbitIndicatorAngle = normalizedOrbitAngle }
+                    if self.orbitPreferredDirectionSign != preferredDirSign { self.orbitPreferredDirectionSign = preferredDirSign }
                     if self.guidanceHint != hint { self.guidanceHint = hint }
                 }
                 if let cloud = nextCloud, !cloud.isEmpty || !self.cloudPoints.isEmpty {
@@ -468,8 +627,7 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
         }
 
         guard isCapturingOnQueue else { return }
-        let depthData = frame.smoothedSceneDepth ?? frame.sceneDepth
-        guard let depthData else { return }
+        guard let depthData = frameDepthData else { return }
         let orbitComplete = focusesSingleObject && orbitGuide.coverageFraction >= 0.94 && nextFrameIndex >= 24
         guard nextFrameIndex < maximumFrames, gaussianSeeds.count < maximumSplats, !orbitComplete else {
             isCapturingOnQueue = false
@@ -511,6 +669,587 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
             }
             finishDataset()
         }
+    }
+
+    // MARK: - ObjectLockStudio v52 readiness, watchdog and single-object lock
+
+    private static func medianSorted(_ sortedValues: [Float]) -> Float? {
+        guard !sortedValues.isEmpty else { return nil }
+        let mid = sortedValues.count / 2
+        if sortedValues.count % 2 == 0 {
+            return (sortedValues[mid - 1] + sortedValues[mid]) * 0.5
+        }
+        return sortedValues[mid]
+    }
+
+    private static func limitedTrackingHint(_ state: ARCamera.TrackingState) -> String {
+        guard case .limited(let reason) = state else { return "正在定位" }
+        switch reason {
+        case .initializing: return "定位空间中"
+        case .excessiveMotion: return "请放慢移动"
+        case .insufficientFeatures: return "对准有纹理主体"
+        case .relocalizing: return "重新定位中"
+        default: return "正在定位"
+        }
+    }
+
+    private func evaluateSessionReadiness(frame: ARFrame, hasDepth: Bool) {
+        let nowUptime = ProcessInfo.processInfo.systemUptime
+        let paused = isSessionPausedFlag()
+        scanStateLock.lock()
+        let runStarted = sessionRunStartedUptime
+        scanStateLock.unlock()
+        let elapsed = runStarted > 0 ? max(0, nowUptime - runStarted) : 0
+        let frameAge = nowUptime - frame.timestamp
+        let fresh = frameAge >= -0.1 && frameAge < 0.8
+        let capturing = isCapturingOnQueue
+        let tracking = frame.camera.trackingState
+
+        var ready = false
+        var hint = "定位空间中"
+
+        if paused || !startRequested {
+            ready = false
+            hint = "已暂停"
+        } else if !fresh {
+            ready = false
+            hint = elapsed > 3.5 ? "重连相机中" : "启动相机中"
+        } else if case .normal = tracking {
+            if hasDepth || elapsed > 5.0 {
+                ready = true
+                hint = "已就绪"
+            } else {
+                ready = false
+                hint = "读取深度中"
+            }
+        } else if case .notAvailable = tracking {
+            ready = false
+            hint = "相机不可用"
+        } else {
+            // .limited: never trap the user on "准备中"; unlock after 4s once depth & fresh pose exist.
+            if capturing {
+                ready = true
+                hint = "追踪精度有限"
+            } else if hasDepth && elapsed > 4.0 {
+                ready = true
+                hint = "已就绪"
+            } else {
+                ready = false
+                hint = Self.limitedTrackingHint(tracking)
+            }
+        }
+
+        if lastPublishedReadiness != ready || hint != lastPublishedReadinessHint || nowUptime - lastReadinessPublishTimestamp >= 0.5 {
+            lastPublishedReadiness = ready
+            lastPublishedReadinessHint = hint
+            lastReadinessPublishTimestamp = nowUptime
+            let statusLine = ready ? "LiDAR 已就绪" : hint
+            DispatchQueue.main.async {
+                self.isSessionReady = ready
+                self.shortReadinessHint = hint
+                self.trackingStatus = statusLine
+            }
+        }
+    }
+
+    private func handleMissingCurrentFrame() {
+        lastConsumedFrameTimestamp = 0
+        let hint = isSessionPausedFlag() ? "已暂停" : "连接相机中"
+        if lastPublishedReadinessHint != hint || lastPublishedReadiness != false {
+            lastPublishedReadinessHint = hint
+            lastPublishedReadiness = false
+            DispatchQueue.main.async {
+                self.isSessionReady = false
+                self.shortReadinessHint = hint
+            }
+        }
+    }
+
+    private func scheduleStreamWatchdog(generation: Int) {
+        captureQueue.asyncAfter(deadline: .now() + 3.5) { [weak self] in
+            self?.runStreamWatchdogTick(generation: generation)
+        }
+    }
+
+    private func runStreamWatchdogTick(generation: Int) {
+        guard startRequested, !isSessionPausedFlag() else { return }
+        let nowUptime = ProcessInfo.processInfo.systemUptime
+        let lastTs = lastConsumedFrameTimestamp
+        scanStateLock.lock()
+        let runStarted = sessionRunStartedUptime
+        let currentGeneration = watchdogGeneration
+        scanStateLock.unlock()
+        guard generation == currentGeneration else { return }
+        let stalled: Bool
+        if lastTs <= 0 {
+            stalled = nowUptime - runStarted > 3.2
+        } else {
+            stalled = nowUptime - lastTs > 1.4
+        }
+        if stalled {
+            if sessionRestartAttempts < 3 {
+                sessionRestartAttempts += 1
+                forceStreamRestart(resetTracking: sessionRestartAttempts > 1)
+            } else {
+                DispatchQueue.main.async {
+                    if !self.isSessionReady && !self.isCapturing {
+                        self.shortReadinessHint = "等待相机画面"
+                    }
+                }
+            }
+        }
+        scheduleStreamWatchdog(generation: generation)
+    }
+
+    private func forceStreamRestart(resetTracking: Bool) {
+        guard let session = arSession else { return }
+        scanStateLock.lock()
+        let config = activeConfiguration
+        sessionRunStartedUptime = ProcessInfo.processInfo.systemUptime
+        scanStateLock.unlock()
+        guard let config else { return }
+        DispatchQueue.main.async {
+            guard self.startRequested, !self.isSessionPausedFlag() else { return }
+            if resetTracking {
+                self.captureQueue.async { self.resetLockForWorldReset() }
+                session.run(config, options: [.resetTracking, .removeExistingAnchors])
+            } else {
+                session.run(config)
+            }
+        }
+    }
+
+    private func resetLockForWorldReset() {
+        focusTargetWorldPosition = nil
+        orbitAnchor = nil
+        orbitGuide.reset()
+        objectLockRadiusMeters = 0.32
+        lockedObjectBottomY = -10_000
+        isObjectLockFrozen = false
+        isUserPinnedObject = false
+        objectSeedUV = CGPoint(x: 0.5, y: 0.5)
+        pendingTapLockUV = nil
+        lastObjectLockVisualTimestamp = -100
+        latestSensorObjectPolygon = []
+        DispatchQueue.main.async {
+            self.isObjectLocked = false
+            self.objectScreenRect = .zero
+            self.solidBackgroundCutout = []
+        }
+    }
+
+    private static func projectScreenUV(world: SIMD3<Float>, matrixPV: simd_float4x4, wSign: Float) -> CGPoint? {
+        let clip = matrixPV * SIMD4<Float>(world.x, world.y, world.z, 1)
+        guard clip.w * wSign > 0.03, clip.w.isFinite else { return nil }
+        let ndcX = clip.x / clip.w
+        let ndcY = clip.y / clip.w
+        guard ndcX.isFinite, ndcY.isFinite else { return nil }
+        let u = Float((ndcX + 1) * 0.5)
+        let v = Float((1 - ndcY) * 0.5)
+        return CGPoint(x: CGFloat(u), y: CGFloat(v))
+    }
+
+    private func processObjectLock(frame: ARFrame, depthData: ARDepthData?) {
+        guard focusesSingleObject else { return }
+        let viewSize = currentViewportSize()
+        guard viewSize.width > 10, viewSize.height > 10 else { return }
+
+        let camera = frame.camera
+        let projection = camera.projectionMatrix(for: .portrait, viewportSize: viewSize, zNear: 0.05, zFar: 50)
+        let viewMatrix = simd_inverse(camera.transform)
+        let matrixPV = projection * viewMatrix
+        let t = camera.transform
+        let forwardProbe = t * SIMD4<Float>(0, 0, -1, 1)
+        let probeClip = matrixPV * forwardProbe
+        let wSign: Float = probeClip.w >= 0 ? 1 : -1
+
+        guard let depthData else {
+            publishObjectLockOverlay(frame: frame, matrixPV: matrixPV, wSign: wSign, camTransform: camera.transform, viewSize: viewSize, samples: nil, frameTimestamp: frame.timestamp)
+            return
+        }
+
+        let depthMap = depthData.depthMap
+        let maxDim = max(CVPixelBufferGetWidth(depthMap), CVPixelBufferGetHeight(depthMap))
+        let step = max(2, maxDim / 88)
+        let samples = sampleObjectDepthGrid(
+            frame: frame,
+            depthData: depthData,
+            matrixPV: matrixPV,
+            wSign: wSign,
+            strideStep: step
+        )
+
+        if !isObjectLockFrozen {
+            if let tapUV = pendingTapLockUV {
+                pendingTapLockUV = nil
+                objectSeedUV = tapUV
+                if let cluster = acquireObjectCluster(samples: samples, aroundUV: tapUV) {
+                    focusTargetWorldPosition = cluster.center
+                    objectLockRadiusMeters = cluster.radius
+                    lockedObjectBottomY = cluster.bottomY
+                    isUserPinnedObject = true
+                    orbitGuide.reset()
+                }
+            } else if !isUserPinnedObject {
+                let reticleUV = CGPoint(x: 0.5, y: 0.5)
+                if let cluster = acquireObjectCluster(samples: samples, aroundUV: reticleUV) {
+                    if let existing = focusTargetWorldPosition {
+                        focusTargetWorldPosition = existing * 0.68 + cluster.center * 0.32
+                        objectLockRadiusMeters = objectLockRadiusMeters * 0.7 + cluster.radius * 0.3
+                        lockedObjectBottomY = lockedObjectBottomY * 0.7 + cluster.bottomY * 0.3
+                    } else {
+                        focusTargetWorldPosition = cluster.center
+                        objectLockRadiusMeters = cluster.radius
+                        lockedObjectBottomY = cluster.bottomY
+                    }
+                }
+            }
+        } else if pendingTapLockUV != nil {
+            pendingTapLockUV = nil
+        }
+
+        publishObjectLockOverlay(
+            frame: frame,
+            matrixPV: matrixPV,
+            wSign: wSign,
+            camTransform: camera.transform,
+            viewSize: viewSize,
+            samples: samples,
+            frameTimestamp: frame.timestamp
+        )
+    }
+
+    private func sampleObjectDepthGrid(
+        frame: ARFrame,
+        depthData: ARDepthData,
+        matrixPV: simd_float4x4,
+        wSign: Float,
+        strideStep: Int
+    ) -> [ObjectLockSample] {
+        let depthMap = depthData.depthMap
+        let depthWidth = CVPixelBufferGetWidth(depthMap)
+        let depthHeight = CVPixelBufferGetHeight(depthMap)
+        guard depthWidth > 8, depthHeight > 8,
+              CVPixelBufferLockBaseAddress(depthMap, .readOnly) == kCVReturnSuccess,
+              let depthBaseAddress = CVPixelBufferGetBaseAddress(depthMap) else { return [] }
+        defer { CVPixelBufferUnlockBaseAddress(depthMap, .readOnly) }
+
+        let depthBytesPerRow = CVPixelBufferGetBytesPerRow(depthMap)
+        let depthRows = max(1, depthBytesPerRow / MemoryLayout<Float32>.size)
+        let depthBase = depthBaseAddress.assumingMemoryBound(to: Float32.self)
+
+        var confidencePointer: UnsafeMutablePointer<UInt8>?
+        var confidenceRows = 0
+        var lockedConfidenceMap: CVPixelBuffer?
+        if let confidenceMap = depthData.confidenceMap,
+           CVPixelBufferLockBaseAddress(confidenceMap, .readOnly) == kCVReturnSuccess,
+           let confidenceAddress = CVPixelBufferGetBaseAddress(confidenceMap) {
+            lockedConfidenceMap = confidenceMap
+            confidencePointer = confidenceAddress.assumingMemoryBound(to: UInt8.self)
+            confidenceRows = CVPixelBufferGetBytesPerRow(confidenceMap)
+        }
+        defer {
+            if let confidenceMap = lockedConfidenceMap {
+                CVPixelBufferUnlockBaseAddress(confidenceMap, .readOnly)
+            }
+        }
+
+        let imageWidth = Float(CVPixelBufferGetWidth(frame.capturedImage))
+        let imageHeight = Float(CVPixelBufferGetHeight(frame.capturedImage))
+        guard imageWidth > 1, imageHeight > 1 else { return [] }
+        let intr = frame.camera.intrinsics
+        let fx = max(intr.columns.0.x, 1)
+        let fy = max(intr.columns.1.y, 1)
+        let cx = intr.columns.2.x
+        let cy = intr.columns.2.y
+        let camTransform = frame.camera.transform
+        let step = max(2, strideStep)
+        let startOffset = step / 2
+
+        var samples: [ObjectLockSample] = []
+        samples.reserveCapacity(2200)
+
+        for y in Swift.stride(from: startOffset, to: depthHeight - 1, by: step) {
+            for x in Swift.stride(from: startOffset, to: depthWidth - 1, by: step) {
+                if let cb = confidencePointer, cb[y * confidenceRows + x] < 1 { continue }
+                let rawDepth = depthBase[y * depthRows + x]
+                guard rawDepth.isFinite, rawDepth >= 0.16, rawDepth <= 4.0 else { continue }
+
+                let uImg = (Float(x) + 0.5) * (imageWidth / Float(depthWidth))
+                let vImg = (Float(y) + 0.5) * (imageHeight / Float(depthHeight))
+                let lx = (uImg - cx) / fx * rawDepth
+                let ly = -(vImg - cy) / fy * rawDepth
+                let wp4 = camTransform * SIMD4<Float>(lx, ly, -rawDepth, 1)
+                let world = SIMD3<Float>(wp4.x, wp4.y, wp4.z)
+                guard let uv = Self.projectScreenUV(world: world, matrixPV: matrixPV, wSign: wSign) else { continue }
+                if uv.x < -0.2 || uv.x > 1.2 || uv.y < -0.2 || uv.y > 1.2 { continue }
+                let sensorUV = CGPoint(x: CGFloat(uImg / imageWidth), y: CGFloat(vImg / imageHeight))
+                samples.append(ObjectLockSample(world: world, screenUV: uv, sensorUV: sensorUV, distance: rawDepth))
+            }
+        }
+        return samples
+    }
+
+    private func acquireObjectCluster(samples: [ObjectLockSample], aroundUV uv: CGPoint) -> ObjectLockCluster? {
+        let patch = samples.filter { s in
+            abs(s.screenUV.x - uv.x) < 0.16 && abs(s.screenUV.y - uv.y) < 0.18
+        }
+        guard patch.count >= 6, let d0 = Self.medianSorted(patch.map { $0.distance }.sorted()) else { return nil }
+
+        let tolerance = max(0.06, d0 * 0.22)
+        var inliers = patch.filter { abs($0.distance - d0) <= tolerance }
+        if inliers.count < 8 {
+            let nearest = patch.sorted { abs($0.distance - d0) < abs($1.distance - d0) }
+            inliers = Array(nearest.prefix(min(nearest.count, 20)))
+        }
+        guard inliers.count >= 6 else { return nil }
+
+        var sum = SIMD3<Float>(0, 0, 0)
+        for s in inliers { sum += s.world }
+        var center = sum * (1.0 / Float(inliers.count))
+
+        let trimmed = inliers.filter { simd_distance($0.world, center) < 0.65 }
+        if trimmed.count >= 5 {
+            inliers = trimmed
+            var sum2 = SIMD3<Float>(0, 0, 0)
+            for s in inliers { sum2 += s.world }
+            center = sum2 * (1.0 / Float(inliers.count))
+        }
+
+        let radii = inliers.map { simd_distance($0.world, center) }.sorted()
+        let rIndex = min(radii.count - 1, Int(Float(radii.count) * 0.85))
+        let radius = min(max(radii[rIndex] * 1.15, 0.11), 0.75)
+
+        // Support-plane (tabletop) estimation below the object so the table is cropped out.
+        let yLow = center.y - radius * 2.6
+        let yHigh = center.y - radius * 0.35
+        let span = max(yHigh - yLow, 0.02)
+        var bins = [Int](repeating: 0, count: 24)
+        for s in samples where abs(s.screenUV.x - uv.x) < 0.32 && abs(s.screenUV.y - uv.y) < 0.32 {
+            let wy = s.world.y
+            if wy >= yLow && wy <= yHigh && s.distance <= d0 * 1.7 {
+                let b = min(23, max(0, Int((wy - yLow) / span * 24.0)))
+                bins[b] += 1
+            }
+        }
+        var peakBin = -1
+        var peakCount = 0
+        for i in 0..<24 where bins[i] > peakCount {
+            peakCount = bins[i]
+            peakBin = i
+        }
+        var bottomY = center.y - radius * 1.05
+        if peakBin >= 0 && peakCount >= 10 {
+            let peakY = yLow + (Float(peakBin) + 0.5) / 24.0 * span
+            if peakY < center.y - radius * 0.32 {
+                bottomY = peakY + 0.015
+            }
+        }
+        bottomY = min(max(bottomY, center.y - radius * 2.6), center.y - 0.03)
+        return ObjectLockCluster(center: center, radius: radius, bottomY: bottomY)
+    }
+
+    private static let unitCircle72: [(CGFloat, CGFloat)] = (0..<72).map { i in
+        let angle = Double(i) * (2.0 * Double.pi / 72.0)
+        return (CGFloat(cos(angle)), CGFloat(sin(angle)))
+    }
+
+    private func publishObjectLockOverlay(
+        frame: ARFrame,
+        matrixPV: simd_float4x4,
+        wSign: Float,
+        camTransform: simd_float4x4,
+        viewSize: CGSize,
+        samples: [ObjectLockSample]?,
+        frameTimestamp: TimeInterval
+    ) {
+        guard frameTimestamp - lastObjectLockVisualTimestamp >= 0.12 else { return }
+        lastObjectLockVisualTimestamp = frameTimestamp
+
+        var nextRect = CGRect.zero
+        var nextCutout: [CGPoint] = []
+        var nextLocked = false
+        var nextSensorPoly: [CGPoint] = []
+
+        if let target = focusTargetWorldPosition,
+           let centerUV = Self.projectScreenUV(world: target, matrixPV: matrixPV, wSign: wSign),
+           centerUV.x > -0.3, centerUV.x < 1.3, centerUV.y > -0.3, centerUV.y < 1.3 {
+            let centerPoint = CGPoint(x: centerUV.x * viewSize.width, y: centerUV.y * viewSize.height)
+
+            var objectSamples: [ObjectLockSample] = []
+            if let samples {
+                let maxR = objectLockRadiusMeters * 1.06
+                let minY = lockedObjectBottomY
+                for s in samples where simd_distance(s.world, target) <= maxR && s.world.y >= minY {
+                    objectSamples.append(s)
+                }
+            }
+
+            let fallbackR = projectedRadiusInPoints(
+                center: target,
+                radius: objectLockRadiusMeters,
+                matrixPV: matrixPV,
+                wSign: wSign,
+                viewSize: viewSize,
+                camTransform: camTransform
+            ) ?? 64
+            let result = buildCutoutPolygon(
+                pointsInView: objectSamples.map { CGPoint(x: $0.screenUV.x * viewSize.width, y: $0.screenUV.y * viewSize.height) },
+                centerPoint: centerPoint,
+                fallbackRadius: max(32, min(fallbackR, viewSize.width * 0.46)),
+                viewSize: viewSize
+            )
+            nextCutout = result.polygon
+            nextRect = result.rect
+            nextLocked = true
+
+            // Build a matching silhouette in raw sensor-image coordinates (top-left origin, normalized)
+            // for masking saved training JPEGs with the exact same pure solid background.
+            let imageWidth = Float(CVPixelBufferGetWidth(frame.capturedImage))
+            let imageHeight = Float(CVPixelBufferGetHeight(frame.capturedImage))
+            if imageWidth > 1, imageHeight > 1 {
+                let worldToCamera = simd_inverse(camTransform)
+                let cp4 = worldToCamera * SIMD4<Float>(target.x, target.y, target.z, 1)
+                let centerDist = -cp4.z
+                if centerDist > 0.05 {
+                    let intr = frame.camera.intrinsics
+                    let fx = intr.columns.0.x
+                    let cx = intr.columns.2.x
+                    let cy = intr.columns.2.y
+                    let px = fx * (cp4.x / centerDist) + cx
+                    let sensorCenterY = cy - intr.columns.1.y * (cp4.y / centerDist)
+                    let canvasW: CGFloat = 1000
+                    let canvasH: CGFloat = CGFloat(imageHeight / imageWidth) * canvasW
+                    let sensorCenterPoint = CGPoint(
+                        x: CGFloat(px / imageWidth) * canvasW,
+                        y: CGFloat(sensorCenterY / imageHeight) * canvasH
+                    )
+                    let sensorPoints = objectSamples.map {
+                        CGPoint(x: $0.sensorUV.x * canvasW, y: $0.sensorUV.y * canvasH)
+                    }
+                    let sensorFallbackR = CGFloat(objectLockRadiusMeters * fx / centerDist / imageWidth) * canvasW
+                    let sensorResult = buildCutoutPolygon(
+                        pointsInView: sensorPoints,
+                        centerPoint: sensorCenterPoint,
+                        fallbackRadius: max(24, min(sensorFallbackR, canvasW * 0.46)),
+                        viewSize: CGSize(width: canvasW, height: canvasH)
+                    )
+                    nextSensorPoly = sensorResult.polygon
+                }
+            }
+        } else {
+            nextSensorPoly = []
+        }
+
+        latestSensorObjectPolygon = nextSensorPoly
+        DispatchQueue.main.async {
+            self.isObjectLocked = nextLocked
+            self.objectScreenRect = nextRect
+            self.solidBackgroundCutout = nextCutout
+        }
+    }
+
+    private func projectedRadiusInPoints(center: SIMD3<Float>, radius: Float, matrixPV: simd_float4x4, wSign: Float, viewSize: CGSize, camTransform: simd_float4x4) -> CGFloat? {
+        guard let c0 = Self.projectScreenUV(world: center, matrixPV: matrixPV, wSign: wSign) else { return nil }
+        let rightWorld = SIMD3<Float>(camTransform.columns.0.x, camTransform.columns.0.y, camTransform.columns.0.z)
+        let unitRight = simd_length(rightWorld) > 0.0001 ? simd_normalize(rightWorld) : SIMD3<Float>(1, 0, 0)
+        let shifted = center + unitRight * radius
+        guard let c1 = Self.projectScreenUV(world: shifted, matrixPV: matrixPV, wSign: wSign) else { return nil }
+        let dx = (c1.x - c0.x) * viewSize.width
+        let dy = (c1.y - c0.y) * viewSize.height
+        let r = (dx * dx + dy * dy).squareRoot()
+        return r > 4 ? r : nil
+    }
+
+    private func buildCutoutPolygon(
+        pointsInView: [CGPoint],
+        centerPoint: CGPoint,
+        fallbackRadius: CGFloat,
+        viewSize: CGSize
+    ) -> (polygon: [CGPoint], rect: CGRect) {
+        let binCount = 72
+        var binMax = [CGFloat](repeating: 0, count: binCount)
+        let twoPi = 2.0 * Double.pi
+        for p in pointsInView {
+            let dx = Double(p.x - centerPoint.x)
+            let dy = Double(p.y - centerPoint.y)
+            let r = CGFloat((dx * dx + dy * dy).squareRoot())
+            guard r.isFinite, r > 2, r < viewSize.height else { continue }
+            var angle = atan2(dy, dx)
+            if angle < 0 { angle += twoPi }
+            let idx = min(binCount - 1, max(0, Int(angle / twoPi * Double(binCount))))
+            if r > binMax[idx] { binMax[idx] = r }
+        }
+
+        let nonZero = binMax.filter { $0 > 0 }.sorted()
+        var radii = [CGFloat](repeating: 0, count: binCount)
+        if nonZero.count >= 14 {
+            let med = nonZero[nonZero.count / 2]
+            let capR = med * 2.4
+            for b in 0..<binCount where binMax[b] > 0 {
+                radii[b] = min(binMax[b], capR)
+            }
+            // Interpolate any empty angular bins from their nearest filled neighbours.
+            for b in 0..<binCount where radii[b] <= 0 {
+                var leftOffset = 1
+                var rightOffset = 1
+                var leftVal = fallbackRadius
+                var rightVal = fallbackRadius
+                while leftOffset < binCount {
+                    let idx = (b - leftOffset + binCount * 2) % binCount
+                    if radii[idx] > 0 { leftVal = radii[idx]; break }
+                    leftOffset += 1
+                }
+                while rightOffset < binCount {
+                    let idx = (b + rightOffset) % binCount
+                    if radii[idx] > 0 { rightVal = radii[idx]; break }
+                    rightOffset += 1
+                }
+                let total = CGFloat(leftOffset + rightOffset)
+                radii[b] = (leftVal * CGFloat(rightOffset) + rightVal * CGFloat(leftOffset)) / max(total, 1)
+            }
+            // Smooth 3 passes around the circle for a clean organic contour.
+            for _ in 0..<3 {
+                let prev = radii
+                for b in 0..<binCount {
+                    let l = prev[(b + binCount - 1) % binCount]
+                    let r = prev[(b + 1) % binCount]
+                    radii[b] = l * 0.25 + prev[b] * 0.5 + r * 0.25
+                }
+            }
+        } else {
+            for b in 0..<binCount { radii[b] = fallbackRadius }
+        }
+
+        var minX: CGFloat = 1
+        var maxX: CGFloat = 0
+        var minY: CGFloat = 1
+        var maxY: CGFloat = 0
+        var polygon: [CGPoint] = []
+        polygon.reserveCapacity(binCount)
+        for b in 0..<binCount {
+            let r = max(radii[b] * 1.08 + 5, 30)
+            let dir = Self.unitCircle72[b]
+            let nx = min(max((centerPoint.x + dir.0 * r) / viewSize.width, 0), 1)
+            let ny = min(max((centerPoint.y + dir.1 * r) / viewSize.height, 0), 1)
+            polygon.append(CGPoint(x: nx, y: ny))
+            if nx < minX { minX = nx }
+            if nx > maxX { maxX = nx }
+            if ny < minY { minY = ny }
+            if ny > maxY { maxY = ny }
+        }
+
+        let mx = (minX + maxX) * 0.5
+        let my = (minY + maxY) * 0.5
+        let halfW = max((maxX - minX) * 0.43, 30 / viewSize.width)
+        let halfH = max((maxY - minY) * 0.43, 30 / viewSize.height)
+        let rect = CGRect(
+            x: min(max(mx - halfW, 0), max(0, 1 - halfW * 2)),
+            y: min(max(my - halfH, 0), max(0, 1 - halfH * 2)),
+            width: halfW * 2,
+            height: halfH * 2
+        )
+        return (polygon, rect)
     }
 
     /// Sample ARKit's classified scene mesh separately from Gaussian keyframes.
@@ -708,8 +1447,9 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
                 let green = Float(colorBase[colorOffset + 1]) / 255
                 let red = Float(colorBase[colorOffset + 2]) / 255
                 let position = SIMD3<Float>(worldPoint.x, worldPoint.y, worldPoint.z)
-                if focusesSingleObject, let focusTargetWorldPosition,
-                   simd_distance(position, focusTargetWorldPosition) > focusRadiusMeters { continue }
+                if focusesSingleObject, let lockCenter = focusTargetWorldPosition {
+                    if simd_distance(position, lockCenter) > objectLockRadiusMeters || position.y < lockedObjectBottomY { continue }
+                }
                 let key = voxelKey(for: position)
 
                 if let existingIndex = meshVoxelIndices[key] {
@@ -921,6 +1661,7 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
                 )
                 let worldTarget = frame.camera.transform * localTarget
                 focusTargetWorldPosition = SIMD3<Float>(worldTarget.x, worldTarget.y, worldTarget.z)
+                isObjectLockFrozen = true
             }
         }
 
@@ -1008,8 +1749,9 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
                 )
                 let worldPoint = cameraTransform * localPoint
                 let center = SIMD3<Float>(worldPoint.x, worldPoint.y, worldPoint.z)
-                if focusesSingleObject, let focusTargetWorldPosition,
-                   simd_distance(center, focusTargetWorldPosition) > focusRadiusMeters { continue }
+                if focusesSingleObject, let lockCenter = focusTargetWorldPosition {
+                    if simd_distance(center, lockCenter) > objectLockRadiusMeters || center.y < lockedObjectBottomY { continue }
+                }
 
                 let localRight = SIMD4<Float>(
                     (Float(rightX) + 0.5 - cx) / fx * rightDepth,
@@ -1089,6 +1831,18 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
         ]
         frameRecords.append(record)
 
+        // ObjectLockStudio v52: in single-object mode with pure backdrop enabled, bake the same solid
+        // color around the locked object into training frames so photometric 3DGS never learns the table/room.
+        var exportImage = image
+        let backdropSettings = currentSolidBackdropSettings()
+        if focusesSingleObject && backdropSettings.enabled && latestSensorObjectPolygon.count >= 3 {
+            exportImage = makeSolidBackgroundExportImage(
+                source: image,
+                sensorPolygonUV: latestSensorObjectPolygon,
+                colorIndex: backdropSettings.colorIndex
+            )
+        }
+
         let frameInfoURL = folder.appendingPathComponent(frameName).appendingPathExtension("json")
         let frameInfo = try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys])
         let writerContext = writerCIContext
@@ -1101,7 +1855,7 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
                     rawValue: kCGImageDestinationLossyCompressionQuality as String
                 )
                 guard let jpegData = writerContext.jpegRepresentation(
-                    of: image,
+                    of: exportImage,
                     colorSpace: writerColorSpace,
                     options: [qualityKey: 1.0]
                 ) else { return }
@@ -1112,6 +1866,76 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
                 // Storage failure must not stall AR frame sampling or the UI.
             }
         }
+    }
+
+    private static func ciBackdropColor(_ index: Int) -> CIColor {
+        switch index {
+        case 1: return CIColor(red: 0.14, green: 0.14, blue: 0.15, alpha: 1)
+        case 2: return CIColor(red: 1, green: 1, blue: 1, alpha: 1)
+        case 3: return CIColor(red: 0.18, green: 0.36, blue: 0.78, alpha: 1)
+        default: return CIColor(red: 0, green: 0, blue: 0, alpha: 1)
+        }
+    }
+
+    private func makeSolidBackgroundExportImage(
+        source: CIImage,
+        sensorPolygonUV: [CGPoint],
+        colorIndex: Int
+    ) -> CIImage {
+        guard sensorPolygonUV.count >= 3 else { return source }
+        let srcW = source.extent.width
+        let srcH = source.extent.height
+        guard srcW > 8, srcH > 8 else { return source }
+
+        // Draw mask with pure CoreGraphics into a compact grayscale bitmap (origin lower-left in Quartz,
+        // CTM flipped so input points remain top-left origin to match sensor image row order).
+        let maskW = max(64, Int(srcW) / 4)
+        let maskH = max(64, Int(srcH) / 4)
+        let maskWf = CGFloat(maskW)
+        let maskHf = CGFloat(maskH)
+        guard let ctx = CGContext(
+            data: nil,
+            width: maskW,
+            height: maskH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ) else { return source }
+
+        ctx.setFillColor(gray: 0, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: maskWf, height: maskHf))
+        ctx.translateBy(x: 0, y: maskHf)
+        ctx.scaleBy(x: 1, y: -1)
+
+        let polyPath = CGMutablePath()
+        if let first = sensorPolygonUV.first {
+            polyPath.move(to: CGPoint(x: first.x * maskWf, y: first.y * maskHf))
+            for pt in sensorPolygonUV.dropFirst() {
+                polyPath.addLine(to: CGPoint(x: pt.x * maskWf, y: pt.y * maskHf))
+            }
+            polyPath.closeSubpath()
+        }
+        ctx.addPath(polyPath)
+        ctx.setFillColor(gray: 1, alpha: 1)
+        ctx.fillPath()
+
+        guard let maskCG = ctx.makeImage() else { return source }
+        let rawMaskCI = CIImage(cgImage: maskCG)
+        let scale = srcW / maskWf
+        let scaledMask = CIFilter(name: "CILanczosScaleTransform", parameters: [
+            "inputImage": rawMaskCI,
+            "inputScale": scale,
+            "inputAspectRatio": 1.0
+        ])?.outputImage.cropped(to: source.extent) ?? rawMaskCI.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+
+        let backdrop = CIImage(color: Self.ciBackdropColor(colorIndex)).cropped(to: source.extent)
+        let blended = CIFilter(name: "CIBlendWithMask", parameters: [
+            "inputImage": source,
+            "inputBackgroundImage": backdrop,
+            "inputMaskImage": scaledMask
+        ])?.outputImage
+        return blended?.cropped(to: source.extent) ?? source
     }
 
     private func makeColorBuffer(from image: CIImage) throws -> CVPixelBuffer {
@@ -1193,7 +2017,7 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
                 "keyframePolicy": "retain frame after 0.025m translation or 0.061rad view rotation; minimum interval 0.22s",
                 "depthSource": "ARKit sceneDepth / smoothedSceneDepth",
                 "scanMode": focusesSingleObject ? "object" : "scene",
-                "objectFocus": focusesSingleObject ? "first reliable center-frame LiDAR depth anchor; world-space spherical crop radius \(focusRadiusMeters) meters" : "disabled for wide-area scene capture",
+                "objectFocus": focusesSingleObject ? "locked single-object LiDAR centroid with adaptive radius \(objectLockRadiusMeters) m and support-plane cutoff \(lockedObjectBottomY) m" : "disabled for wide-area scene capture",
                 "rgbEncoding": "JPEG quality 1.0 for multi-view photometric training",
                 "coordinateSystem": "ARKit world coordinates, meters",
                 "sceneBounds": [
@@ -1430,6 +2254,19 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
     }
 }
 
+private struct ObjectLockSample {
+    var world: SIMD3<Float>
+    var screenUV: CGPoint
+    var sensorUV: CGPoint
+    var distance: Float
+}
+
+private struct ObjectLockCluster {
+    var center: SIMD3<Float>
+    var radius: Float
+    var bottomY: Float
+}
+
 struct SpatialARPreview: UIViewRepresentable {
     let manager: SpatialLiveCaptureManager
 
@@ -1547,6 +2384,37 @@ struct SpatialLiveCaptureView: View {
                 SpatialARPreview(manager: capture)
                     .ignoresSafeArea()
 
+                Color.clear
+                    .onAppear { capture.updateViewportSize(geometry.size) }
+                    .onChange(of: geometry.size) { _, newSize in capture.updateViewportSize(newSize) }
+                    .allowsHitTesting(false)
+
+                if scanMode == .object {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture { location in
+                            guard !capture.isCapturing, !isLoadingCapture, geometry.size.width > 1, geometry.size.height > 1 else { return }
+                            capture.requestObjectLock(atNormalizedPoint: CGPoint(x: location.x / geometry.size.width, y: location.y / geometry.size.height))
+                        }
+
+                    if capture.solidBackgroundEnabled && !capture.solidBackgroundCutout.isEmpty {
+                        SpatialSolidBackgroundLayer(
+                            polygon: capture.solidBackgroundCutout,
+                            fallbackRect: capture.objectScreenRect,
+                            color: currentSolidColor
+                        )
+                        .allowsHitTesting(false)
+                    }
+
+                    if capture.isObjectLocked && capture.objectScreenRect.width > 0.01 {
+                        SpatialObjectLockReticle(
+                            normalizedRect: capture.objectScreenRect,
+                            isCapturing: capture.isCapturing
+                        )
+                        .allowsHitTesting(false)
+                    }
+                }
+
                 VStack {
                     topBar
                         .padding(.top, max(geometry.safeAreaInsets.top, 44) + 8)
@@ -1564,7 +2432,9 @@ struct SpatialLiveCaptureView: View {
             guard !hasStartedSession else { return }
             hasStartedSession = true
             camera.setLocalCameraCaptureSuspended(true) {
-                capture.startSession()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                    capture.startSession()
+                }
             }
         }
         .onDisappear {
@@ -1634,16 +2504,101 @@ struct SpatialLiveCaptureView: View {
         }
         .liquidGlassGroup(spacing: 10)
         .padding(.horizontal, 20)
+        .overlay(alignment: .trailing) {
+            if scanMode == .object {
+                solidBackdropMenu
+            }
+        }
+    }
+
+    private static let solidColorTitles = ["纯黑", "深灰", "纯白", "影棚蓝"]
+    private static let solidColors: [Color] = [
+        Color(red: 0, green: 0, blue: 0),
+        Color(red: 0.14, green: 0.14, blue: 0.15),
+        Color(red: 1, green: 1, blue: 1),
+        Color(red: 0.18, green: 0.36, blue: 0.78)
+    ]
+
+    private var currentSolidColor: Color {
+        let idx = min(max(capture.solidBackgroundColorIndex, 0), Self.solidColors.count - 1)
+        return Self.solidColors[idx]
+    }
+
+    private func solidColorMenuLabel(_ index: Int, _ title: String) -> some View {
+        HStack {
+            Circle()
+                .fill(Self.solidColors[index])
+                .frame(width: 14, height: 14)
+                .overlay(Circle().stroke(Color.white.opacity(0.45), lineWidth: 1))
+            Text(title)
+            Spacer()
+            if capture.solidBackgroundColorIndex == index && capture.solidBackgroundEnabled {
+                Image(systemName: "checkmark")
+            }
+        }
+    }
+
+    private var solidBackdropMenu: some View {
+        Menu {
+            Button {
+                capture.setSolidBackgroundEnabled(!capture.solidBackgroundEnabled)
+            } label: {
+                Label(
+                    capture.solidBackgroundEnabled ? "关闭纯色背景" : "开启纯色背景",
+                    systemImage: capture.solidBackgroundEnabled ? "checkmark" : "circle"
+                )
+            }
+            Divider()
+            ForEach(0..<Self.solidColorTitles.count, id: \.self) { index in
+                Button {
+                    capture.setSolidBackgroundColor(index)
+                } label: {
+                    solidColorMenuLabel(index, Self.solidColorTitles[index])
+                }
+            }
+        } label: {
+            Image(systemName: "paintpalette")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+                .liquidGlassCircle(prominence: 1, interactive: true)
+                .overlay(alignment: .bottomTrailing) {
+                    if capture.solidBackgroundEnabled {
+                        Circle()
+                            .fill(currentSolidColor)
+                            .frame(width: 9, height: 9)
+                            .overlay(Circle().stroke(Color.white.opacity(0.85), lineWidth: 1))
+                            .offset(x: -8, y: -7)
+                    }
+                }
+        }
+        .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.94))
+        .accessibilityLabel("纯色背景设置")
+    }
+
+    private var orbitPercentText: String {
+        "\(Int((capture.orbitCoverage * 100).rounded()))%"
+    }
+
+    private var onSolidBackdropTextColor: Color {
+        (capture.solidBackgroundEnabled && capture.solidBackgroundColorIndex == 2) ? Color.black.opacity(0.88) : Color.white
     }
 
     private var statusHint: String {
         if capture.isFinalizingDataset { return "整理中" }
-        if let error = capture.errorMessage, !error.isEmpty, !capture.isCapturing { return "环境不足" }
+        if !capture.isSupported, capture.errorMessage != nil { return "需 LiDAR 设备" }
         if !capture.isCapturing {
-            return capture.isSessionReady ? "对准主体" : "准备中"
+            if !capture.isSessionReady {
+                return capture.shortReadinessHint.isEmpty ? "正在定位" : capture.shortReadinessHint
+            }
+            if scanMode == .object {
+                return capture.isObjectLocked ? "已锁定 · 点按换物" : "轻点物体锁定"
+            }
+            return "已就绪 · 对准场景"
         }
         switch capture.guidanceHint {
-        case "", "曝光稳定中": return "环绕中"
+        case "", "曝光稳定中", "继续环绕": return scanMode == .object ? "环绕 360°" : "环绕中"
         case "光线偏暗": return "偏暗"
         case "画面过曝": return "过曝"
         case "画面模糊": return "模糊"
@@ -1664,7 +2619,7 @@ struct SpatialLiveCaptureView: View {
 
             Text(statusHint)
                 .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.white.opacity(0.92))
+                .foregroundStyle(onSolidBackdropTextColor)
                 .padding(.horizontal, 13)
                 .frame(height: 28)
                 .liquidGlassCapsule(prominence: 0.9)
@@ -1672,7 +2627,18 @@ struct SpatialLiveCaptureView: View {
 
             HStack(spacing: 0) {
                 ZStack {
-                    if capture.isCapturing || capture.frameCount > 0 {
+                    if scanMode == .object {
+                        if capture.isSessionReady || capture.isCapturing || capture.orbitCoverage > 0.001 {
+                            Text(orbitPercentText)
+                                .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(onSolidBackdropTextColor)
+                                .frame(minWidth: 44, minHeight: 34)
+                                .padding(.horizontal, 8)
+                                .liquidGlassCapsule(prominence: 0.85)
+                                .accessibilityLabel("360 度环绕覆盖率 \(orbitPercentText)")
+                        }
+                    } else if capture.isCapturing || capture.frameCount > 0 {
                         Text("\(capture.frameCount)")
                             .font(.system(size: 13, weight: .semibold, design: .monospaced))
                             .monospacedDigit()
@@ -1687,7 +2653,20 @@ struct SpatialLiveCaptureView: View {
 
                 Spacer(minLength: 0)
 
-                shutterButton
+                ZStack {
+                    if scanMode == .object {
+                        SpatialOrbit360Ring(
+                            sectors: capture.orbitSectors,
+                            angleDegrees: capture.orbitIndicatorAngle,
+                            preferredDirectionSign: capture.orbitPreferredDirectionSign
+                        )
+                        .frame(width: 110, height: 110)
+                        .shadow(color: Color.black.opacity(0.32), radius: 1.5, x: 0, y: 0.5)
+                        .allowsHitTesting(false)
+                    }
+                    shutterButton
+                }
+                .frame(width: 110, height: 110)
 
                 Spacer(minLength: 0)
 
@@ -1727,8 +2706,12 @@ struct SpatialLiveCaptureView: View {
             HapticFeedback.play(.button)
             if capture.isCapturing {
                 capture.stopCapture()
-            } else if capture.isSessionReady && !isLoadingCapture {
-                capture.startCapture()
+            } else if !isLoadingCapture {
+                if capture.isSessionReady {
+                    capture.startCapture()
+                } else {
+                    capture.retrySessionConnection()
+                }
             }
         } label: {
             ZStack {
@@ -1841,5 +2824,161 @@ private struct SpatialThinProgressLine: View {
         .allowsHitTesting(false)
         .accessibilityLabel("扫描进度")
         .accessibilityValue("\(Int((clamped * 100).rounded()))%")
+    }
+}
+
+
+// MARK: - ObjectLockStudio v52 dedicated lightweight views (type-check friendly, no glass-on-glass)
+
+private struct SpatialSolidBackgroundLayer: View {
+    let polygon: [CGPoint]
+    let fallbackRect: CGRect
+    let color: Color
+
+    var body: some View {
+        Canvas { context, size in
+            var outer = Path()
+            outer.addRect(CGRect(x: 0, y: 0, width: size.width, height: size.height))
+            var hole = Path()
+            if polygon.count >= 3 {
+                let first = polygon[0]
+                hole.move(to: CGPoint(x: first.x * size.width, y: first.y * size.height))
+                for pt in polygon.dropFirst() {
+                    hole.addLine(to: CGPoint(x: pt.x * size.width, y: pt.y * size.height))
+                }
+                hole.closeSubpath()
+            } else if fallbackRect.width > 0.01 {
+                hole.addRect(CGRect(
+                    x: fallbackRect.minX * size.width,
+                    y: fallbackRect.minY * size.height,
+                    width: fallbackRect.width * size.width,
+                    height: fallbackRect.height * size.height
+                ))
+            }
+            outer.addPath(hole)
+            context.fill(outer, with: .color(color), style: FillStyle(eoFill: true))
+        }
+    }
+}
+
+private struct SpatialLockBracketsShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let arm = min(min(rect.width, rect.height) * 0.24, 22)
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY + arm))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.minX + arm, y: rect.minY))
+
+        path.move(to: CGPoint(x: rect.maxX - arm, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + arm))
+
+        path.move(to: CGPoint(x: rect.minX, y: rect.maxY - arm))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX + arm, y: rect.maxY))
+
+        path.move(to: CGPoint(x: rect.maxX - arm, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - arm))
+        return path
+    }
+}
+
+private struct SpatialObjectLockReticle: View {
+    let normalizedRect: CGRect
+    let isCapturing: Bool
+
+    var body: some View {
+        GeometryReader { geo in
+            let r = CGRect(
+                x: normalizedRect.minX * geo.size.width,
+                y: normalizedRect.minY * geo.size.height,
+                width: normalizedRect.width * geo.size.width,
+                height: normalizedRect.height * geo.size.height
+            )
+            SpatialLockBracketsShape()
+                .stroke(Color.white, lineWidth: 2.6)
+                .frame(width: r.width, height: r.height)
+                .position(x: r.midX, y: r.midY)
+                .shadow(color: Color.black.opacity(0.55), radius: 2, x: 0, y: 1)
+
+            if !isCapturing {
+                HStack(spacing: 4) {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 9, weight: .bold))
+                    Text("已锁定")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .foregroundStyle(Color.white)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(Color.black.opacity(0.62)))
+                .position(x: r.midX, y: max(r.minY - 14, 96))
+            }
+        }
+        .allowsHitTesting(false)
+        .ignoresSafeArea()
+    }
+}
+
+private struct SpatialOrbit360Ring: View {
+    let sectors: [Bool]
+    let angleDegrees: Double
+    let preferredDirectionSign: Double
+
+    private let coveredColor = Color.white.opacity(0.95)
+    private let uncoveredColor = Color.white.opacity(0.2)
+    private let haloColor = Color.black.opacity(0.65)
+
+    var body: some View {
+        Canvas { context, size in
+            let side = min(size.width, size.height)
+            let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
+            let radius = (side - 8) * 0.5
+            let arcStyle = StrokeStyle(lineWidth: 3.4, lineCap: .butt, lineJoin: .round)
+
+            for s in 0..<24 {
+                let covered = s < sectors.count ? sectors[s] : false
+                let segColor = covered ? coveredColor : uncoveredColor
+                let startDeg = Double(s) * 15.0 - 90.0 + 1.4
+                let endDeg = Double(s + 1) * 15.0 - 90.0 - 1.4
+                var arc = Path()
+                arc.addArc(
+                    center: center,
+                    radius: radius,
+                    startAngle: Angle.degrees(startDeg),
+                    endAngle: Angle.degrees(endDeg),
+                    clockwise: false
+                )
+                context.stroke(arc, with: .color(segColor), style: arcStyle)
+            }
+
+            let dir = preferredDirectionSign >= 0 ? 1.0 : -1.0
+            let a = (angleDegrees - 90.0) * Double.pi / 180.0
+            let dotX = Double(center.x) + cos(a) * Double(radius)
+            let dotY = Double(center.y) + sin(a) * Double(radius)
+            context.fill(
+                Path(ellipseIn: CGRect(x: CGFloat(dotX - 5.6), y: CGFloat(dotY - 5.6), width: 11.2, height: 11.2)),
+                with: .color(haloColor)
+            )
+            context.fill(
+                Path(ellipseIn: CGRect(x: CGFloat(dotX - 3.6), y: CGFloat(dotY - 3.6), width: 7.2, height: 7.2)),
+                with: .color(coveredColor)
+            )
+
+            let arrowA = (angleDegrees - 90.0 + dir * 27.0) * Double.pi / 180.0
+            let ax = Double(center.x) + cos(arrowA) * Double(radius)
+            let ay = Double(center.y) + sin(arrowA) * Double(radius)
+            let tx = -sin(arrowA) * dir
+            let ty = cos(arrowA) * dir
+            let nx = cos(arrowA)
+            let ny = sin(arrowA)
+            var tri = Path()
+            tri.move(to: CGPoint(x: CGFloat(ax + tx * 5.5), y: CGFloat(ay + ty * 5.5)))
+            tri.addLine(to: CGPoint(x: CGFloat(ax - tx * 3.0 + nx * 3.6), y: CGFloat(ay - ty * 3.0 + ny * 3.6)))
+            tri.addLine(to: CGPoint(x: CGFloat(ax - tx * 3.0 - nx * 3.6), y: CGFloat(ay - ty * 3.0 - ny * 3.6)))
+            tri.closeSubpath()
+            context.fill(tri, with: .color(coveredColor))
+        }
     }
 }
