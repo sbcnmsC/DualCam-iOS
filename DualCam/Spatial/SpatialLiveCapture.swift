@@ -275,12 +275,18 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
     }
 
     func centerObjectLockToReticle() {
+        // SpatialSelfCheck v61: full clean re-lock (clear old bottom cutoff and immediate visual stale lock).
         captureQueue.async {
             self.isUserPinnedObject = false
             self.objectSeedUV = CGPoint(x: 0.5, y: 0.5)
             self.focusTargetWorldPosition = nil
+            self.lockedObjectBottomY = -10_000
+            self.pendingTapLockUV = nil
             self.isObjectLockFrozen = false
         }
+        isObjectLocked = false
+        objectScreenRect = .zero
+        solidBackgroundCutout = []
     }
 
     func retrySessionConnection() {
@@ -610,10 +616,6 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
             processObjectLock(frame: frame, depthData: frameDepthData)
         }
 
-        let forward = frame.camera.transform.columns.2
-        let rawHeading = atan2(Double(-forward.x), Double(-forward.z)) * 180 / .pi
-        let normalizedHeading = (rawHeading.truncatingRemainder(dividingBy: 360) + 360)
-            .truncatingRemainder(dividingBy: 360)
         let (camPos, camFwd) = SpatialOrbitGuide.cameraPositionAndForward(frame)
         let anchor = focusTargetWorldPosition ?? orbitAnchor ?? (camPos + camFwd * 0.85)
         let qualityScale = maximumFrames >= 72 ? 0.9 : 1.0
@@ -625,15 +627,10 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
         )
 
         // GlobalPerf v48: idle screens no longer push 6+ @Published updates 13x/sec to main.
-        // Values are written on main only when meaningfully changed, cutting ARView-host SwiftUI diffs.
+        // SpatialSelfCheck v61: retired point-cloud strip & compass no longer compute or publish on main.
         let activeCapture = isCapturingOnQueue
-        let shouldPublishOrbit = frame.timestamp - lastOrbitPublishTimestamp >= (activeCapture ? 0.12 : 0.2)
-        let cloudInterval: TimeInterval = activeCapture ? 0.2 : 0.45
-        let shouldPublishCloud = frame.timestamp - lastCloudPublishTimestamp >= cloudInterval
-        let nextCloud: [SIMD3<Float>]? = shouldPublishCloud ? makeProjectedCloud(frame: frame, anchor: anchor) : nil
-        if shouldPublishCloud { lastCloudPublishTimestamp = frame.timestamp }
-        if shouldPublishOrbit { lastOrbitPublishTimestamp = frame.timestamp }
-        if shouldPublishOrbit || nextCloud != nil {
+        if frame.timestamp - lastOrbitPublishTimestamp >= (activeCapture ? 0.12 : 0.2) {
+            lastOrbitPublishTimestamp = frame.timestamp
             let sectors = orbitGuide.sectorCovered
             let bands = orbitGuide.bandCoverage
             let coverage = orbitGuide.coverageFraction
@@ -643,23 +640,15 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
             let normalizedOrbitAngle = rawAzimuth >= 0 ? rawAzimuth : rawAzimuth + 360.0
             let preferredDirSign = orbitGuide.orbitDirectionSign
             DispatchQueue.main.async {
-                if shouldPublishOrbit {
-                    if abs(self.headingDegrees - normalizedHeading) >= 0.5 { self.headingDegrees = normalizedHeading }
-                    if self.orbitSectors != sectors { self.orbitSectors = sectors }
-                    if self.orbitBands.count != bands.count || zip(self.orbitBands, bands).contains(where: { abs($0.0 - $0.1) > 0.01 }) {
-                        self.orbitBands = bands
-                    }
-                    if abs(self.orbitCoverage - coverage) >= 0.005 { self.orbitCoverage = coverage }
-                    if self.orbitSectorIndex != sectorIndex { self.orbitSectorIndex = sectorIndex }
-                    if abs(self.orbitIndicatorAngle - normalizedOrbitAngle) >= 0.5 { self.orbitIndicatorAngle = normalizedOrbitAngle }
-                    if self.orbitPreferredDirectionSign != preferredDirSign { self.orbitPreferredDirectionSign = preferredDirSign }
-                    if self.guidanceHint != hint { self.guidanceHint = hint }
+                if self.orbitSectors != sectors { self.orbitSectors = sectors }
+                if self.orbitBands.count != bands.count || zip(self.orbitBands, bands).contains(where: { abs($0.0 - $0.1) > 0.01 }) {
+                    self.orbitBands = bands
                 }
-                if let cloud = nextCloud, !cloud.isEmpty || !self.cloudPoints.isEmpty {
-                    let sameCloud = self.cloudPoints.count == cloud.count
-                        && zip(self.cloudPoints, cloud).allSatisfy { simd_distance($0, $1) < 0.004 }
-                    if !sameCloud { self.cloudPoints = cloud }
-                }
+                if abs(self.orbitCoverage - coverage) >= 0.005 { self.orbitCoverage = coverage }
+                if self.orbitSectorIndex != sectorIndex { self.orbitSectorIndex = sectorIndex }
+                if abs(self.orbitIndicatorAngle - normalizedOrbitAngle) >= 0.5 { self.orbitIndicatorAngle = normalizedOrbitAngle }
+                if self.orbitPreferredDirectionSign != preferredDirSign { self.orbitPreferredDirectionSign = preferredDirSign }
+                if self.guidanceHint != hint { self.guidanceHint = hint }
             }
         }
 
@@ -3164,9 +3153,8 @@ private struct SpatialRotatingScanSphere: View {
             let rawCX: CGFloat = wrapLocked ? (normalizedRect.minX + normalizedRect.width * 0.5) * viewSize.width : viewSize.width * 0.5
             let rawCY: CGFloat = wrapLocked ? (normalizedRect.minY + normalizedRect.height * 0.5) * viewSize.height : viewSize.height * 0.43
 
-            let margin: CGFloat = 22
-            let minCX = desiredR * 1.25 + margin
-            let maxCX = max(minCX, viewSize.width - desiredR * 1.25 - margin)
+            let minCX = desiredR * 1.25 + 22
+            let maxCX = max(minCX, viewSize.width - desiredR * 1.25 - 22)
             let cx = min(max(rawCX, min(minCX, viewSize.width * 0.5)), maxCX)
             let minCY = desiredR * 1.25 + 170
             let maxCY = max(minCY, viewSize.height - desiredR * 1.25 - 218)
@@ -3182,8 +3170,10 @@ private struct SpatialRotatingScanSphere: View {
             Canvas { context, size in
                 let centerPoint = center
                 let radius = min(desiredR, max(44, min(size.width * 0.42, size.height * 0.27)))
+                let wireTrig = Self.makeTrig(yaw: yaw, pitch: pitch, roll: roll)
+                let orbitTrig = Self.makeTrig(yaw: 0, pitch: pitch, roll: roll)
 
-                // 1) Soft inner volumetric glow (glass orb body).
+                // 1) Soft volumetric glass orb halo.
                 let haloRect = CGRect(
                     x: centerPoint.x - radius * 1.05,
                     y: centerPoint.y - radius * 1.05,
@@ -3200,11 +3190,10 @@ private struct SpatialRotatingScanSphere: View {
                     )
                 )
 
-                // 2) Sphere latitude & longitude wireframe (batched into 2 continuous-run paths).
+                // 2) Sphere wireframe (precomputed trig, continuous subpaths).
                 var frontWire = Path()
                 var backWire = Path()
-                let latDegrees: [Double] = [-60, -30, 0, 30, 60]
-                for latDeg in latDegrees {
+                for latDeg in [-60.0, -30.0, 0.0, 30.0, 60.0] {
                     let lat = latDeg * Double.pi / 180.0
                     var ring: [(Double, Double, Double)] = []
                     ring.reserveCapacity(49)
@@ -3212,16 +3201,7 @@ private struct SpatialRotatingScanSphere: View {
                         let phi = Double(i) / 48.0 * 2.0 * Double.pi
                         ring.append((cos(lat) * cos(phi), sin(lat), cos(lat) * sin(phi)))
                     }
-                    appendHemisphereRuns(
-                        ring: ring,
-                        radius: radius,
-                        center: centerPoint,
-                        yaw: yaw,
-                        pitch: pitch,
-                        roll: roll,
-                        intoFront: &frontWire,
-                        intoBack: &backWire
-                    )
+                    appendRuns(ring: ring, radius: radius, center: centerPoint, trig: wireTrig, front: &frontWire, back: &backWire)
                 }
 
                 for k in 0..<12 {
@@ -3229,25 +3209,15 @@ private struct SpatialRotatingScanSphere: View {
                     var ring: [(Double, Double, Double)] = []
                     ring.reserveCapacity(49)
                     for i in 0...48 {
-                        let psi = Double(i) / 48.0 * 2.0 * Double.pi
-                        ring.append((cos(psi) * cos(lon), sin(psi), cos(psi) * sin(lon)))
+                        let angle = Double(i) / 48.0 * 2.0 * Double.pi
+                        ring.append((cos(angle) * cos(lon), sin(angle), cos(angle) * sin(lon)))
                     }
-                    appendHemisphereRuns(
-                        ring: ring,
-                        radius: radius,
-                        center: centerPoint,
-                        yaw: yaw,
-                        pitch: pitch,
-                        roll: roll,
-                        intoFront: &frontWire,
-                        intoBack: &backWire
-                    )
+                    appendRuns(ring: ring, radius: radius, center: centerPoint, trig: wireTrig, front: &frontWire, back: &backWire)
                 }
 
                 context.stroke(backWire, with: .color(Color.white.opacity(0.13)), style: StrokeStyle(lineWidth: 0.75, lineCap: .round))
                 context.stroke(frontWire, with: .color(Color.white.opacity(0.34)), style: StrokeStyle(lineWidth: 0.95, lineCap: .round))
 
-                // Outer contour hairline.
                 context.stroke(
                     Path(ellipseIn: CGRect(
                         x: centerPoint.x - radius,
@@ -3256,10 +3226,10 @@ private struct SpatialRotatingScanSphere: View {
                         height: radius * 2
                     )),
                     with: .color(Color.white.opacity(0.20)),
-                    style: StrokeStyle(lineWidth: 0.8)
+                    lineWidth: 0.8
                 )
 
-                // 3) Active scan sweep meridians (3 trailing luminous meridians rotating around Y).
+                // 3) Active scan sweep meridians.
                 if isCapturing {
                     var sweepMain = Path()
                     var sweepMid = Path()
@@ -3274,16 +3244,7 @@ private struct SpatialRotatingScanSphere: View {
                         }
                         var f = Path()
                         var b = Path()
-                        appendHemisphereRuns(
-                            ring: ring,
-                            radius: radius,
-                            center: centerPoint,
-                            yaw: 0,
-                            pitch: pitch,
-                            roll: roll,
-                            intoFront: &f,
-                            intoBack: &b
-                        )
+                        appendRuns(ring: ring, radius: radius, center: centerPoint, trig: orbitTrig, front: &f, back: &b)
                         if offset == 0 { sweepMain = f }
                         else if offset < -0.2 { sweepSoft = f }
                         else { sweepMid = f }
@@ -3293,7 +3254,8 @@ private struct SpatialRotatingScanSphere: View {
                     context.stroke(sweepMain, with: .color(Color.white.opacity(0.82)), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
                 }
 
-                // 4) 360-degree orbital coverage ring in sphere equatorial plane (radius 1.24 R).
+                // 4) 360-degree orbit ring: azimuth atan2(x, z) convention (0 deg = +Z front, 90 deg = +X right).
+                // SpatialSelfCheck v61: sector arc, bead and chevron all use (sin a, 0, cos a) so they align 1:1.
                 let orbitR = radius * 1.24
                 var coveredPath = Path()
                 var uncoveredPath = Path()
@@ -3306,18 +3268,7 @@ private struct SpatialRotatingScanSphere: View {
                     var sub = Path()
                     for j in 0...6 {
                         let a = a0 + (a1 - a0) * Double(j) / 6.0
-                        let p = Self.rotated(
-                            x: cos(a),
-                            y: 0,
-                            z: sin(a),
-                            yaw: 0,
-                            pitch: pitch,
-                            roll: roll
-                        )
-                        let pt = CGPoint(
-                            x: centerPoint.x + CGFloat(p.x) * orbitR,
-                            y: centerPoint.y - CGFloat(p.y) * orbitR
-                        )
+                        let pt = Self.orbitPoint(a, radius: orbitR, center: centerPoint, trig: orbitTrig)
                         if j == 0 { sub.move(to: pt) } else { sub.addLine(to: pt) }
                     }
                     if covered { coveredPath.addPath(sub) } else { uncoveredPath.addPath(sub) }
@@ -3326,10 +3277,9 @@ private struct SpatialRotatingScanSphere: View {
                 context.stroke(coveredPath, with: .color(Color.white.opacity(0.16)), style: StrokeStyle(lineWidth: 7, lineCap: .round))
                 context.stroke(coveredPath, with: .color(Color.white.opacity(0.96)), style: StrokeStyle(lineWidth: 3.0, lineCap: .round))
 
-                // Current camera position bead on orbit ring.
-                let camAngle = angleDegrees * Double.pi / 180.0
-                let cp = Self.rotated(x: cos(camAngle), y: 0, z: sin(camAngle), yaw: 0, pitch: pitch, roll: roll)
-                let beadPoint = CGPoint(x: centerPoint.x + CGFloat(cp.x) * orbitR, y: centerPoint.y - CGFloat(cp.y) * orbitR)
+                // Current camera azimuth bead.
+                let camAngle = min(max(angleDegrees, 0), 360) * Double.pi / 180.0
+                let beadPoint = Self.orbitPoint(camAngle, radius: orbitR, center: centerPoint, trig: orbitTrig)
                 context.fill(
                     Path(ellipseIn: CGRect(x: beadPoint.x - 7.5, y: beadPoint.y - 7.5, width: 15, height: 15)),
                     with: .color(Color.white.opacity(0.26))
@@ -3339,17 +3289,31 @@ private struct SpatialRotatingScanSphere: View {
                     with: .color(Color.white)
                 )
 
-                // Direction chevron ahead of bead along preferred orbit direction.
+                // Direction tail + small chevron tip along orbitDirectionSign (sign of delta azimuth).
                 let dirSign: Double = preferredDirectionSign >= 0 ? 1 : -1
-                var arrowPath = Path()
-                let spanA: Double = 0.10 * dirSign
-                for j in 0...5 {
-                    let a = camAngle + Double(j) / 5.0 * spanA + 0.14 * dirSign
-                    let p = Self.rotated(x: cos(a), y: 0, z: sin(a), yaw: 0, pitch: pitch, roll: roll)
-                    let pt = CGPoint(x: centerPoint.x + CGFloat(p.x) * orbitR, y: centerPoint.y - CGFloat(p.y) * orbitR)
-                    if j == 0 { arrowPath.move(to: pt) } else { arrowPath.addLine(to: pt) }
+                let startA = camAngle + 0.13 * dirSign
+                let endA = camAngle + 0.30 * dirSign
+                var tail = Path()
+                for j in 0...4 {
+                    let a = startA + (endA - startA) * Double(j) / 4.0
+                    let pt = Self.orbitPoint(a, radius: orbitR, center: centerPoint, trig: orbitTrig)
+                    if j == 0 { tail.move(to: pt) } else { tail.addLine(to: pt) }
                 }
-                context.stroke(arrowPath, with: .color(Color.white.opacity(0.85)), style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
+                context.stroke(tail, with: .color(Color.white.opacity(0.72)), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+
+                let tip = Self.orbitPoint(endA, radius: orbitR, center: centerPoint, trig: orbitTrig)
+                let prev = Self.orbitPoint(endA - 0.04 * dirSign, radius: orbitR, center: centerPoint, trig: orbitTrig)
+                let tx = tip.x - prev.x
+                let ty = tip.y - prev.y
+                let tLen = max((tx * tx + ty * ty).squareRoot(), 0.5)
+                let ux = tx / tLen
+                let uy = ty / tLen
+                let wing: CGFloat = 5.2
+                var chevron = Path()
+                chevron.move(to: CGPoint(x: tip.x - ux * wing - uy * wing * 0.7, y: tip.y - uy * wing + ux * wing * 0.7))
+                chevron.addLine(to: tip)
+                chevron.addLine(to: CGPoint(x: tip.x - ux * wing + uy * wing * 0.7, y: tip.y - uy * wing - ux * wing * 0.7))
+                context.stroke(chevron, with: .color(Color.white.opacity(0.9)), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
             }
             .frame(width: viewSize.width, height: viewSize.height)
             .allowsHitTesting(false)
@@ -3359,47 +3323,54 @@ private struct SpatialRotatingScanSphere: View {
         .accessibilityValue("\(Int((min(max(coverage, 0), 1) * 100).rounded()))%")
     }
 
-    private static func rotated(
-        x: Double,
-        y: Double,
-        z: Double,
-        yaw: Double,
-        pitch: Double,
-        roll: Double
+    private static func makeTrig(yaw: Double, pitch: Double, roll: Double) -> (Double, Double, Double, Double, Double, Double) {
+        (cos(yaw), sin(yaw), cos(pitch), sin(pitch), cos(roll), sin(roll))
+    }
+
+    private static func applyTrig(
+        _ x: Double,
+        _ y: Double,
+        _ z: Double,
+        _ t: (Double, Double, Double, Double, Double, Double)
     ) -> (x: Double, y: Double, z: Double) {
-        let x1 = x * cos(yaw) + z * sin(yaw)
+        let x1 = x * t.0 + z * t.1
         let y1 = y
-        let z1 = -x * sin(yaw) + z * cos(yaw)
-
-        let x2 = x1
-        let y2 = y1 * cos(pitch) - z1 * sin(pitch)
-        let z2 = y1 * sin(pitch) + z1 * cos(pitch)
-
-        let x3 = x2 * cos(roll) - y2 * sin(roll)
-        let y3 = x2 * sin(roll) + y2 * cos(roll)
+        let z1 = -x * t.1 + z * t.0
+        let y2 = y1 * t.2 - z1 * t.3
+        let z2 = y1 * t.3 + z1 * t.2
+        let x3 = x1 * t.4 - y2 * t.5
+        let y3 = x1 * t.5 + y2 * t.4
         return (x3, y3, z2)
     }
 
-    private func appendHemisphereRuns(
+    private static func orbitPoint(
+        _ a: Double,
+        radius: CGFloat,
+        center: CGPoint,
+        trig: (Double, Double, Double, Double, Double, Double)
+    ) -> CGPoint {
+        // atan2(x, z) azimuth: x = sin(a), z = cos(a).
+        let p = applyTrig(sin(a), 0, cos(a), trig)
+        return CGPoint(x: center.x + CGFloat(p.x) * radius, y: center.y - CGFloat(p.y) * radius)
+    }
+
+    private func appendRuns(
         ring: [(Double, Double, Double)],
         radius: CGFloat,
         center: CGPoint,
-        yaw: Double,
-        pitch: Double,
-        roll: Double,
-        intoFront front: inout Path,
-        intoBack back: inout Path
+        trig: (Double, Double, Double, Double, Double, Double),
+        front: inout Path,
+        back: inout Path
     ) {
         guard ring.count >= 2 else { return }
         var openFront = false
         var openBack = false
         for i in 0..<(ring.count - 1) {
-            let a = Self.rotated(x: ring[i].0, y: ring[i].1, z: ring[i].2, yaw: yaw, pitch: pitch, roll: roll)
-            let b = Self.rotated(x: ring[i + 1].0, y: ring[i + 1].1, z: ring[i + 1].2, yaw: yaw, pitch: pitch, roll: roll)
+            let a = Self.applyTrig(ring[i].0, ring[i].1, ring[i].2, trig)
+            let b = Self.applyTrig(ring[i + 1].0, ring[i + 1].1, ring[i + 1].2, trig)
             let pa = CGPoint(x: center.x + CGFloat(a.x) * radius, y: center.y - CGFloat(a.y) * radius)
             let pb = CGPoint(x: center.x + CGFloat(b.x) * radius, y: center.y - CGFloat(b.y) * radius)
 
-            // Front subpath
             if a.z >= 0, b.z >= 0 {
                 if !openFront {
                     front.move(to: pa)
@@ -3409,7 +3380,7 @@ private struct SpatialRotatingScanSphere: View {
             } else {
                 openFront = false
             }
-            // Back subpath
+
             if a.z < 0, b.z < 0 {
                 if !openBack {
                     back.move(to: pa)

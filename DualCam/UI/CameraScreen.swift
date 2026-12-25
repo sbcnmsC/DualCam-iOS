@@ -2816,11 +2816,10 @@ struct ZoomChips: View {
             activeDetent = nil
         }
 
-        liveTargetLinear = target
-        if abs(target - lastSentLinear) >= 0.004 {
-            cam.setLinearZoomLive(slot: 0, linearValue: target)
-            lastSentLinear = target
-        }
+        // LinearZoomSelfCheck v61: bubble/chip always display exact rendered linear value.
+        let applied = cam.setLinearZoomLive(slot: 0, linearValue: target)
+        liveTargetLinear = applied
+        lastSentLinear = applied
         dragStretch = min(travel * 0.06, 8)
     }
 
