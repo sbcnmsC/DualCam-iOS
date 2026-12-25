@@ -149,13 +149,11 @@ struct ToolPanel: View {
             portraitHeader
 
             if tab == .home {
-                ScrollView(.vertical, showsIndicators: false) {
-                    gridContent
-                        .frame(maxWidth: .infinity)
-                }
-                .scrollIndicators(.hidden)
-                .scrollBounceBehavior(.never)
-                .frame(maxHeight: 278)
+                // SmoothPull v43: hub grid natural height is 282pt; nesting it in a 278pt
+                // ScrollView forced 4pt of permanent rubber-band bounce on every micro drag.
+                // Render it directly with no inner scroll view so panel pull is the only mover.
+                gridContent
+                    .frame(maxWidth: .infinity)
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
                     selectedContent
@@ -165,7 +163,7 @@ struct ToolPanel: View {
                 }
                 .id(tab.id)
                 .scrollIndicators(.hidden)
-                .scrollBounceBehavior(.never)
+                .scrollBounceBehavior(.basedOnSize)
                 .frame(maxHeight: 300)
             }
         }
@@ -290,6 +288,7 @@ struct ToolPanel: View {
 
 // HardwareLimit v38: smooth pull container
 // SmoothPull v42: pixel-aligned single-state pull without gesture-state race
+// IQFix v43: remove inner scroll bounce and fix concurrency
 /// Isolates pull-to-dismiss offset from ToolPanel's view tree: dragging updates only this
 /// wrapper's rigid transform and never re-evaluates ToolPanel, its hub grid, sliders or
 /// context menus. Physical-pixel alignment keeps Liquid Glass rims/refraction from shimmering

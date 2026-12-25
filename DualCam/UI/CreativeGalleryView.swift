@@ -1267,14 +1267,14 @@ private struct GalleryPhotoDetailView: View {
         exifText = info.1
     }
 
-    private static func numericValue(_ any: Any?) -> Double? {
+    private nonisolated static func numericValue(_ any: Any?) -> Double? {
         if let n = any as? NSNumber { return n.doubleValue }
         if let d = any as? Double { return d }
         if let i = any as? Int { return Double(i) }
         return nil
     }
 
-    private static func capsuleInfo(for url: URL) -> (String, String) {
+    private nonisolated static func capsuleInfo(for url: URL) -> (String, String) {
         var dateString = ""
         if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
            let modDate = attrs[.modificationDate] as? Date {
