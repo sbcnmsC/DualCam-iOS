@@ -99,5 +99,8 @@ def main():
 
     apply_cached("p60_*.b64", os.path.join(ROOT, "DualCam", "Spatial", "SpatialLiveCapture.swift"), "SingleObjectOrb v60:", "60_spatial_rotating_sphere_single_object")
 
+
+    apply_cached("p61_*.b64", os.path.join(ROOT, "DualCam", "Spatial", "SpatialLiveCapture.swift"), "SpatialSelfCheck v61:", "61_selfcheck_fixes")
+
 if __name__ == "__main__":
     main()
