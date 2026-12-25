@@ -608,7 +608,9 @@ final class CameraManager: NSObject, ObservableObject {
 
         // HardwareLimit v36: only hardwareCost is a hard ISP limit; systemPressureCost briefly
         // exceeds 1.0 right after commit and used to drop 4K down to 1080p/720p at launch.
-        let chosenShortEdgeNow = devices[0]?.activeFormat.map {
+        let chosenFormatNow = devices[0]?.activeFormat ?? devices[1]?.activeFormat
+        // LaunchPerf v47: optional-chain activeFormat map fix
+        let chosenShortEdgeNow = chosenFormatNow.map {
             let d = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
             return Int(min(d.width, d.height))
         } ?? height
