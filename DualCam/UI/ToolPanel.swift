@@ -294,10 +294,18 @@ struct ToolPanel: View {
 /// context menus. Physical-pixel alignment keeps Liquid Glass rims/refraction from shimmering
 /// at fractional offsets, and a single state owner eliminates the @GestureState / onChange
 /// double-spring race that shook the bar on tiny drags.
+private enum PanelPullSpace {
+    /// Fixed coordinate space owned by CameraScreen's canvas ZStack. Drag translation is read here
+    /// instead of `.local` so moving the panel with `.offset` never feeds back into the gesture.
+    static let name = "cameraCanvasSpace"
+}
+
 private final class PanelPullDragFlags {
     var strip = false
     var header = false
     var width: CGFloat = 0
+    var originX: CGFloat = 0
+    var originY: CGFloat = 0
 }
 
 struct PanelPullContainer<Content: View>: View {
@@ -361,7 +369,7 @@ struct PanelPullContainer<Content: View>: View {
     }
 
     private var stripGesture: some Gesture {
-        DragGesture(minimumDistance: 0, coordinateSpace: .local)
+        DragGesture(minimumDistance: 0, coordinateSpace: .named(PanelPullSpace.name))
             .onChanged { value in
                 pullFlags.strip = true
                 pullFlags.header = false
@@ -377,10 +385,13 @@ struct PanelPullContainer<Content: View>: View {
     /// Dragging the title band (between the 28pt grabber and the grid) also moves the panel,
     /// while taps on Back / Close buttons still pass through (`minimumDistance: 8` and `simultaneous`).
     private var headerGesture: some Gesture {
-        DragGesture(minimumDistance: 8, coordinateSpace: .local)
+        // PullTracking v54: read translation from the fixed named canvas space. Reading `.local`
+        // while the panel itself is being `.offset` moved the coordinate space with the finger,
+        // so every rendered frame fed a stale translation back into the next one (drag jitter).
+        DragGesture(minimumDistance: 8, coordinateSpace: .named(PanelPullSpace.name))
             .onChanged { value in
-                let y = value.startLocation.y
-                let x = value.startLocation.x
+                let y = value.startLocation.y - pullFlags.originY
+                let x = value.startLocation.x - pullFlags.originX
                 let w = pullFlags.width > 0 ? pullFlags.width : 360
                 // GlobalPerf v48: exclude the 64pt left/right button zones (< and x) so a tiny finger
                 // slip on a button never drags the glass panel, and require clear vertical intent.
@@ -418,9 +429,22 @@ struct PanelPullContainer<Content: View>: View {
             .offset(y: pullOffset)
             .background {
                 GeometryReader { geo in
+                    let frame = geo.frame(in: .named(PanelPullSpace.name))
                     Color.clear
-                        .onAppear { pullFlags.width = geo.size.width }
-                        .onChange(of: geo.size.width) { _, w in pullFlags.width = w }
+                        .onAppear {
+                            pullFlags.width = frame.width
+                            pullFlags.originX = frame.minX
+                            pullFlags.originY = frame.minY
+                        }
+                        .onChange(of: frame) { _, newFrame in
+                            pullFlags.width = newFrame.width
+                            // Keep the resting origin fresh (rotation / size changes) but never
+                            // overwrite it with a mid-drag offset value.
+                            if !pullFlags.strip && !pullFlags.header {
+                                pullFlags.originX = newFrame.minX
+                                pullFlags.originY = newFrame.minY
+                            }
+                        }
                 }
                 .allowsHitTesting(false)
             }

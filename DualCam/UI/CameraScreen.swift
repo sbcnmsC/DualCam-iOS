@@ -43,7 +43,6 @@ struct CameraScreen: View {
     @State private var timerDraft = 5
     @State private var bottomBarHeight: CGFloat = 222
     @State private var zoomControlBottom: CGFloat = 0
-    @State private var zoomControlTop: CGFloat = 0
     @State private var shutterButtonTop: CGFloat = 0
     @State private var currentOrientation: UIInterfaceOrientation = .portrait
     @State private var showNightAssistControls = false
@@ -448,35 +447,10 @@ struct CameraScreen: View {
 
                     Spacer(minLength: 0)
 
-                    BottomBar(
-                        showPanel: showPanelBinding,
-                        panelTab: panelTabBinding,
-                        onAlbumTap: { showCreativeGallery = true },
-                        onAlbumSwipeUp: { showCreativeGallery = true },
-                        bottomDockPadding: max(insets.bottom + 44, 80),
-                        isLandscape: false,
-                        iconRotationDegrees: iconRotationDegrees,
-                        onParamsButtonTap: {
-                            if showPanel {
-                                closePanel()
-                            } else {
-                                openPanelHub()
-                            }
-                        }
-                    )
-                }
-                .frame(width: controlCanvasWidth)
-                .frame(maxHeight: .infinity, alignment: .top)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .zIndex(5)
-
-                // Portrait control center floats in a dedicated bottom-anchored layer above the measured
-                // zoom row, so opening/closing/dragging never shifts BottomBar or overlaps zoom glass.
-                if showPanel && !isParameterPanelLandscape {
-                    let measuredZoomTop = zoomControlTop > 100 ? zoomControlTop : (canvasSize.height - 180)
-                    let panelBottomClearance = max(canvasSize.height - measuredZoomTop + 12, 0)
-                    VStack(spacing: 0) {
-                        Spacer(minLength: 0)
+                    // PanelDock v54: the control center lives in the same VStack as TopBar/BottomBar.
+                    // Inserting it only shrinks the flexible Spacer, so BottomBar never shifts and the
+                    // panel always rests 12pt above the zoom capsule with zero coordinate measurement.
+                    if showPanel && !isParameterPanelLandscape {
                         PanelPullContainer(
                             onDismiss: {
                                 closePanel()
@@ -504,13 +478,32 @@ struct CameraScreen: View {
                                 }
                             )
                         }
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .zIndex(2)
                     }
-                    .padding(.bottom, panelBottomClearance)
-                    .frame(width: canvasSize.width, height: canvasSize.height, alignment: .bottom)
-                    .offset(x: canvasOffset.width, y: canvasOffset.height)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .zIndex(6)
+
+                    BottomBar(
+                        showPanel: showPanelBinding,
+                        panelTab: panelTabBinding,
+                        onAlbumTap: { showCreativeGallery = true },
+                        onAlbumSwipeUp: { showCreativeGallery = true },
+                        bottomDockPadding: max(insets.bottom + 44, 80),
+                        isLandscape: false,
+                        iconRotationDegrees: iconRotationDegrees,
+                        onParamsButtonTap: {
+                            if showPanel {
+                                closePanel()
+                            } else {
+                                openPanelHub()
+                            }
+                        }
+                    )
                 }
+                .frame(width: controlCanvasWidth)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .zIndex(5)
+
 
                 // When the device is physically landscape, render a real landscape-sized
                 // parameter canvas and rotate that panel as one unit. The camera interface and
@@ -657,6 +650,7 @@ struct CameraScreen: View {
                     .zIndex(290)
                 }
             }
+            .coordinateSpace(.named("cameraCanvasSpace"))
             .animation(.spring(response: 0.36, dampingFraction: 0.88), value: isParameterPanelLandscape)
             .onAppear {
                 wirelessSession.configure(cameraManager: cam)
@@ -691,10 +685,6 @@ struct CameraScreen: View {
             .onPreferenceChange(CameraZoomBottomPreferenceKey.self) { bottom in
                 guard bottom > 0, abs(zoomControlBottom - bottom) > 0.5 else { return }
                 zoomControlBottom = bottom
-            }
-            .onPreferenceChange(CameraZoomTopPreferenceKey.self) { top in
-                guard top > 0, abs(zoomControlTop - top) > 0.5 else { return }
-                zoomControlTop = top
             }
             .onPreferenceChange(CameraShutterTopPreferenceKey.self) { top in
                 guard top > 0, abs(shutterButtonTop - top) > 0.5 else { return }
@@ -2312,13 +2302,6 @@ private struct CameraZoomBottomPreferenceKey: PreferenceKey {
     }
 }
 
-private struct CameraZoomTopPreferenceKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
-    }
-}
-
 private struct CameraShutterTopPreferenceKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
@@ -2361,10 +2344,6 @@ struct BottomBar: View {
                 .preference(
                     key: CameraZoomBottomPreferenceKey.self,
                     value: proxy.frame(in: .global).maxY
-                )
-                .preference(
-                    key: CameraZoomTopPreferenceKey.self,
-                    value: proxy.frame(in: .global).minY
                 )
         })
     }

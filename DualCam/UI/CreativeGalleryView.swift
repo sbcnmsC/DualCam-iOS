@@ -8,6 +8,7 @@ import UIKit
 // SpatialGalleryLink v39: unified native camera gallery (photos, videos, 3D) with pure clear Liquid Glass.
 // GalleryMarquee v42: marquee selection, EXIF info capsule and frame-region crop in clear Liquid Glass
 // GalleryFlow v45: frameless long-press slide-select, finger-following delete, non-blocking cached thumbnails
+// GalleryDelete v54: bottom liquid-glass delete confirm, additive slide-select and dock-to-delete drop zone
 
 private enum CreativeAlbumTab: String, CaseIterable {
     case photos = "照片"
@@ -38,10 +39,82 @@ private struct GalleryCellFrameKey: PreferenceKey {
 private final class GalleryFrameStore: ObservableObject {
     var cellFrames: [String: CGRect] = [:]
     var gridFrame: CGRect = .zero
+    var screenSize: CGSize = .zero
     var strokeActive = false
     var strokeVisited: Set<String> = []
-    var strokeSelects = true
     var lastHapticTime: TimeInterval = 0
+}
+
+/// GalleryDelete v54: in-app Liquid Glass confirmation docked above the bottom action bar.
+/// Replaces the system confirmationDialog popover bubble that dropped over the top header/nav.
+private struct GalleryDeleteConfirmCard: View {
+    let title: String
+    let message: String
+    let confirmTitle: String
+    let onCancel: () -> Void
+    let onConfirm: () -> Void
+
+    var body: some View {
+        VStack(spacing: 14) {
+            VStack(spacing: 5) {
+                Text(title)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white)
+                Text(message)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.64))
+                    .multilineTextAlignment(.center)
+            }
+            .padding(.horizontal, 6)
+
+            HStack(spacing: 10) {
+                Button {
+                    HapticFeedback.play(.selection)
+                    onCancel()
+                } label: {
+                    Text("取消")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 46)
+                        .background(Capsule(style: .continuous).fill(Color.white.opacity(0.14)))
+                        .overlay {
+                            Capsule(style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.7)
+                        }
+                        .contentShape(Capsule(style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    HapticFeedback.play(.button)
+                    onConfirm()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "trash")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text(confirmTitle)
+                            .font(.system(size: 15, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 46)
+                    .background(Capsule(style: .continuous).fill(Color(red: 1.0, green: 0.24, blue: 0.20)))
+                    .contentShape(Capsule(style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 18)
+        .padding(.bottom, 14)
+        .frame(maxWidth: 330)
+        .background {
+            RoundedRectangle(cornerRadius: 30, style: .continuous)
+                .fill(Color.black.opacity(0.42))
+        }
+        .liquidGlassCard(cornerRadius: 30, prominence: 1.25)
+    }
 }
 
 /// Thread-safe cache of file modification dates and paired Live Photo flags (kept across gallery opens).
@@ -104,6 +177,7 @@ struct CreativeGalleryView: View {
     @State private var strokeLastPoint: CGPoint = .zero
     @State private var strokeDropOnDelete = false
     @State private var strokeActiveUI = false
+    @GestureState private var strokePressing = false
     @State private var showSelectionShare = false
     @State private var shareItemsSnapshot: [URL] = []
     // LiquidGallery v44: Apple Photos inspired grid with unified pure-clear liquid glass bars
@@ -158,6 +232,33 @@ struct CreativeGalleryView: View {
                     tabPicker
                 }
             }
+
+            if deleteConfirm {
+                Color.black.opacity(0.26)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { dismissDeleteConfirm() }
+                    .transition(.opacity)
+                    .zIndex(20)
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    GalleryDeleteConfirmCard(
+                        title: "删除所选项目？",
+                        message: "将删除 \(selectedPaths.count) 项，删除后无法恢复",
+                        confirmTitle: "删除 \(selectedPaths.count) 项",
+                        onCancel: { dismissDeleteConfirm() },
+                        onConfirm: {
+                            deleteConfirm = false
+                            deleteSelected()
+                        }
+                    )
+                    .padding(.horizontal, 28)
+                    .padding(.bottom, 86)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .zIndex(21)
+            }
         }
         .preferredColorScheme(.dark)
         .statusBarHidden(false)
@@ -167,6 +268,9 @@ struct CreativeGalleryView: View {
         }
         .onChange(of: cam.compositePhotoURLs) { _, _ in rebuildMergedPhotos() }
         .onChange(of: cam.gallerySinglePhotoURLs) { _, _ in rebuildMergedPhotos() }
+        .onChange(of: strokePressing) { _, pressing in
+            if !pressing && frameStore.strokeActive { resetStroke() }
+        }
         .sheet(isPresented: $showSelectionShare) {
             SplatActivitySheet(items: shareItemsSnapshot)
         }
@@ -194,12 +298,6 @@ struct CreativeGalleryView: View {
                 url: spatialLibrary.previewURL(for: scene),
                 onDelete: { spatialLibrary.delete(scene) }
             )
-        }
-        .confirmationDialog("删除所选项目？", isPresented: $deleteConfirm, titleVisibility: .visible) {
-            Button("删除 \(selectedPaths.count) 项", role: .destructive) {
-                deleteSelected()
-            }
-            Button("取消", role: .cancel) {}
         }
         .overlay(alignment: .bottom) {
             if let toastMessage {
@@ -276,6 +374,7 @@ struct CreativeGalleryView: View {
                     withAnimation(.easeOut(duration: 0.2)) {
                         selectionMode.toggle()
                         selectedPaths.removeAll()
+                        deleteConfirm = false
                         resetStroke()
                     }
                 } label: {
@@ -302,6 +401,7 @@ struct CreativeGalleryView: View {
                     tab = item
                     selectionMode = false
                     selectedPaths.removeAll()
+                    deleteConfirm = false
                     resetStroke()
                     if item == .scenes { spatialLibrary.reload() }
                 } label: {
@@ -531,8 +631,7 @@ struct CreativeGalleryView: View {
 
             Button {
                 HapticFeedback.play(.button)
-                guard !selectedPaths.isEmpty else { return }
-                deleteConfirm = true
+                presentDeleteConfirm()
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "trash")
@@ -588,7 +687,36 @@ struct CreativeGalleryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: Frameless long-press slide-select + finger-following delete
+    // MARK: GalleryFlow v54: long-press slide-select + dock-to-delete
+
+    private func presentDeleteConfirm() {
+        guard !selectedPaths.isEmpty, !deleteConfirm else { return }
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+            deleteConfirm = true
+        }
+    }
+
+    private func dismissDeleteConfirm() {
+        guard deleteConfirm else { return }
+        withAnimation(.easeOut(duration: 0.18)) {
+            deleteConfirm = false
+        }
+    }
+
+    /// The bottom ~190pt band is the delete dock: dragging the finger there arms the trash
+    /// capsule and lifting it deletes the stroked selection.
+    private func isInDeleteZone(_ point: CGPoint) -> Bool {
+        let h = frameStore.screenSize.height
+        guard h > 100 else { return false }
+        return point.y >= h - 190
+    }
+
+    private func deleteDockCenter() -> CGPoint {
+        let size = frameStore.screenSize
+        let w = size.width > 10 ? size.width : 402
+        let h = size.height > 100 ? size.height : 874
+        return CGPoint(x: w / 2, y: h - 176)
+    }
 
     private func floatingDeleteCenter(for finger: CGPoint) -> CGPoint {
         let grid = frameStore.gridFrame
@@ -601,36 +729,49 @@ struct CreativeGalleryView: View {
 
     @ViewBuilder
     private var floatingDeleteOverlay: some View {
-        if strokeActiveUI && selectionMode && !selectedPaths.isEmpty {
-            GeometryReader { _ in
-                let center = floatingDeleteCenter(for: strokeLastPoint)
-                HStack(spacing: 7) {
-                    Image(systemName: strokeDropOnDelete ? "trash.fill" : "trash")
-                        .font(.system(size: 14, weight: .semibold))
-                    Text("\(selectedPaths.count)")
-                        .font(.system(size: 14, weight: .bold, design: .monospaced))
-                        .monospacedDigit()
+        GeometryReader { geo in
+            ZStack {
+                if strokeActiveUI && selectionMode && !selectedPaths.isEmpty {
+                    let armed = strokeDropOnDelete
+                    let center = armed ? deleteDockCenter() : floatingDeleteCenter(for: strokeLastPoint)
+                    HStack(spacing: 7) {
+                        Image(systemName: armed ? "trash.fill" : "trash")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text("\(selectedPaths.count)")
+                            .font(.system(size: 14, weight: .bold, design: .monospaced))
+                            .monospacedDigit()
+                    }
+                    .foregroundStyle(armed ? Color.black : Color.white)
+                    .padding(.horizontal, 16)
+                    .frame(height: 44)
+                    .background {
+                        Capsule(style: .continuous)
+                            .fill(armed ? Color.white : Color.clear)
+                    }
+                    .liquidGlassCapsule(prominence: 1)
+                    .scaleEffect(armed ? 1.12 : 1.0)
+                    .animation(.spring(response: 0.24, dampingFraction: 0.78), value: armed)
+                    .position(x: center.x, y: center.y)
                 }
-                .foregroundStyle(strokeDropOnDelete ? Color.black : Color.white)
-                .padding(.horizontal, 16)
-                .frame(height: 44)
-                .background {
-                    Capsule(style: .continuous)
-                        .fill(strokeDropOnDelete ? Color.white : Color.clear)
-                }
-                .liquidGlassCapsule(prominence: 1)
-                .scaleEffect(strokeDropOnDelete ? 1.1 : 1.0)
-                .position(x: center.x, y: center.y)
-                .allowsHitTesting(false)
             }
-            .ignoresSafeArea(.all)
-            .transition(.opacity)
+            .frame(width: geo.size.width, height: geo.size.height)
+            .onAppear {
+                frameStore.screenSize = geo.size
+            }
+            .onChange(of: geo.size) { _, newSize in
+                frameStore.screenSize = newSize
+            }
         }
+        .ignoresSafeArea(.all)
+        .allowsHitTesting(false)
     }
 
     private var slideSelectGesture: some Gesture {
         LongPressGesture(minimumDuration: 0.22, maximumDistance: 14)
             .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
+            .updating($strokePressing) { _, active, _ in
+                active = true
+            }
             .onChanged { value in
                 guard tab != .scenes else { return }
                 switch value {
@@ -646,10 +787,9 @@ struct CreativeGalleryView: View {
                             selectionMode = true
                             selectedPaths.removeAll(keepingCapacity: true)
                         }
-                        let firstPath = initialHits.sorted().first
-                        frameStore.strokeSelects = !(firstPath.map { selectedPaths.contains($0) } ?? false)
                         strokeLastPoint = drag.location
                         strokeDropOnDelete = false
+                        HapticFeedback.play(.selection)
                         withAnimation(.easeOut(duration: 0.12)) { strokeActiveUI = true }
                         if !initialHits.isEmpty {
                             applyStrokeHits(initialHits)
@@ -659,12 +799,14 @@ struct CreativeGalleryView: View {
 
                     let previous = strokeLastPoint
                     strokeLastPoint = drag.location
-                    let pill = floatingDeleteCenter(for: drag.location)
-                    let nearPill = hypot(drag.location.x - pill.x, drag.location.y - pill.y) < 58
-                    if nearPill != strokeDropOnDelete { strokeDropOnDelete = nearPill }
-
-                    // While hovering over the following delete button, keep selection steady for drop-to-delete.
-                    guard !nearPill else { return }
+                    let armed = isInDeleteZone(drag.location)
+                    if armed != strokeDropOnDelete {
+                        strokeDropOnDelete = armed
+                        HapticFeedback.play(.selection)
+                    }
+                    // Over the delete dock: stop extending the selection so lifting deletes
+                    // exactly what was swiped across the grid.
+                    guard !armed else { return }
                     let hits = strokeHits(from: previous, to: drag.location)
                         .subtracting(frameStore.strokeVisited)
                     guard !hits.isEmpty else { return }
@@ -677,19 +819,16 @@ struct CreativeGalleryView: View {
                 resetStroke()
                 if shouldDropDelete {
                     HapticFeedback.play(.button)
-                    deleteConfirm = true
+                    presentDeleteConfirm()
                 }
             }
     }
 
     private func applyStrokeHits(_ hits: Set<String>) {
         frameStore.strokeVisited.formUnion(hits)
-        var next = selectedPaths
-        if frameStore.strokeSelects {
-            next.formUnion(hits)
-        } else {
-            next.subtract(hits)
-        }
+        // Stroke selection is always additive: swiping from any cell (selected or not) keeps
+        // collecting photos so long-press + slide reliably selects everything crossed.
+        let next = selectedPaths.union(hits)
         guard next != selectedPaths else { return }
         let now = Date().timeIntervalSinceReferenceDate
         if now - frameStore.lastHapticTime >= 0.07 {
@@ -1399,7 +1538,7 @@ private struct GalleryPhotoDetailView: View {
                         .accessibilityLabel("分享")
 
                         Button {
-                            showDeleteConfirm = true
+                            setDeleteConfirm(true)
                         } label: {
                             detailCircleIcon("trash")
                         }
@@ -1422,6 +1561,30 @@ private struct GalleryPhotoDetailView: View {
                 .padding(.horizontal, 12)
                 .padding(.bottom, 16)
             }
+
+            if showDeleteConfirm {
+                Color.black.opacity(0.28)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { setDeleteConfirm(false) }
+                    .transition(.opacity)
+                    .zIndex(20)
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    GalleryDeleteConfirmCard(
+                        title: "删除这张照片？",
+                        message: "删除后无法恢复",
+                        confirmTitle: "删除照片",
+                        onCancel: { setDeleteConfirm(false) },
+                        onConfirm: { confirmDeleteCurrentPhoto() }
+                    )
+                    .padding(.horizontal, 28)
+                    .padding(.bottom, 140)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .zIndex(21)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.black.ignoresSafeArea())
@@ -1436,16 +1599,6 @@ private struct GalleryPhotoDetailView: View {
         .onDisappear {
             livePlayer?.pause()
             livePlayer = nil
-        }
-        .confirmationDialog("删除这张照片？", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
-            Button("删除照片", role: .destructive) {
-                let target = currentURL
-                livePlayer?.pause()
-                livePlayer = nil
-                onDelete(target)
-                dismiss()
-            }
-            Button("取消", role: .cancel) {}
         }
         .sheet(isPresented: $showShare) {
             SplatActivitySheet(items: [currentDisplayedURL])
@@ -1464,6 +1617,24 @@ private struct GalleryPhotoDetailView: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: cropToast)
+    }
+
+    private func setDeleteConfirm(_ open: Bool) {
+        let anim: Animation = open
+            ? .spring(response: 0.34, dampingFraction: 0.86)
+            : .easeOut(duration: 0.18)
+        withAnimation(anim) {
+            showDeleteConfirm = open
+        }
+    }
+
+    private func confirmDeleteCurrentPhoto() {
+        let target = currentURL
+        livePlayer?.pause()
+        livePlayer = nil
+        showDeleteConfirm = false
+        onDelete(target)
+        dismiss()
     }
 
     private var hasBottomToolbarItems: Bool {
@@ -2044,7 +2215,7 @@ private struct GalleryVideoDetailView: View {
                         .accessibilityLabel("分享视频")
 
                         Button {
-                            showDeleteConfirm = true
+                            setDeleteConfirm(true)
                         } label: {
                             Image(systemName: "trash")
                                 .font(.system(size: 15, weight: .semibold))
@@ -2101,24 +2272,56 @@ private struct GalleryVideoDetailView: View {
 
                 Spacer(minLength: 0)
             }
+
+            if showDeleteConfirm {
+                Color.black.opacity(0.28)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { setDeleteConfirm(false) }
+                    .transition(.opacity)
+                    .zIndex(20)
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    GalleryDeleteConfirmCard(
+                        title: "删除这个录像？",
+                        message: "删除后无法恢复",
+                        confirmTitle: "删除录像",
+                        onCancel: { setDeleteConfirm(false) },
+                        onConfirm: { confirmDeleteCurrentVideo() }
+                    )
+                    .padding(.horizontal, 28)
+                    .padding(.bottom, 40)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .zIndex(21)
+            }
         }
         .preferredColorScheme(.dark)
         .statusBarHidden(true)
         .onAppear { loadPlayer() }
         .onDisappear { player?.pause(); player = nil }
-        .confirmationDialog("删除这个录像？", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
-            Button("删除录像", role: .destructive) {
-                let target = currentURL
-                player?.pause()
-                player = nil
-                onDelete(target)
-                dismiss()
-            }
-            Button("取消", role: .cancel) {}
-        }
         .sheet(isPresented: $showShare) {
             SplatActivitySheet(items: [currentURL])
         }
+    }
+
+    private func setDeleteConfirm(_ open: Bool) {
+        let anim: Animation = open
+            ? .spring(response: 0.34, dampingFraction: 0.86)
+            : .easeOut(duration: 0.18)
+        withAnimation(anim) {
+            showDeleteConfirm = open
+        }
+    }
+
+    private func confirmDeleteCurrentVideo() {
+        let target = currentURL
+        player?.pause()
+        player = nil
+        showDeleteConfirm = false
+        onDelete(target)
+        dismiss()
     }
 
     private func loadPlayer() {
