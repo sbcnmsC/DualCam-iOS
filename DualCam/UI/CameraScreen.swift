@@ -1195,15 +1195,22 @@ private struct HardwareCameraCaptureModifier: ViewModifier {
 
 // MARK: - 预览区域与手势
 
+private final class PinchTrackingState {
+    var zoomStart: CGFloat? = nil
+    var lastPinchMagnification: CGFloat = 1
+    var pendingZoomRatio: CGFloat = 1
+    var lastZoomCommitUptime: UInt64 = 0
+}
+
 struct PreviewStage: View {
     @EnvironmentObject private var cam: CameraManager
     let size: CGSize
     var iconRotationDegrees: CGFloat = 0
 
     @State private var pinching = false
-    @State private var zoomStart: CGFloat? = nil
-    // SwipeSwitch v24: incremental pinch tracking avoids a dead zone after hitting a zoom limit.
-    @State private var lastPinchMagnification: CGFloat = 1
+    // GlobalPerf v48: pinch accumulators live in a non-reactive box so 120Hz gesture callbacks do
+    // not re-render PreviewStage; zoom commits to CameraManager at <=30Hz without losing ratios.
+    @State private var pinchTracking = PinchTrackingState()
     @State private var blinkOpacity: Double = 0
 
     var body: some View {
@@ -1300,22 +1307,38 @@ struct PreviewStage: View {
             .onChanged { v in
                 pinching = true
                 let slot = cam.mainSlot
-                if zoomStart == nil {
-                    zoomStart = cam.slotStates[slot].zoom
-                    lastPinchMagnification = 1
+                let box = pinchTracking
+                if box.zoomStart == nil {
+                    box.zoomStart = cam.slotStates[slot].zoom
+                    box.lastPinchMagnification = 1
+                    box.pendingZoomRatio = 1
+                    box.lastZoomCommitUptime = 0
                 }
+                // SwipeSwitch v24: incremental pinch tracking avoids a dead zone after hitting a zoom limit.
                 // Apply the per-event magnification delta to the current zoom instead of the
                 // gesture-start zoom. At min/max the next reverse pinch responds immediately.
-                let previous = max(lastPinchMagnification, 0.01)
+                let previous = max(box.lastPinchMagnification, 0.01)
                 let nextMagnification = max(v.magnification, 0.01)
-                let ratio = nextMagnification / previous
-                lastPinchMagnification = nextMagnification
-                cam.setZoom(slot: slot, factor: cam.slotStates[slot].zoom * ratio)
+                box.lastPinchMagnification = nextMagnification
+                box.pendingZoomRatio *= (nextMagnification / previous)
+                let now = DispatchTime.now().uptimeNanoseconds
+                if box.lastZoomCommitUptime == 0 || now &- box.lastZoomCommitUptime >= 33_000_000 {
+                    box.lastZoomCommitUptime = now
+                    let factor = cam.slotStates[slot].zoom * box.pendingZoomRatio
+                    box.pendingZoomRatio = 1
+                    cam.setZoom(slot: slot, factor: factor)
+                }
             }
             .onEnded { _ in
                 HapticFeedback.play(.zoom)
-                zoomStart = nil
-                lastPinchMagnification = 1
+                let box = pinchTracking
+                if box.pendingZoomRatio != 1 {
+                    let slot = cam.mainSlot
+                    cam.setZoom(slot: slot, factor: cam.slotStates[slot].zoom * box.pendingZoomRatio)
+                    box.pendingZoomRatio = 1
+                }
+                box.zoomStart = nil
+                box.lastPinchMagnification = 1
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { pinching = false }
             }
     }
@@ -1357,6 +1380,56 @@ struct CaptureProcessingMask: View {
 }
 
 /// Focus frame with a directly draggable exposure control on the right rail.
+private final class SunExposureThrottle {
+    private var lastEmitUptime: UInt64 = 0
+    private var pendingBias: Float? = nil
+    private var emitScheduled = false
+    private var fadeWorkItem: DispatchWorkItem?
+
+    func send(_ value: Float, force: Bool, onEmit: @escaping (Float) -> Void) {
+        let now = DispatchTime.now().uptimeNanoseconds
+        if force || lastEmitUptime == 0 || now &- lastEmitUptime >= 33_000_000 {
+            lastEmitUptime = now
+            pendingBias = nil
+            onEmit(value)
+            return
+        }
+        pendingBias = value
+        guard !emitScheduled else { return }
+        emitScheduled = true
+        let waitNanos = 33_000_000 - (now &- lastEmitUptime)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Double(waitNanos) / 1_000_000_000.0) { [weak self] in
+            guard let self = self else { return }
+            self.emitScheduled = false
+            if let next = self.pendingBias {
+                self.pendingBias = nil
+                self.lastEmitUptime = DispatchTime.now().uptimeNanoseconds
+                onEmit(next)
+            }
+        }
+    }
+
+    func flush(onEmit: (Float) -> Void) {
+        if let next = pendingBias {
+            pendingBias = nil
+            lastEmitUptime = DispatchTime.now().uptimeNanoseconds
+            onEmit(next)
+        }
+    }
+
+    func scheduleFade(after delay: TimeInterval, apply: @escaping () -> Void) {
+        fadeWorkItem?.cancel()
+        let work = DispatchWorkItem { apply() }
+        fadeWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    func cancelFade() {
+        fadeWorkItem?.cancel()
+        fadeWorkItem = nil
+    }
+}
+
 struct FocusMarkerView: View {
     var iconRotationDegrees: CGFloat = 0
     let exposureBias: Float
@@ -1370,6 +1443,7 @@ struct FocusMarkerView: View {
     @State private var draggingSun = false
     @State private var exposureDragStartY: CGFloat?
     @State private var exposureDragStartBias: Float?
+    @State private var throttle = SunExposureThrottle()
 
     private var clampedBias: Float {
         min(max(exposureBias, minBias), maxBias)
@@ -1428,14 +1502,16 @@ struct FocusMarkerView: View {
                                 let initialBias = minBias + progress * range
                                 exposureDragStartY = y
                                 exposureDragStartBias = initialBias
-                                onExposureChanged(initialBias)
+                                // GlobalPerf v48: throttle EV commits to <=30Hz with trailing flush on lift.
+                                throttle.send(initialBias, force: true, onEmit: onExposureChanged)
                             } else if let startY = exposureDragStartY,
                                       let startBias = exposureDragStartBias {
                                 let delta = Float((startY - y) / usableHeight) * range * 0.6
-                                onExposureChanged(min(max(startBias + delta, minBias), maxBias))
+                                throttle.send(min(max(startBias + delta, minBias), maxBias), force: false, onEmit: onExposureChanged)
                             }
                         }
                         .onEnded { _ in
+                            throttle.flush(onEmit: onExposureChanged)
                             draggingSun = false
                             exposureDragStartY = nil
                             exposureDragStartBias = nil
@@ -1454,14 +1530,16 @@ struct FocusMarkerView: View {
         .accessibilityHidden(false)
         .onAppear {
             withAnimation(.easeOut(duration: 0.18)) { appeared = true }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) {
+            throttle.scheduleFade(after: 2.4) {
                 withAnimation(.easeOut(duration: 0.55)) { faded = true }
             }
         }
         .onChange(of: draggingSun) { _, isDragging in
-            if isDragging { faded = false }
-            else {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) {
+            if isDragging {
+                throttle.cancelFade()
+                faded = false
+            } else {
+                throttle.scheduleFade(after: 2.4) {
                     withAnimation(.easeOut(duration: 0.55)) { faded = true }
                 }
             }
@@ -1970,6 +2048,8 @@ struct TopBar: View {
                         // Center the button group whenever it fits; keep its natural width
                         // when actions overflow so horizontal scrolling remains available.
                         .frame(minWidth: geometry.size.width, alignment: .center)
+                        // GlobalPerf v48: batch glass rendering in one GlassEffectContainer without merging adjacent icons.
+                        .liquidGlassGroup(spacing: 0)
                     }
                 }
             }
@@ -2450,7 +2530,7 @@ struct BottomBar: View {
             }
             .frame(height: 84)
         }
-        .liquidGlassGroup(spacing: 8)
+        .liquidGlassGroup(spacing: 0)
         .padding(.top, isLandscape ? 2 : 8)
         .padding(.bottom, isLandscape ? 4 : 8)
         // Reserve real layout space below the controls so they move up as a group;

@@ -41,6 +41,11 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
     @Published private(set) var errorMessage: String?
 
     private let captureQueue = DispatchQueue(label: "dualcam.spatial.capture", qos: .userInitiated)
+    // GlobalPerf v48: dedicated serial writer for JPEG encoding and dataset disk writes (off captureQueue).
+    private let frameWriterQueue = DispatchQueue(label: "dualcam.spatial.writer", qos: .userInitiated)
+    private let writerCIContext = CIContext(options: [.cacheIntermediates: false])
+    private var colorScratchBuffer: CVPixelBuffer?
+    private var lastPublishedMeshPointCount = -1
     private let ciContext = CIContext(options: [.cacheIntermediates: false])
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
@@ -297,6 +302,7 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
                 self.cloudSmoothedRadius = 1.0
                 self.lastCloudPublishTimestamp = 0
                 self.nextFrameIndex = 0
+                self.lastPublishedMeshPointCount = -1
                 self.rawGaussianObservations = 0
                 self.isCapturingOnQueue = true
                 self.startFramePollingIfNeeded()
@@ -426,29 +432,37 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
             isCapturing: isCapturingOnQueue
         )
 
-        let shouldPublishOrbit = frame.timestamp - lastOrbitPublishTimestamp >= 0.12
-        let shouldPublishCloud = frame.timestamp - lastCloudPublishTimestamp >= 0.2
+        // GlobalPerf v48: idle screens no longer push 6+ @Published updates 13x/sec to main.
+        // Values are written on main only when meaningfully changed, cutting ARView-host SwiftUI diffs.
+        let activeCapture = isCapturingOnQueue
+        let shouldPublishOrbit = frame.timestamp - lastOrbitPublishTimestamp >= (activeCapture ? 0.12 : 0.2)
+        let cloudInterval: TimeInterval = activeCapture ? 0.2 : 0.45
+        let shouldPublishCloud = frame.timestamp - lastCloudPublishTimestamp >= cloudInterval
         let nextCloud: [SIMD3<Float>]? = shouldPublishCloud ? makeProjectedCloud(frame: frame, anchor: anchor) : nil
         if shouldPublishCloud { lastCloudPublishTimestamp = frame.timestamp }
-        if shouldPublishOrbit {
-            lastOrbitPublishTimestamp = frame.timestamp
+        if shouldPublishOrbit { lastOrbitPublishTimestamp = frame.timestamp }
+        if shouldPublishOrbit || nextCloud != nil {
             let sectors = orbitGuide.sectorCovered
             let bands = orbitGuide.bandCoverage
             let coverage = orbitGuide.coverageFraction
             let sectorIndex = eval.sector
             let hint = eval.hint
             DispatchQueue.main.async {
-                self.headingDegrees = normalizedHeading
-                self.orbitSectors = sectors
-                self.orbitBands = bands
-                self.orbitCoverage = coverage
-                self.orbitSectorIndex = sectorIndex
-                self.guidanceHint = hint
-                if let nextCloud { self.cloudPoints = nextCloud }
-            }
-        } else if let nextCloud {
-            DispatchQueue.main.async {
-                self.cloudPoints = nextCloud
+                if shouldPublishOrbit {
+                    if abs(self.headingDegrees - normalizedHeading) >= 0.5 { self.headingDegrees = normalizedHeading }
+                    if self.orbitSectors != sectors { self.orbitSectors = sectors }
+                    if self.orbitBands.count != bands.count || zip(self.orbitBands, bands).contains(where: { abs($0.0 - $0.1) > 0.01 }) {
+                        self.orbitBands = bands
+                    }
+                    if abs(self.orbitCoverage - coverage) >= 0.005 { self.orbitCoverage = coverage }
+                    if self.orbitSectorIndex != sectorIndex { self.orbitSectorIndex = sectorIndex }
+                    if self.guidanceHint != hint { self.guidanceHint = hint }
+                }
+                if let cloud = nextCloud, !cloud.isEmpty || !self.cloudPoints.isEmpty {
+                    let sameCloud = self.cloudPoints.count == cloud.count
+                        && zip(self.cloudPoints, cloud).allSatisfy { simd_distance($0, $1) < 0.004 }
+                    if !sameCloud { self.cloudPoints = cloud }
+                }
             }
         }
 
@@ -715,8 +729,11 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
         }
 
         let count = meshPointSeeds.count
-        DispatchQueue.main.async {
-            self.meshPointCount = count
+        if count != lastPublishedMeshPointCount {
+            lastPublishedMeshPointCount = count
+            DispatchQueue.main.async {
+                self.meshPointCount = count
+            }
         }
     }
 
@@ -813,22 +830,9 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
         }
 
         let image = CIImage(cvPixelBuffer: frame.capturedImage)
-        let qualityKey = CIImageRepresentationOption(
-            rawValue: kCGImageDestinationLossyCompressionQuality as String
-        )
-        guard let jpegData = ciContext.jpegRepresentation(
-            of: image,
-            colorSpace: colorSpace,
-            options: [qualityKey: 1.0]
-        ) else {
-            throw CaptureError.imageEncodingFailed
-        }
-
         let frameName = String(format: "frame_%04d", nextFrameIndex)
         let imagesFolder = folder.appendingPathComponent("images", isDirectory: true)
-        try FileManager.default.createDirectory(at: imagesFolder, withIntermediateDirectories: true)
         let imageURL = imagesFolder.appendingPathComponent(frameName).appendingPathExtension("jpg")
-        try jpegData.write(to: imageURL, options: .atomic)
 
         let depthMap = depthData.depthMap
         let depthWidth = CVPixelBufferGetWidth(depthMap)
@@ -840,12 +844,12 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
         }
         defer { CVPixelBufferUnlockBaseAddress(depthMap, .readOnly) }
 
-        let depthDataBytes = Data(
+        // GlobalPerf v48: memcpy depth once while locked; encoding and disk writes run on frameWriterQueue.
+        let depthPayload = Data(
             bytes: depthBaseAddress,
             count: depthBytesPerRow * depthHeight
         )
         let depthURL = folder.appendingPathComponent(frameName).appendingPathExtension("depth-f32")
-        try depthDataBytes.write(to: depthURL, options: .atomic)
 
         let colorPixelBuffer = try makeColorBuffer(from: image)
         guard CVPixelBufferLockBaseAddress(colorPixelBuffer, .readOnly) == kCVReturnSuccess,
@@ -1086,12 +1090,40 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
 
         let frameInfoURL = folder.appendingPathComponent(frameName).appendingPathExtension("json")
         let frameInfo = try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys])
-        try frameInfo.write(to: frameInfoURL, options: .atomic)
+        let writerContext = writerCIContext
+        let writerColorSpace = colorSpace
+        // GlobalPerf v48: keep 1.0 JPEG quality, but encode and write on frameWriterQueue. Commit order
+        // jpg -> depth -> json guarantees no metadata file references an unwritten image.
+        frameWriterQueue.async {
+            do {
+                let qualityKey = CIImageRepresentationOption(
+                    rawValue: kCGImageDestinationLossyCompressionQuality as String
+                )
+                guard let jpegData = writerContext.jpegRepresentation(
+                    of: image,
+                    colorSpace: writerColorSpace,
+                    options: [qualityKey: 1.0]
+                ) else { return }
+                try jpegData.write(to: imageURL, options: [])
+                try depthPayload.write(to: depthURL, options: [])
+                try frameInfo.write(to: frameInfoURL, options: [])
+            } catch {
+                // Storage failure must not stall AR frame sampling or the UI.
+            }
+        }
     }
 
     private func makeColorBuffer(from image: CIImage) throws -> CVPixelBuffer {
+        // GlobalPerf v48: reuse a single scratch pixel buffer on serial captureQueue instead of
+        // allocating/freeing a ~11MB IOSurface pixel buffer for every keyframe.
         let width = Int(image.extent.width)
         let height = Int(image.extent.height)
+        if let existing = colorScratchBuffer,
+           CVPixelBufferGetWidth(existing) == width,
+           CVPixelBufferGetHeight(existing) == height {
+            ciContext.render(image, to: existing, bounds: image.extent, colorSpace: colorSpace)
+            return existing
+        }
         var output: CVPixelBuffer?
         let attributes: [String: Any] = [
             kCVPixelBufferCGImageCompatibilityKey as String: true,
@@ -1108,11 +1140,14 @@ final class SpatialLiveCaptureManager: NSObject, ObservableObject {
         ) == kCVReturnSuccess, let output else {
             throw CaptureError.colorBufferUnavailable
         }
+        colorScratchBuffer = output
         ciContext.render(image, to: output, bounds: image.extent, colorSpace: colorSpace)
         return output
     }
 
     private func finishDataset() {
+        // GlobalPerf v48: drain all in-flight writerQueue files before exporting PLY / transforms / manifest.
+        frameWriterQueue.sync {}
         DispatchQueue.main.async {
             self.isFinalizingDataset = true
             self.status = "正在整理扫描数据…"
@@ -1402,6 +1437,15 @@ struct SpatialARPreview: UIViewRepresentable {
             automaticallyConfigureSession: false
         )
         view.backgroundColor = .black
+        // GlobalPerf v48: pure AR camera pass-through + SwiftUI overlays (no RealityKit entities) —
+        // disable unused post-processing passes so GPU stays dedicated to ARKit and overlays.
+        var renderOptions = view.renderOptions
+        renderOptions.insert(.disableDepthOfField)
+        renderOptions.insert(.disableMotionBlur)
+        renderOptions.insert(.disableCameraGrain)
+        renderOptions.insert(.disableHDR)
+        renderOptions.insert(.disableGroundingShadows)
+        view.renderOptions = renderOptions
         // Debug scene-understanding wireframe intentionally disabled.
         manager.attach(session: view.session)
         return view
@@ -1760,19 +1804,25 @@ private struct SpatialPointCloudStrip: View {
                     }
                 }
             } else {
+                // GlobalPerf v48: batch ~460 dots into 8 luminance paths (8 draw calls instead of 460).
+                var buckets = [Path](repeating: Path(), count: 8)
                 for p in pts {
                     let depth = CGFloat(min(max(Double(p.z), 0), 1))
                     let px = w * 0.5 + CGFloat(p.x) * (w * 0.4)
                     let py = h * 0.5 + CGFloat(p.y) * (h * 0.38)
                     let radius = 0.75 + depth * 1.15
-                    let alpha = 0.24 + Double(depth) * 0.72
                     let rect = CGRect(
                         x: px - radius,
                         y: py - radius,
                         width: radius * 2,
                         height: radius * 2
                     )
-                    context.fill(Path(ellipseIn: rect), with: .color(.white.opacity(alpha)))
+                    let b = min(7, max(0, Int(depth * 8)))
+                    buckets[b].addEllipse(in: rect)
+                }
+                for b in 0..<8 where !buckets[b].isEmpty {
+                    let alpha = 0.26 + (Double(b) / 7.0) * 0.68
+                    context.fill(buckets[b], with: .color(.white.opacity(alpha)))
                 }
             }
         }

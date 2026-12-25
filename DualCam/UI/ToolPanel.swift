@@ -294,14 +294,20 @@ struct ToolPanel: View {
 /// context menus. Physical-pixel alignment keeps Liquid Glass rims/refraction from shimmering
 /// at fractional offsets, and a single state owner eliminates the @GestureState / onChange
 /// double-spring race that shook the bar on tiny drags.
+private final class PanelPullDragFlags {
+    var strip = false
+    var header = false
+    var width: CGFloat = 0
+}
+
 struct PanelPullContainer<Content: View>: View {
     var onDismiss: () -> Void
     let content: Content
 
     @Environment(\.displayScale) private var displayScale
     @State private var pullOffset: CGFloat = 0
-    @State private var stripDragging = false
-    @State private var headerDragging = false
+    // GlobalPerf v48: non-reactive reference flags avoid rebuilding the whole ToolPanel at touch start/end.
+    @State private var pullFlags = PanelPullDragFlags()
 
     init(onDismiss: @escaping () -> Void, @ViewBuilder content: () -> Content) {
         self.onDismiss = onDismiss
@@ -342,12 +348,10 @@ struct PanelPullContainer<Content: View>: View {
     }
 
     private func settle(height dy: CGFloat, projected: CGFloat) {
-        // Dismiss on a deliberate downward pull or brisk downward flick; otherwise spring back once.
+        // GlobalPerf v48: on dismiss let the parent's single .move(edge: .bottom) transition handle
+        // the exit slide. Running an inner pullOffset -> +300 easeIn at the same time double-moved the bar.
         if dy > 96 || projected > 210 {
             HapticFeedback.play(.button)
-            withAnimation(.easeIn(duration: 0.22)) {
-                pullOffset = max(pullOffset + 90, 300)
-            }
             onDismiss()
         } else {
             withAnimation(.spring(response: 0.28, dampingFraction: 0.92)) {
@@ -359,13 +363,13 @@ struct PanelPullContainer<Content: View>: View {
     private var stripGesture: some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .local)
             .onChanged { value in
-                stripDragging = true
-                headerDragging = false
+                pullFlags.strip = true
+                pullFlags.header = false
                 updateOffset(height: value.translation.height)
             }
             .onEnded { value in
-                guard stripDragging else { return }
-                stripDragging = false
+                guard pullFlags.strip else { return }
+                pullFlags.strip = false
                 settle(height: value.translation.height, projected: value.predictedEndTranslation.height)
             }
     }
@@ -376,19 +380,24 @@ struct PanelPullContainer<Content: View>: View {
         DragGesture(minimumDistance: 8, coordinateSpace: .local)
             .onChanged { value in
                 let y = value.startLocation.y
-                guard !stripDragging,
+                let x = value.startLocation.x
+                let w = pullFlags.width > 0 ? pullFlags.width : 360
+                // GlobalPerf v48: exclude the 64pt left/right button zones (< and x) so a tiny finger
+                // slip on a button never drags the glass panel, and require clear vertical intent.
+                guard !pullFlags.strip,
                       y >= ToolPanel.grabberStripHeight,
-                      y <= ToolPanel.grabberStripHeight + 38 else { return }
+                      y <= ToolPanel.grabberStripHeight + 38,
+                      x >= 64, x <= max(64, w - 64) else { return }
                 let dy = value.translation.height
-                guard headerDragging || abs(dy) > abs(value.translation.width) * 1.2 else { return }
-                headerDragging = true
+                guard pullFlags.header || (abs(dy) >= 8 && abs(dy) > abs(value.translation.width) * 1.4) else { return }
+                pullFlags.header = true
                 // Compensate the 8pt recognition distance so tracking begins from 0 without a jump.
                 let adjusted = dy > 0 ? max(0, dy - 8) : min(0, dy + 8)
                 updateOffset(height: adjusted)
             }
             .onEnded { value in
-                guard headerDragging, !stripDragging else { return }
-                headerDragging = false
+                guard pullFlags.header, !pullFlags.strip else { return }
+                pullFlags.header = false
                 settle(height: value.translation.height, projected: value.predictedEndTranslation.height)
             }
     }
@@ -407,11 +416,16 @@ struct PanelPullContainer<Content: View>: View {
             // Treat position changes as a rigid layer transform, not a glass shape morph.
             .geometryGroup()
             .offset(y: pullOffset)
-            .onDisappear {
-                pullOffset = 0
-                stripDragging = false
-                headerDragging = false
+            .background {
+                GeometryReader { geo in
+                    Color.clear
+                        .onAppear { pullFlags.width = geo.size.width }
+                        .onChange(of: geo.size.width) { _, w in pullFlags.width = w }
+                }
+                .allowsHitTesting(false)
             }
+            // GlobalPerf v48: keep pullOffset intact during exit transition (no snap-to-zero on onDisappear).
+            // A fresh PanelPullContainer instance is created on next open with pullOffset = 0.
     }
 }
 
@@ -1484,7 +1498,8 @@ struct LabeledSlider: View {
 
     private func scheduleCommit(_ next: Double) {
         let now = DispatchTime.now().uptimeNanoseconds
-        if lastCommitTime == 0 || now &- lastCommitTime >= 16_000_000 {
+        // GlobalPerf v48: commit to external camera state at <=30Hz; local dragValue stays 120Hz.
+        if lastCommitTime == 0 || now &- lastCommitTime >= 33_000_000 {
             pendingCommit?.cancel()
             pendingCommit = nil
             lastCommitTime = now
@@ -1496,7 +1511,7 @@ struct LabeledSlider: View {
                 binding.wrappedValue = next
             }
             pendingCommit = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.017, execute: work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.033, execute: work)
         }
     }
 

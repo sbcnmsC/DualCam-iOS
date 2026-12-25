@@ -160,16 +160,16 @@ enum Compositor {
     // MARK: - 合成
 
     /// main / sub 已经是竖屏方向（必要时已做镜像）。返回范围恰好为 canvas 的图像。
-    static func compose(main: CIImage, sub: CIImage?, cfg: Config, canvas: CGSize) -> CIImage {
+    static func compose(main: CIImage, sub: CIImage?, cfg: Config, canvas: CGSize, realtime: Bool = false) -> CIImage {
         let W = canvas.width
         let H = canvas.height
         let full = CGRect(x: 0, y: 0, width: W, height: H)
 
         switch cfg.layout {
         case .single:
-            return fill(main, into: full).cropped(to: full)
+            return fill(main, into: full, realtime: realtime).cropped(to: full)
         case .pip:
-            let base = fill(main, into: full)
+            let base = fill(main, into: full, realtime: realtime)
             guard let sub = sub else { return base.cropped(to: full) }
             let n = pipRectNormalized(cfg: cfg)
             let rect = CGRect(x: (n.minX * W).rounded(),
@@ -178,7 +178,7 @@ enum Compositor {
                               height: (n.height * H).rounded())
             guard rect.width >= 2, rect.height >= 2 else { return base.cropped(to: full) }
 
-            var small = fill(sub, into: rect)
+            var small = fill(sub, into: rect, realtime: realtime)
             if let mask = shapeImage(size: rect.size, shape: cfg.pipShape, corner: cfg.pipCorner, stroke: 0, fillShape: true) {
                 let placed = mask.transformed(by: CGAffineTransform(translationX: rect.minX, y: rect.minY))
                 small = small.applyingFilter("CISourceInCompositing", parameters: [
@@ -206,10 +206,10 @@ enum Compositor {
                 let leftW = (W * r / 2).rounded() * 2
                 let leftRect = CGRect(x: 0, y: 0, width: leftW, height: H)
                 let rightRect = CGRect(x: leftW, y: 0, width: W - leftW, height: H)
-                let left = fill(main, into: leftRect)
+                let left = fill(main, into: leftRect, realtime: realtime)
                 let right: CIImage
                 if let sub = sub {
-                    right = fill(sub, into: rightRect)
+                    right = fill(sub, into: rightRect, realtime: realtime)
                 } else {
                     right = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: rightRect)
                 }
@@ -218,10 +218,10 @@ enum Compositor {
             let topH = (H * r / 2).rounded() * 2
             let topRect = CGRect(x: 0, y: H - topH, width: W, height: topH)
             let bottomRect = CGRect(x: 0, y: 0, width: W, height: H - topH)
-            let top = fill(main, into: topRect)
+            let top = fill(main, into: topRect, realtime: realtime)
             let bottom: CIImage
             if let sub = sub {
-                bottom = fill(sub, into: bottomRect)
+                bottom = fill(sub, into: bottomRect, realtime: realtime)
             } else {
                 bottom = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: bottomRect)
             }
@@ -232,11 +232,11 @@ enum Compositor {
     /// 等比缩放到刚好覆盖 rect（CI 坐标，左下角为原点），居中并裁剪到 rect。
     /// 缩小时优先使用 Lanczos，降低 4K 主画面缩进小窗时的锯齿与闪烁；
     /// 放大或接近 1:1 时用普通仿射变换，避免不必要的滤镜开销。
-    static func fill(_ image: CIImage, into rect: CGRect) -> CIImage {
+    static func fill(_ image: CIImage, into rect: CGRect, realtime: Bool = false) -> CIImage {
         let e = image.extent
         guard e.width > 0, e.height > 0, !e.isInfinite else { return image.cropped(to: rect) }
         let s = max(rect.width / e.width, rect.height / e.height)
-        let scaled = resample(image, scale: s)
+        let scaled = resample(image, scale: s, realtime: realtime)
         let se = scaled.extent
         let moved = scaled.transformed(by: CGAffineTransform(translationX: rect.midX - se.midX,
                                                               y: rect.midY - se.midY))
@@ -244,8 +244,10 @@ enum Compositor {
     }
 
     /// Lanczos only for meaningful downscales; preserve the affine fast path for other scales.
-    static func resample(_ image: CIImage, scale s: CGFloat) -> CIImage {
-        if s < 0.97, s > 0.02, let filter = CIFilter(name: "CILanczosScaleTransform") {
+    static func resample(_ image: CIImage, scale s: CGFloat, realtime: Bool = false) -> CIImage {
+        // GlobalPerf v48: realtime preview/recording uses single-pass bilinear affine (no per-frame Lanczos).
+        // Stills keep Lanczos untouched because compose defaults to realtime = false.
+        if !realtime, s < 0.97, s > 0.02, let filter = CIFilter(name: "CILanczosScaleTransform") {
             filter.setValue(image, forKey: kCIInputImageKey)
             filter.setValue(s, forKey: kCIInputScaleKey)
             filter.setValue(1.0, forKey: kCIInputAspectRatioKey)

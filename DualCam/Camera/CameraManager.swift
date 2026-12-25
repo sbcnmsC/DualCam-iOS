@@ -57,7 +57,8 @@ final class CaptureCuePlayer {
 final class CameraManager: NSObject, ObservableObject {
 
     private static let launchSettings = CameraSettingsPersistence.launchSettings
-    private var settingsSaveWorkItem: DispatchWorkItem?
+    private var settingsSaveScheduled = false
+    private var lastFocusMarkerActivityUptime: UInt64 = 0
 
     // MARK: - 界面状态（只在主线程修改）
 
@@ -262,11 +263,11 @@ final class CameraManager: NSObject, ObservableObject {
     /// lens after this many seconds so the MultiCam preview is always restored.
     private static let highResolutionCaptureTimeout: TimeInterval = 8
     private let audioOutput = AVCaptureAudioDataOutput()
-    private let ciContext = CIContext(options: [.cacheIntermediates: false, .highQualityDownsample: true])
+    private let ciContext = CIContext(options: [.cacheIntermediates: false])
     // CameraPerformance v34: pipelined shutter, dedicated render contexts, nonblocking preview
     /// Separate Core Image context for still-photo decode/composition/JPEG encoding so heavy
     /// post-capture encoding never blocks the preview render context's internal serialization.
-    private let stillCIContext = CIContext(options: [.cacheIntermediates: false])
+    private let stillCIContext = CIContext(options: [.cacheIntermediates: false, .highQualityDownsample: true])
     /// 缩略图专用，和实时渲染互不干扰。
     private let thumbContext = CIContext(options: [.cacheIntermediates: false])
     private let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
@@ -873,9 +874,13 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     private func scheduleSettingsPersistence() {
-        settingsSaveWorkItem?.cancel()
-        let work = DispatchWorkItem { [weak self] in
+        // GlobalPerf v48: one in-flight save reads the latest values when it fires. Dragging sliders
+        // no longer cancels and allocates a new DispatchWorkItem on every 120Hz touch tick.
+        guard !settingsSaveScheduled else { return }
+        settingsSaveScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
             guard let self else { return }
+            self.settingsSaveScheduled = false
             let snapshot = CameraSettingsPersistence.Snapshot(
                 version: 3,
                 config: self.cfg,
@@ -889,8 +894,6 @@ final class CameraManager: NSObject, ObservableObject {
             )
             CameraSettingsPersistence.save(snapshot)
         }
-        settingsSaveWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
     }
 
     private func cfgDidChange(_ old: Config) {
@@ -1085,7 +1088,6 @@ final class CameraManager: NSObject, ObservableObject {
         let a = latest[0]
         let b = latest[1]
         let front = slotFront
-        let isPiPDragging = sharedPiPDragActive
         let orientation = sharedInterfaceOrientation
         let targetPreviewPx = previewDisplayPixelSize
         lock.unlock()
@@ -1133,8 +1135,10 @@ final class CameraManager: NSObject, ObservableObject {
             )
         }
         let renderBounds = CGRect(origin: .zero, size: renderCanvas)
-        let previewSubImage = (isPiPDragging && !needsFullResolution && c.layout == .pip) ? nil : subImage
-        let composed = Compositor.compose(main: mainImage, sub: previewSubImage, cfg: c, canvas: renderCanvas)
+        // GlobalPerf v48: keep the PiP sub-image visible while dragging (no pop-out flash) and run the
+        // preview/record composite with realtime bilinear scaling instead of 64-tap Lanczos per frame.
+        let previewSubImage = subImage
+        let composed = Compositor.compose(main: mainImage, sub: previewSubImage, cfg: c, canvas: renderCanvas, realtime: true)
         let finalImage = c.filter.apply(to: composed, intensity: c.filterIntensity).cropped(to: renderBounds)
 
         lock.lock()
@@ -1429,7 +1433,7 @@ final class CameraManager: NSObject, ObservableObject {
     private func withDeviceCoalesced(
         _ slot: Int,
         key: String,
-        minimumInterval: TimeInterval = 1.0 / 60.0,
+        minimumInterval: TimeInterval = 1.0 / 30.0,
         _ body: @escaping (AVCaptureDevice) -> Void
     ) {
         sessionQueue.async { [weak self] in
@@ -1474,7 +1478,7 @@ final class CameraManager: NSObject, ObservableObject {
 
     func applyZoom(_ slot: Int) {
         let z = slotStates[slot].zoom
-        withDeviceCoalesced(slot, key: "zoom", minimumInterval: 1.0 / 60.0) { d in
+        withDeviceCoalesced(slot, key: "zoom", minimumInterval: 1.0 / 30.0) { d in
             let targetZoom = min(max(z, 1), d.activeFormat.videoMaxZoomFactor)
             if abs(d.videoZoomFactor - targetZoom) > 0.0005 {
                 d.videoZoomFactor = targetZoom
@@ -1529,7 +1533,7 @@ final class CameraManager: NSObject, ObservableObject {
 
     func applyWhiteBalance(_ slot: Int) {
         let s = slotStates[slot]
-        withDeviceCoalesced(slot, key: "white-balance", minimumInterval: 1.0 / 60.0) { d in
+        withDeviceCoalesced(slot, key: "white-balance", minimumInterval: 1.0 / 30.0) { d in
             if s.manualWB, d.isLockingWhiteBalanceWithCustomDeviceGainsSupported {
                 let tt = AVCaptureDevice.WhiteBalanceTemperatureAndTintValues(temperature: s.temperature, tint: s.tint)
                 var gains = d.deviceWhiteBalanceGains(for: tt)
@@ -1645,16 +1649,27 @@ final class CameraManager: NSObject, ObservableObject {
 
     /// Extend the focus/exposure overlay lifetime while the user is actively adjusting EV.
     private func scheduleFocusMarkerDismissal(id: UUID) {
-        // A single cancellable dismissal prevents creating a new delayed block for every slider tick.
-        focusMarkerDismissWorkItem?.cancel()
+        // GlobalPerf v48: record activity and keep at most one pending timer block. The block re-checks
+        // idle time when it fires, so dragging never cancels/allocates blocks per tick or dismisses early.
+        lastFocusMarkerActivityUptime = DispatchTime.now().uptimeNanoseconds
+        guard focusMarkerDismissWorkItem == nil else { return }
+        scheduleFocusMarkerDismissCheck(after: 4.5)
+    }
+
+    private func scheduleFocusMarkerDismissCheck(after delay: TimeInterval) {
         let work = DispatchWorkItem { [weak self] in
-            guard let self = self, self.focusMarker?.id == id else { return }
-            self.focusMarker = nil
-            if self.exposureMarkerID == id { self.exposureMarkerID = nil }
-            self.focusMarkerDismissWorkItem = nil
+            guard let self = self else { return }
+            let idleSeconds = Double(DispatchTime.now().uptimeNanoseconds &- self.lastFocusMarkerActivityUptime) / 1_000_000_000.0
+            if idleSeconds >= 4.4 {
+                self.focusMarkerDismissWorkItem = nil
+                self.focusMarker = nil
+                self.exposureMarkerID = nil
+            } else {
+                self.scheduleFocusMarkerDismissCheck(after: max(0.2, 4.45 - idleSeconds))
+            }
         }
         focusMarkerDismissWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4.5, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     /// Direct-value callback for the dedicated exposure rail shown beside the focus reticle.
