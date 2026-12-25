@@ -1,5 +1,6 @@
 import Combine
 import CryptoKit
+import Darwin
 import Foundation
 import Network
 import UIKit
@@ -28,6 +29,9 @@ final class NetworkMonitorService: ObservableObject {
     @Published private(set) var isSecurelyPaired = false
     @Published private(set) var isSignallingOnline = false
     @Published private(set) var localDeviceName: String
+    @Published private(set) var listenerPort: Int = 51920
+    @Published private(set) var localIPv4Addresses: [String] = []
+    @Published private(set) var isDirectConnecting = false
 
     var onSignalReceived: ((Data) -> Void)?
     var onSignallingOnlineChanged: ((Bool) -> Void)?
@@ -79,6 +83,19 @@ final class NetworkMonitorService: ObservableObject {
     private var consecutiveResumeFailures = 0
     private var secureTrustSnapshot = false
 
+    // DirectLink v44: hotspot/IP/QR direct connect with out-of-band token trust
+    private static let defaultPort: UInt16 = 51920
+    private static let qrPayloadPrefix = "DCMON1"
+    private var listenerBoundPort: Int = 51920
+    private var listenerDidFallbackToEphemeral = false
+    private var localQRToken: Data
+    private var pendingDirectToken: Data?
+    private var isDirectAttempt = false
+    private var directCandidateHosts: [String] = []
+    private var directCandidatePort: UInt16 = 51920
+    private var directCandidateIndex = 0
+    private var directAttemptToken = UUID()
+
     private struct Packet: Codable {
         let type: String
         var deviceName: String? = nil
@@ -97,6 +114,7 @@ final class NetworkMonitorService: ObservableObject {
             .replacingOccurrences(of: " ", with: "-")
             .filter { $0.isLetter || $0.isNumber || $0 == "-" }
         serviceName = "DualCam-\(String(safeName.prefix(28)))-\(String(UUID().uuidString.prefix(4)))"
+        self.localQRToken = Self.randomBytes(count: 16)
     }
 
     func start() {
@@ -112,6 +130,15 @@ final class NetworkMonitorService: ObservableObject {
     func stop() {
         queue.async {
             self.autoReconnectEnabled = false
+            self.isDirectAttempt = false
+            self.pendingDirectToken = nil
+            self.directCandidateHosts = []
+            self.listenerDidFallbackToEphemeral = false
+            self.listenerBoundPort = 51920
+            DispatchQueue.main.async {
+                self.isDirectConnecting = false
+                self.listenerPort = 51920
+            }
             self.resumeMasterKey = nil
             self.consecutiveResumeFailures = 0
             self.reconnectWorkItem?.cancel()
@@ -176,6 +203,10 @@ final class NetworkMonitorService: ObservableObject {
             self.reconnectWorkItem?.cancel()
             self.reconnectWorkItem = nil
             self.resetHandshake(publishCode: nil)
+            self.isDirectAttempt = false
+            self.pendingDirectToken = nil
+            self.directCandidateHosts = []
+            DispatchQueue.main.async { self.isDirectConnecting = false }
             self.isInitiator = true
             self.isResumeHandshake = false
             let connection = NWConnection(to: device.endpoint, using: Self.makeParameters())
@@ -184,26 +215,196 @@ final class NetworkMonitorService: ObservableObject {
         }
     }
 
+    struct DirectConnectRequest {
+        let hosts: [String]
+        let port: UInt16
+        let tokenHex: String
+    }
+
+    /// Out-of-band payload encoded in this device's live QR code.
+    func directPairingPayload() -> String {
+        let (port, token) = queue.sync { (self.listenerBoundPort, self.localQRToken) }
+        let ips = Self.currentLocalIPv4Addresses()
+        if ips != localIPv4Addresses {
+            localIPv4Addresses = ips
+        }
+        let tokenHex = token.map { String(format: "%02x", $0) }.joined()
+        return "\(Self.qrPayloadPrefix)|\(port)|\(tokenHex)|\(ips.joined(separator: ","))"
+    }
+
+    static func parseDirectPairingPayload(_ raw: String) -> DirectConnectRequest? {
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = cleaned.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 4, parts[0] == qrPayloadPrefix,
+              let port = UInt16(parts[1]), port > 0 else { return nil }
+        let tokenHex = parts[2].lowercased()
+        guard tokenHex.count == 32, tokenHex.allSatisfy({ $0.isHexDigit }) else { return nil }
+        let hosts = parts[3].split(separator: ",")
+            .map { normalizeHostInput(String($0)) }
+            .filter { !$0.isEmpty }
+        guard !hosts.isEmpty else { return nil }
+        return DirectConnectRequest(hosts: hosts, port: port, tokenHex: tokenHex)
+    }
+
+    static func parseManualDirectInput(_ raw: String) -> (hosts: [String], port: UInt16)? {
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+        var hostPart = cleaned
+        var port = defaultPort
+        if let colon = cleaned.lastIndex(of: ":"),
+           cleaned[cleaned.startIndex..<colon].contains(":") == false,
+           Int(cleaned[cleaned.index(after: colon)...]).map({ (1...65535).contains($0) }) == true {
+            let p = UInt16(cleaned[cleaned.index(after: colon)...])!
+            port = p
+            hostPart = String(cleaned[cleaned.startIndex..<colon])
+        }
+        let host = normalizeHostInput(hostPart)
+        guard !host.isEmpty, host.contains(where: { $0.isNumber || $0 == "." || $0 == ":" }) else { return nil }
+        return ([host], port)
+    }
+
+    func connectDirect(hosts: [String], port: UInt16, tokenHex: String?) {
+        queue.async {
+            guard !self.pairedOnQueue else {
+                self.publishStatus("已有配对设备，请先断开当前连接")
+                return
+            }
+            let cleanedHosts = hosts.map { Self.normalizeHostInput($0) }.filter { !$0.isEmpty }
+            guard !cleanedHosts.isEmpty, port > 0 else {
+                self.publishStatus("请输入有效的 IP 地址")
+                DispatchQueue.main.async { self.isDirectConnecting = false }
+                return
+            }
+            self.autoReconnectEnabled = false
+            self.resumeMasterKey = nil
+            self.consecutiveResumeFailures = 0
+            self.reconnectWorkItem?.cancel()
+            self.reconnectWorkItem = nil
+            self.resetHandshake(publishCode: nil)
+
+            self.pendingDirectToken = tokenHex.flatMap { Self.dataFromHex($0) }
+            self.isDirectAttempt = self.pendingDirectToken != nil
+            self.directCandidateHosts = cleanedHosts
+            self.directCandidatePort = port
+            self.directCandidateIndex = 0
+
+            // Ensure Bonjour stays discoverable for peers while connecting directly.
+            if self.browser == nil { self.startBrowser() }
+
+            DispatchQueue.main.async { self.isDirectConnecting = true }
+            self.attemptNextDirectCandidate()
+        }
+    }
+
+    func cancelDirectConnect() {
+        queue.async {
+            self.isDirectAttempt = false
+            self.pendingDirectToken = nil
+            self.directCandidateHosts = []
+            DispatchQueue.main.async { self.isDirectConnecting = false }
+            guard !self.pairedOnQueue else { return }
+            self.performFullDisconnect(status: "已取消直连")
+            if self.browser == nil { self.startBrowser() }
+        }
+    }
+
+    static func currentLocalIPv4Addresses() -> [String] {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return [] }
+        defer { freeifaddrs(ifaddr) }
+
+        var entries: [(name: String, address: String)] = []
+        var cursor: UnsafeMutablePointer<ifaddrs>? = firstAddr
+        while let ptr = cursor {
+            defer { cursor = ptr.pointee.ifa_next }
+            guard let sa = ptr.pointee.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET) else { continue }
+            let flags = Int32(ptr.pointee.ifa_flags)
+            guard (flags & (Int32(IFF_UP) | Int32(IFF_RUNNING))) != 0 else { continue }
+            let name = String(cString: ptr.pointee.ifa_name)
+            guard name != "lo0" else { continue }
+
+            var hostBuffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            let rc = getnameinfo(
+                sa,
+                socklen_t(sa.pointee.sa_len),
+                &hostBuffer,
+                socklen_t(hostBuffer.count),
+                nil,
+                0,
+                NI_NUMERICHOST
+            )
+            guard rc == 0 else { continue }
+            let address = String(cString: hostBuffer)
+            guard !address.hasPrefix("169.254.") else { continue }
+            entries.append((name, address))
+        }
+
+        let sorted = entries.sorted { a, b in
+            let ra = interfaceRank(a.name)
+            let rb = interfaceRank(b.name)
+            return ra != rb ? ra < rb : a.name < b.name
+        }
+        var seen = Set<String>()
+        return sorted.map(\.address).filter { seen.insert($0).inserted }
+    }
+
+    private static func interfaceRank(_ name: String) -> Int {
+        if name.hasPrefix("en") { return 0 }
+        if name.hasPrefix("bridge") { return 1 }
+        return 2
+    }
+
+    private static func normalizeHostInput(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in ["http://", "https://", "dualcam://"] where s.lowercased().hasPrefix(prefix) {
+            s = String(s.dropFirst(prefix.count))
+        }
+        if s.hasPrefix("["), let end = s.firstIndex(of: "]") {
+            return String(s[s.index(after: s.startIndex)..<end])
+        }
+        if s.filter({ $0 == ":" }).count == 1, let colon = s.firstIndex(of: ":") {
+            return String(s[s.startIndex..<colon])
+        }
+        return s
+    }
+
+    private static func dataFromHex(_ hex: String) -> Data? {
+        let clean = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.count % 2 == 0, clean.allSatisfy({ $0.isHexDigit }) else { return nil }
+        var data = Data(capacity: clean.count / 2)
+        var index = clean.startIndex
+        while index < clean.endIndex {
+            let next = clean.index(index, offsetBy: 2)
+            guard let byte = UInt8(clean[index..<next], radix: 16) else { return nil }
+            data.append(byte)
+            index = next
+        }
+        return data
+    }
+
     /// Called only after the displayed six-digit codes were checked and match on both devices.
     func confirmPairing() {
         queue.async {
             guard self.masterKey != nil, self.pairingCode != nil, !self.localConfirmed else { return }
-            self.localConfirmed = true
-            guard let key = self.sendKey else {
-                self.publishStatus("无法建立安全会话")
-                return
-            }
-            let sequence = self.nextSendSequence()
-            guard let payload = self.seal(Data("confirmed".utf8), key: key, purpose: "pair-confirm", sequence: sequence) else {
-                self.publishStatus("无法建立安全会话")
-                return
-            }
-            self.send(Packet(type: "confirm", payload: payload, seq: sequence))
-            self.publishStatus(self.remoteConfirmed
-                ? "正在完成安全配对…"
-                : "本机已确认，等待另一台设备确认验证码…")
-            self.updatePairedStateIfReady()
+            self.performLocalConfirmation()
         }
+    }
+
+    private func performLocalConfirmation() {
+        guard masterKey != nil, let key = sendKey, !localConfirmed else { return }
+        let sequence = nextSendSequence()
+        guard let payload = seal(Data("confirmed".utf8), key: key, purpose: "pair-confirm", sequence: sequence) else {
+            publishStatus("无法建立安全会话")
+            return
+        }
+        localConfirmed = true
+        send(Packet(type: "confirm", payload: payload, seq: sequence))
+        if isDirectAttempt || pendingDirectToken != nil {
+            publishStatus("正在完成直连…")
+        } else {
+            publishStatus(remoteConfirmed ? "正在完成安全配对…" : "本机已确认，等待另一台设备确认验证码…")
+        }
+        updatePairedStateIfReady()
     }
 
     func rejectPairing() {
@@ -250,21 +451,42 @@ final class NetworkMonitorService: ObservableObject {
     }
 
     private func startListener() {
+        let targetPort: UInt16 = listenerDidFallbackToEphemeral ? 0 : Self.defaultPort
         do {
-            let newListener = try NWListener(using: Self.makeParameters())
+            let newListener: NWListener
+            if targetPort == 0 {
+                newListener = try NWListener(using: Self.makeParameters())
+            } else if let port = NWEndpoint.Port(rawValue: targetPort) {
+                newListener = try NWListener(using: Self.makeParameters(), on: port)
+            } else {
+                newListener = try NWListener(using: Self.makeParameters())
+            }
             newListener.service = NWListener.Service(name: serviceName, type: Self.serviceType)
             newListener.stateUpdateHandler = { [weak self, weak newListener] state in
                 guard let self else { return }
                 switch state {
                 case .ready:
+                    let bound = Int(newListener?.port?.rawValue ?? UInt16(Self.defaultPort))
+                    self.listenerBoundPort = bound
+                    DispatchQueue.main.async {
+                        self.listenerPort = bound
+                        self.localIPv4Addresses = Self.currentLocalIPv4Addresses()
+                    }
                     if self.activeConnection == nil { self.publishStatus("正在广播本机，等待安全连接") }
                 case .failed(let error):
-                    // Drop the dead listener so start()/restartDiscovery() can create a new one.
                     if let newListener, self.listener === newListener {
                         self.listener = nil
                     }
                     newListener?.cancel()
-                    self.publishStatus("本地监听失败：\(error.localizedDescription)")
+                    if !self.listenerDidFallbackToEphemeral, targetPort != 0 {
+                        self.listenerDidFallbackToEphemeral = true
+                        self.queue.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                            guard let self, self.listener == nil else { return }
+                            self.startListener()
+                        }
+                    } else {
+                        self.publishStatus("本地监听失败：\(error.localizedDescription)")
+                    }
                 case .waiting(let error):
                     self.publishStatus("等待网络：\(error.localizedDescription)")
                 default:
@@ -278,7 +500,12 @@ final class NetworkMonitorService: ObservableObject {
             listener = newListener
             newListener.start(queue: queue)
         } catch {
-            publishStatus("无法启动附近设备监听：\(error.localizedDescription)")
+            if targetPort != 0, !listenerDidFallbackToEphemeral {
+                listenerDidFallbackToEphemeral = true
+                startListener()
+            } else {
+                publishStatus("无法启动附近设备监听：\(error.localizedDescription)")
+            }
         }
     }
 
@@ -332,6 +559,9 @@ final class NetworkMonitorService: ObservableObject {
             activeConnection = nil
         }
         resetHandshake(publishCode: nil)
+        isDirectAttempt = false
+        pendingDirectToken = nil
+        directCandidateHosts = []
         isInitiator = false
         install(connection)
         if secureTrustSnapshot {
@@ -432,6 +662,16 @@ final class NetworkMonitorService: ObservableObject {
     /// `activeConnection` is cleared first so the connection's own `.cancelled` callback is
     /// ignored and cannot overwrite `status`.
     private func dropActiveConnection(status: String) {
+        if !directCandidateHosts.isEmpty, !pairedOnQueue,
+           directCandidateIndex < directCandidateHosts.count {
+            let connection = activeConnection
+            activeConnection = nil
+            activeConnectionReady = false
+            connection?.cancel()
+            resetHandshake(publishCode: nil)
+            attemptNextDirectCandidate()
+            return
+        }
         if autoReconnectEnabled && resumeMasterKey != nil {
             beginTransientSignalReconnect(status: status)
         } else {
@@ -446,7 +686,11 @@ final class NetworkMonitorService: ObservableObject {
         connection?.cancel()
         reconnectWorkItem?.cancel()
         reconnectWorkItem = nil
+        isDirectAttempt = false
+        pendingDirectToken = nil
+        directCandidateHosts = []
         resetHandshake(publishCode: nil)
+        DispatchQueue.main.async { self.isDirectConnecting = false }
         publishStatus(status)
         notifySignallingOnline(false)
     }
@@ -684,6 +928,21 @@ final class NetworkMonitorService: ObservableObject {
             }
             // The responder has fixed its key by now; only then does the initiator reveal its own.
             if isInitiator { sendHello() }
+            if isInitiator, let directToken = pendingDirectToken {
+                sendQRDirectProof(token: directToken)
+                performLocalConfirmation()
+            }
+
+        case "qr-direct":
+            guard !isInitiator, !pairedOnQueue,
+                  let plain = openSequenced(packet, purpose: "qr-direct"),
+                  Self.constantTimeEqual(plain, localQRToken) else {
+                dropActiveConnection(status: "直连凭证校验失败")
+                return
+            }
+            // One-time out-of-band token verified: rotate so a screenshot cannot be reused.
+            localQRToken = Self.randomBytes(count: 16)
+            performLocalConfirmation()
 
         case "confirm":
             guard let plaintext = openSequenced(packet, purpose: "pair-confirm"),
@@ -868,9 +1127,16 @@ final class NetworkMonitorService: ObservableObject {
             let codeMAC = HMAC<SHA256>.authenticationCode(for: Data("DualCam.Monitor.SafetyCode.v1".utf8), using: master)
             let codeValue = codeMAC.prefix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
             let code = String(format: "%06u", codeValue % 1_000_000)
+            let suppressCodeCard = isDirectAttempt && isInitiator
             DispatchQueue.main.async {
-                self.pairingCode = code
-                self.statusText = "请在两台设备上核对相同的安全验证码"
+                if suppressCodeCard {
+                    self.pairingCode = nil
+                    self.statusText = "正在直连认证…"
+                } else {
+                    self.isDirectConnecting = false
+                    self.pairingCode = code
+                    self.statusText = "请在两台设备上核对相同的安全验证码"
+                }
             }
             return true
         } catch {
@@ -900,11 +1166,71 @@ final class NetworkMonitorService: ObservableObject {
         consecutiveResumeFailures = 0
         reconnectWorkItem?.cancel()
         reconnectWorkItem = nil
+        if isDirectAttempt, !directCandidateHosts.isEmpty,
+           let nwPort = NWEndpoint.Port(rawValue: directCandidatePort) {
+            for host in directCandidateHosts {
+                let ep = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: nwPort)
+                knownPeerEndpoints.removeAll { String(describing: $0) == String(describing: ep) }
+                knownPeerEndpoints.insert(ep, at: 0)
+            }
+        }
+        isDirectAttempt = false
+        pendingDirectToken = nil
         notifySignallingOnline(true)
         DispatchQueue.main.async {
             self.isSecurelyPaired = true
+            self.isDirectConnecting = false
+            self.pairingCode = nil
             self.statusText = "安全配对成功：\(self.remoteDeviceName)"
         }
+    }
+
+    private func attemptNextDirectCandidate() {
+        guard !directCandidateHosts.isEmpty, !pairedOnQueue else { return }
+        guard directCandidateIndex < directCandidateHosts.count else {
+            performFullDisconnect(status: "直连失败，请确认网络或扫码重试")
+            return
+        }
+        let host = directCandidateHosts[directCandidateIndex]
+        directCandidateIndex += 1
+        let attemptID = UUID()
+        directAttemptToken = attemptID
+
+        let oldConnection = activeConnection
+        activeConnection = nil
+        activeConnectionReady = false
+        oldConnection?.cancel()
+        resetHandshake(publishCode: nil)
+        isInitiator = true
+        isResumeHandshake = false
+
+        guard let nwPort = NWEndpoint.Port(rawValue: directCandidatePort) else {
+            performFullDisconnect(status: "直连端口无效")
+            return
+        }
+        let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: nwPort)
+        let connection = NWConnection(to: endpoint, using: Self.makeParameters())
+        install(connection)
+        publishStatus("正在直连 \(host)…")
+
+        queue.asyncAfter(deadline: .now() + 3.0) { [weak self, weak connection] in
+            guard let self, let connection,
+                  self.activeConnection === connection,
+                  !self.directCandidateHosts.isEmpty, !self.pairedOnQueue,
+                  self.directAttemptToken == attemptID else { return }
+            if !self.activeConnectionReady || self.masterKey == nil {
+                connection.cancel()
+                self.activeConnection = nil
+                self.attemptNextDirectCandidate()
+            }
+        }
+    }
+
+    private func sendQRDirectProof(token: Data) {
+        guard let key = sendKey else { return }
+        let sequence = nextSendSequence()
+        guard let sealed = seal(token, key: key, purpose: "qr-direct", sequence: sequence) else { return }
+        send(Packet(type: "qr-direct", payload: sealed, seq: sequence))
     }
 
     private func nextSendSequence() -> UInt64 {

@@ -1361,21 +1361,22 @@ struct SpatialScanOptionsSheet: View {
     let onObject: () -> Void
     let onLibrary: () -> Void
 
+    // SpatialMinimalGlass v44: floating pure-clear glass cards, minimal Apple copy
     var body: some View {
-        HStack(spacing: 10) {
-            option(title: "场景扫描", icon: "view.3d", action: onScene)
-            option(title: "物体扫描", icon: "cube.transparent", action: onObject)
-            option(title: "3D 模型库", icon: "square.stack.3d.up", action: onLibrary)
+        HStack(spacing: 12) {
+            option(title: "场景", icon: "view.3d", action: onScene)
+            option(title: "物体", icon: "cube.transparent", action: onObject)
+            option(title: "模型库", icon: "square.stack.3d.up", action: onLibrary)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 18)
         .padding(.top, 18)
         .padding(.bottom, 14)
-        .background(Color.black)
+        .background(Color.clear)
         .preferredColorScheme(.dark)
-        .presentationDetents([.height(174)])
+        .presentationDetents([.height(158)])
         .presentationDragIndicator(.visible)
-        .presentationCornerRadius(28)
-        .presentationBackground(Color.black)
+        .presentationCornerRadius(32)
+        .presentationBackground(Color.clear)
     }
 
     private func option(title: String, icon: String, action: @escaping () -> Void) -> some View {
@@ -1383,21 +1384,20 @@ struct SpatialScanOptionsSheet: View {
             HapticFeedback.play(.selection)
             action()
         } label: {
-            VStack(spacing: 13) {
+            VStack(spacing: 11) {
                 Image(systemName: icon)
-                    .font(.system(size: 27, weight: .regular))
-                    .symbolRenderingMode(.hierarchical)
+                    .font(.system(size: 25, weight: .light))
                 Text(title)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 13, weight: .medium))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.82)
             }
             .foregroundStyle(.white)
             .frame(maxWidth: .infinity)
-            .frame(height: 126)
-            .liquidGlassCard(cornerRadius: 22, prominence: 1, interactive: true)
+            .frame(height: 112)
+            .contentShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .liquidGlassCard(cornerRadius: 26, prominence: 1, interactive: true)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LiquidGlassPressStyle())
     }
 }
 
@@ -1426,14 +1426,14 @@ struct SpatialLiveCaptureView: View {
             ZStack {
                 Color.black.ignoresSafeArea()
                 SpatialARPreview(manager: capture)
-                .ignoresSafeArea()
+                    .ignoresSafeArea()
 
                 VStack {
                     topBar
-                        .padding(.top, max(geometry.safeAreaInsets.top, 44) + 6)
+                        .padding(.top, max(geometry.safeAreaInsets.top, 44) + 8)
                     Spacer(minLength: 0)
                     bottomControls
-                        .padding(.bottom, max(geometry.safeAreaInsets.bottom, 18) + 8)
+                        .padding(.bottom, max(geometry.safeAreaInsets.bottom, 18) + 14)
                 }
             }
         }
@@ -1456,8 +1456,6 @@ struct SpatialLiveCaptureView: View {
         }
         .onChange(of: capture.plyURL) { _, newURL in
             guard let newURL, !showCaptureResult else { return }
-            // Pause only AR frame delivery; keep the local camera suspended and keep AR config
-            // so resuming after the 3D viewer is instant.
             capture.pauseSpatialSessionForViewer()
             captureResultURL = newURL
             showCaptureResult = true
@@ -1467,8 +1465,6 @@ struct SpatialLiveCaptureView: View {
                 capture.resumeSpatialSessionAfterViewer()
                 return
             }
-            // Returning from the 3D result viewer lands on a fresh live scanner (not kicked out
-            // to the main camera, and never stuck on a paused session).
             captureResultURL = nil
             capture.resetForRetake()
             capture.resumeSpatialSessionAfterViewer()
@@ -1482,65 +1478,74 @@ struct SpatialLiveCaptureView: View {
     }
 
     private var topBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Button {
                 HapticFeedback.play(.button)
                 closeCaptureAndExit()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: 44, height: 44)
                     .contentShape(Circle())
                     .liquidGlassCircle(prominence: 1, interactive: true)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(LiquidGlassPressStyle())
             .accessibilityLabel("关闭 3D 采集")
 
             Spacer(minLength: 0)
 
-            Text(scanMode == .object ? "物体" : "场景")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 16)
-                .frame(height: 40)
-                .liquidGlassCapsule(prominence: 1)
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(capture.isSessionReady ? Color.white : Color.white.opacity(0.35))
+                    .frame(width: 6, height: 6)
+                Text(scanMode == .object ? "物体" : "场景")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+            .padding(.horizontal, 15)
+            .frame(height: 40)
+            .liquidGlassCapsule(prominence: 1)
+            .accessibilityLabel(capture.isSessionReady ? "空间相机已就绪" : "正在初始化空间相机")
 
             Spacer(minLength: 0)
 
-            ZStack {
-                Circle()
-                    .fill(capture.isSessionReady ? Color.white : Color.white.opacity(0.35))
-                    .frame(width: 8, height: 8)
-            }
-            .frame(width: 44, height: 44)
-            .liquidGlassCircle(prominence: 1)
-            .accessibilityLabel(capture.isSessionReady ? "空间相机已就绪" : "正在初始化空间相机")
+            Color.clear
+                .frame(width: 44, height: 44)
         }
-        .liquidGlassGroup(spacing: 12)
+        .liquidGlassGroup(spacing: 10)
         .padding(.horizontal, 20)
     }
 
     private var statusHint: String {
-        if capture.isFinalizingDataset { return "正在整理点云" }
+        if capture.isFinalizingDataset { return "整理中" }
         if let error = capture.errorMessage, !error.isEmpty, !capture.isCapturing { return "环境不足" }
         if !capture.isCapturing {
-            return capture.isSessionReady ? "对准主体" : "正在初始化"
+            return capture.isSessionReady ? "对准主体" : "准备中"
         }
-        return capture.guidanceHint
+        switch capture.guidanceHint {
+        case "", "曝光稳定中": return "环绕中"
+        case "光线偏暗": return "偏暗"
+        case "画面过曝": return "过曝"
+        case "画面模糊": return "模糊"
+        case "至少 6 视角": return "至少6视角"
+        default: return capture.guidanceHint
+        }
     }
 
     private var bottomControls: some View {
-        VStack(spacing: 18) {
+        VStack(spacing: 14) {
             if capture.isFinalizingDataset {
-                VStack(spacing: 12) {
+                VStack(spacing: 14) {
                     ProgressView()
                         .tint(.white)
+                        .frame(width: 56, height: 56)
+                        .liquidGlassCircle(prominence: 1)
                     Text(statusHint)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
+                        .padding(.horizontal, 14)
+                        .frame(height: 30)
                         .liquidGlassCapsule(prominence: 1)
                 }
             } else {
@@ -1551,53 +1556,60 @@ struct SpatialLiveCaptureView: View {
                     coverage: capture.orbitCoverage,
                     isCapturing: capture.isCapturing
                 )
-                .frame(width: 188, height: 188)
+                .frame(width: 164, height: 164)
 
                 Text(statusHint)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 16)
-                    .frame(height: 34)
+                    .padding(.horizontal, 14)
+                    .frame(height: 30)
                     .liquidGlassCapsule(prominence: 1)
                     .animation(.easeOut(duration: 0.2), value: statusHint)
 
                 HStack(spacing: 0) {
-                    HStack {
-                        Text("\(capture.frameCount)")
-                            .font(.system(size: 15, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.white)
-                            .monospacedDigit()
-                            .padding(.horizontal, 12)
-                            .frame(height: 36)
-                            .liquidGlassCapsule(prominence: 0.85)
+                    ZStack {
+                        if capture.isCapturing || capture.frameCount > 0 {
+                            Text("\(capture.frameCount)")
+                                .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(.white)
+                                .frame(minWidth: 36, minHeight: 34)
+                                .padding(.horizontal, 8)
+                                .liquidGlassCapsule(prominence: 0.85)
+                                .accessibilityLabel("已采集视角数 \(capture.frameCount)")
+                        }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(width: 76, alignment: .center)
+
+                    Spacer(minLength: 0)
 
                     shutterButton
 
-                    HStack {
+                    Spacer(minLength: 0)
+
+                    ZStack {
                         if capture.isCapturing {
                             Button {
                                 HapticFeedback.play(.selection)
+                                guard canFinishEarly else { return }
                                 capture.stopCapture()
                             } label: {
                                 Image(systemName: "checkmark")
-                                    .font(.system(size: 18, weight: .semibold))
-                                    .foregroundStyle(.white.opacity(canFinishEarly ? 1 : 0.35))
+                                    .font(.system(size: 17, weight: .semibold))
+                                    .foregroundStyle(.white.opacity(canFinishEarly ? 1 : 0.3))
                                     .frame(width: 48, height: 48)
                                     .contentShape(Circle())
-                                    .liquidGlassCircle(prominence: 1, interactive: true)
+                                    .liquidGlassCircle(prominence: 1, interactive: canFinishEarly)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(LiquidGlassPressStyle())
                             .accessibilityLabel("提前完成采集")
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .frame(width: 76, alignment: .center)
                 }
-                .padding(.horizontal, 28)
+                .padding(.horizontal, 20)
             }
         }
-        .padding(.bottom, 6)
     }
 
     private var canFinishEarly: Bool {
@@ -1615,11 +1627,11 @@ struct SpatialLiveCaptureView: View {
         } label: {
             ZStack {
                 Circle()
-                    .strokeBorder(Color.white.opacity(capture.isSessionReady || capture.isCapturing ? 0.95 : 0.4), lineWidth: 4)
+                    .strokeBorder(Color.white.opacity(capture.isSessionReady || capture.isCapturing ? 0.95 : 0.35), lineWidth: 3.5)
                     .frame(width: 78, height: 78)
                 if capture.isCapturing {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Color.white.opacity(canFinishEarly ? 1 : 0.5))
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.white)
                         .frame(width: 30, height: 30)
                 } else {
                     Circle()
@@ -1644,8 +1656,7 @@ struct SpatialLiveCaptureView: View {
     }
 }
 
-/// Remy-inspired trajectory coverage ring driven by the phone's real orbit position around the
-/// subject (24 azimuth sectors) plus three elevation band arcs (low / eye-level / high).
+/// Remy-inspired trajectory coverage ring rendered as hairline monochrome arcs and fine ticks.
 private struct RemyOrbitRingView: View {
     let sectors: [Bool]
     let currentSector: Int
@@ -1655,46 +1666,51 @@ private struct RemyOrbitRingView: View {
 
     var body: some View {
         ZStack {
+            Circle()
+                .stroke(Color.white.opacity(0.08), lineWidth: 0.8)
+                .frame(width: 134, height: 134)
+
             ForEach(0..<24, id: \.self) { index in
                 let covered = index < sectors.count && sectors[index]
                 let isCurrent = index == currentSector
-                Capsule(style: .continuous)
-                    .fill(covered ? Color.white : Color.white.opacity(isCurrent && isCapturing ? 0.55 : 0.2))
-                    .frame(width: isCurrent && isCapturing ? 5 : 4, height: isCurrent ? 18 : 13)
-                    .offset(y: -82)
+                RoundedRectangle(cornerRadius: 1, style: .continuous)
+                    .fill(covered ? Color.white.opacity(0.95) : Color.white.opacity(isCurrent && isCapturing ? 0.45 : 0.15))
+                    .frame(width: 2, height: isCurrent ? 13 : 9)
+                    .offset(y: -73)
                     .rotationEffect(.degrees(Double(index) * 15))
             }
 
-            bandArc(band: 1, diameter: 132, opacity: 0.9)
-            bandArc(band: 0, diameter: 118, opacity: 0.6)
-            bandArc(band: 2, diameter: 104, opacity: 0.6)
+            bandArc(band: 1, diameter: 112, opacity: 0.9)
+            bandArc(band: 0, diameter: 94, opacity: 0.65)
+            bandArc(band: 2, diameter: 76, opacity: 0.45)
 
             if isCapturing {
                 Text("\(Int((coverage * 100).rounded()))%")
-                    .font(.system(size: 17, weight: .semibold, design: .rounded))
+                    .font(.system(size: 19, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(.white)
             } else {
                 Image(systemName: "scope")
-                    .font(.system(size: 22, weight: .light))
+                    .font(.system(size: 20, weight: .ultraLight))
                     .foregroundStyle(.white.opacity(0.85))
             }
         }
         .compositingGroup()
+        .allowsHitTesting(false)
     }
 
     private func bandArc(band: Int, diameter: CGFloat, opacity: Double) -> some View {
         let value = band < bandCoverage.count ? min(max(bandCoverage[band], 0), 1) : 0
         return ZStack {
             Circle()
-                .stroke(Color.white.opacity(0.1), lineWidth: 2)
+                .stroke(Color.white.opacity(0.07), lineWidth: 1.2)
                 .frame(width: diameter, height: diameter)
             if value > 0.005 {
                 Circle()
                     .trim(from: 0, to: max(value, 0.02))
                     .stroke(
                         Color.white.opacity(opacity),
-                        style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
+                        style: StrokeStyle(lineWidth: 1.8, lineCap: .round)
                     )
                     .rotationEffect(.degrees(-90))
                     .frame(width: diameter, height: diameter)

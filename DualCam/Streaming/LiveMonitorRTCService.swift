@@ -32,25 +32,25 @@ enum MonitorQualityPreset: String, CaseIterable, Identifiable {
 
     var maximumBitrateBps: Int {
         switch self {
-        case .smooth: return 2_500_000
-        case .balanced: return 5_000_000
-        case .clear: return 9_000_000
+        case .smooth: return 2_800_000
+        case .balanced: return 6_500_000
+        case .clear: return 14_000_000
         }
     }
 
     var startBitrateKbps: Int {
         switch self {
-        case .smooth: return 1_400
-        case .balanced: return 3_000
-        case .clear: return 5_000
+        case .smooth: return 1_600
+        case .balanced: return 3_800
+        case .clear: return 7_000
         }
     }
 
     var minimumBitrateKbps: Int {
         switch self {
-        case .smooth: return 300
-        case .balanced: return 600
-        case .clear: return 1_000
+        case .smooth: return 350
+        case .balanced: return 700
+        case .clear: return 1_600
         }
     }
 }
@@ -561,6 +561,9 @@ final class LiveMonitorRTCService: NSObject, ObservableObject {
             RTCIceServer(urlStrings: ["stun:stun1.l.google.com:19302"])
         ]
         configuration.sdpSemantics = .unifiedPlan
+        // DirectLink v44: pre-gather host candidates so LAN / hotspot direct links connect fast
+        // without waiting on public STUN timeouts when offline.
+        configuration.iceCandidatePoolSize = 2
         let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
         guard let pc = Self.factory.peerConnection(with: configuration, constraints: constraints, delegate: nil) else {
             return nil

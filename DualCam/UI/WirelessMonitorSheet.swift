@@ -1,4 +1,6 @@
+import AVFoundation
 import Combine
+import CoreImage
 import SwiftUI
 import UIKit
 import WebRTC
@@ -32,6 +34,9 @@ final class WirelessMonitorSession: ObservableObject {
     @Published private(set) var qualityPreset: MonitorQualityPreset = .balanced
     @Published private(set) var isRecoveringLink = false
     @Published private(set) var isSignallingOnline = false
+    @Published private(set) var listenerPort = 51920
+    @Published private(set) var localIPStrings: [String] = []
+    @Published private(set) var isDirectConnecting = false
 
     private var cancellables = Set<AnyCancellable>()
     private weak var cameraManager: CameraManager?
@@ -104,6 +109,15 @@ final class WirelessMonitorSession: ObservableObject {
                     self.rtc.recoverAfterSignallingReconnect()
                 }
             }
+            .store(in: &cancellables)
+        network.$listenerPort.receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.listenerPort = $0 }
+            .store(in: &cancellables)
+        network.$localIPv4Addresses.receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.localIPStrings = $0 }
+            .store(in: &cancellables)
+        network.$isDirectConnecting.receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.isDirectConnecting = $0 }
             .store(in: &cancellables)
     }
 
@@ -223,6 +237,20 @@ final class WirelessMonitorSession: ObservableObject {
 
     func restartDiscovery() {
         network.restartDiscovery()
+    }
+
+    func directConnectFromScan(_ raw: String) -> Bool {
+        guard let parsed = NetworkMonitorService.parseDirectPairingPayload(raw) else { return false }
+        HapticFeedback.play(.selection)
+        network.connectDirect(hosts: parsed.hosts, port: parsed.port, tokenHex: parsed.tokenHex)
+        return true
+    }
+
+    func directConnectManual(_ raw: String) -> Bool {
+        guard let target = NetworkMonitorService.parseManualDirectInput(raw) else { return false }
+        HapticFeedback.play(.selection)
+        network.connectDirect(hosts: target.hosts, port: target.port, tokenHex: nil)
+        return true
     }
 
     /// A dismissed pairing sheet only closes discovery when pairing never completed.
@@ -612,21 +640,37 @@ final class WirelessMonitorSession: ObservableObject {
     }
 }
 
+private enum WirelessConnectTab: String, CaseIterable {
+    case nearby = "附近"
+    case scan = "扫码"
+    case direct = "直连"
+}
+
 struct WirelessMonitorSheet: View {
     @ObservedObject var session: WirelessMonitorSession
     let onPairingSucceeded: () -> Void
     @EnvironmentObject private var cam: CameraManager
     @Environment(\.dismiss) private var dismiss
 
+    @State private var connectTab: WirelessConnectTab = .nearby
+    @State private var sheetDetent: PresentationDetent = .medium
+    @State private var manualInput = ""
+    @State private var manualError = false
+    @State private var qrImage: UIImage?
+    @State private var scanFeedback: String?
+    @State private var scanResetID = UUID()
+
+    // WirelessDirect v44: pure clear glass + QR / IP / nearby multi-path direct pairing
     var body: some View {
         ScrollView {
-            VStack(spacing: 16) {
+            VStack(spacing: 14) {
                 HStack {
-                    Text("跨设备互联")
+                    Text("互联")
                         .font(.system(size: 20, weight: .bold))
                         .foregroundStyle(.white)
                     Spacer(minLength: 0)
                     Button {
+                        HapticFeedback.play(.button)
                         session.pairingSheetDidClose()
                         dismiss()
                     } label: {
@@ -637,145 +681,30 @@ struct WirelessMonitorSheet: View {
                             .contentShape(Circle())
                             .liquidGlassCircle(prominence: 1, interactive: true)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(LiquidGlassPressStyle())
                     .accessibilityLabel("关闭")
                 }
 
-                if let code = session.pairingCode, !session.isSecurelyPaired {
-                    VStack(spacing: 14) {
-                        Text("安全验证码")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.6))
-                        Text(code)
-                            .font(.system(size: 38, weight: .semibold, design: .rounded).monospacedDigit())
-                            .tracking(8)
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .accessibilityLabel("安全配对验证码 \(code)")
-                        Text("两台设备验证码需一致")
-                            .font(.system(size: 12, weight: .regular))
-                            .foregroundStyle(.white.opacity(0.55))
-                        Button {
-                            HapticFeedback.play(.success)
-                            session.network.confirmPairing()
-                        } label: {
-                            Text("确认连接")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(.black)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 44)
-                                .background(Color.white, in: Capsule())
-                        }
-                        .buttonStyle(.plain)
+                segmentedControl
 
-                        Button {
-                            HapticFeedback.play(.button)
-                            session.network.rejectPairing()
-                        } label: {
-                            Text("拒绝")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.65))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(20)
-                    .liquidGlassCard(cornerRadius: 26, prominence: 1)
+                if session.isDirectConnecting {
+                    directProgressCard
+                } else if connectTab == .nearby {
+                    nearbyContent
+                } else if connectTab == .scan {
+                    scanContent
                 } else {
-                    VStack(spacing: 12) {
-                        HStack {
-                            Text(session.isSecurelyPaired ? "已连接设备" : "附近设备")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.6))
-                            Spacer(minLength: 0)
-                            if !session.isSecurelyPaired {
-                                Button {
-                                    HapticFeedback.play(.selection)
-                                    session.restartDiscovery()
-                                } label: {
-                                    Image(systemName: "arrow.clockwise")
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(.white)
-                                        .frame(width: 32, height: 32)
-                                        .contentShape(Circle())
-                                        .liquidGlassCircle(prominence: 1, interactive: true)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("重新搜索")
-                            }
-                        }
-
-                        if session.isSecurelyPaired {
-                            HStack(spacing: 12) {
-                                Image(systemName: "checkmark.circle")
-                                    .font(.system(size: 20, weight: .medium))
-                                    .foregroundStyle(.white)
-                                Text("已安全配对")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(.white)
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.horizontal, 16)
-                            .frame(height: 56)
-                            .liquidGlassCard(cornerRadius: 20, prominence: 1)
-                        } else if session.nearbyDevices.isEmpty {
-                            HStack(spacing: 10) {
-                                ProgressView()
-                                    .tint(.white)
-                                    .scaleEffect(0.8)
-                                Text(searchStatus)
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(.white.opacity(0.75))
-                                    .lineLimit(2)
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.horizontal, 16)
-                            .frame(minHeight: 60)
-                            .liquidGlassCard(cornerRadius: 20, prominence: 1)
-                        } else {
-                            ForEach(session.nearbyDevices) { device in
-                                Button {
-                                    HapticFeedback.play(.button)
-                                    session.network.connect(to: device)
-                                } label: {
-                                    HStack(spacing: 12) {
-                                        Image(systemName: device.name.localizedCaseInsensitiveContains("ipad") ? "ipad" : "iphone")
-                                            .font(.system(size: 20, weight: .regular))
-                                            .foregroundStyle(.white)
-                                            .frame(width: 28, height: 28)
-                                        Text(device.name)
-                                            .font(.system(size: 15, weight: .medium))
-                                            .foregroundStyle(.white)
-                                        Spacer(minLength: 0)
-                                        Image(systemName: "chevron.right")
-                                            .font(.system(size: 12, weight: .semibold))
-                                            .foregroundStyle(.white.opacity(0.45))
-                                    }
-                                    .padding(.horizontal, 16)
-                                    .frame(height: 58)
-                                    .contentShape(Rectangle())
-                                    .liquidGlassCard(cornerRadius: 20, prominence: 1, interactive: true)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                }
-
-                if !session.isSecurelyPaired {
-                    Text("两台设备连接同一 Wi-Fi，并允许本地网络访问")
-                        .font(.system(size: 11, weight: .regular))
-                        .foregroundStyle(.white.opacity(0.45))
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 2)
+                    directContent
                 }
             }
             .padding(.horizontal, 18)
             .padding(.top, 14)
-            .padding(.bottom, 28)
+            .padding(.bottom, 24)
         }
+        .scrollBounceBehavior(.basedOnSize)
         .background(Color.clear)
         .presentationBackground(Color.clear)
+        .presentationDetents([.medium, .large], selection: $sheetDetent)
         .preferredColorScheme(.dark)
         .onAppear {
             session.configure(cameraManager: cam)
@@ -785,12 +714,24 @@ struct WirelessMonitorSheet: View {
             } else {
                 session.startDiscovery()
             }
+            refreshQR()
+        }
+        .task(id: session.listenerPort) {
+            refreshQR()
+        }
+        .onChange(of: session.localIPStrings) { _, _ in
+            refreshQR()
         }
         .onDisappear {
             session.pairingSheetDidClose()
         }
         .onChange(of: session.pairingCode) { _, code in
-            if code != nil { HapticFeedback.play(.focus) }
+            if code != nil {
+                HapticFeedback.play(.focus)
+                if connectTab != .nearby {
+                    withAnimation(.easeOut(duration: 0.2)) { connectTab = .nearby }
+                }
+            }
         }
         .onChange(of: session.isSecurelyPaired) { _, paired in
             if paired {
@@ -801,13 +742,524 @@ struct WirelessMonitorSheet: View {
         }
     }
 
+    private var segmentedControl: some View {
+        HStack(spacing: 3) {
+            ForEach(WirelessConnectTab.allCases, id: \.rawValue) { item in
+                Button {
+                    HapticFeedback.play(.selection)
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        connectTab = item
+                        if item == .scan {
+                            scanFeedback = nil
+                            scanResetID = UUID()
+                            sheetDetent = .medium
+                        } else if item == .direct {
+                            refreshQR()
+                            sheetDetent = .large
+                        } else {
+                            sheetDetent = .medium
+                        }
+                    }
+                } label: {
+                    Text(item.rawValue)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(connectTab == item ? Color.black : Color.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 32)
+                        .background {
+                            if connectTab == item {
+                                Capsule(style: .continuous).fill(Color.white)
+                            }
+                        }
+                        .contentShape(Capsule(style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(4)
+        .liquidGlassCapsule(prominence: 1)
+    }
+
+    @ViewBuilder
+    private var nearbyContent: some View {
+        if let code = session.pairingCode, !session.isSecurelyPaired {
+            VStack(spacing: 14) {
+                Text("安全验证码")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.6))
+                Text(code)
+                    .font(.system(size: 38, weight: .semibold, design: .rounded).monospacedDigit())
+                    .tracking(7)
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityLabel("安全配对验证码 \(code)")
+                Button {
+                    HapticFeedback.play(.success)
+                    session.network.confirmPairing()
+                } label: {
+                    Text("确认连接")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.black)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background(Color.white, in: Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    HapticFeedback.play(.button)
+                    session.network.rejectPairing()
+                } label: {
+                    Text("取消")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.6))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(20)
+            .liquidGlassCard(cornerRadius: 26, prominence: 1)
+        } else if session.isSecurelyPaired {
+            Button {
+                HapticFeedback.play(.button)
+                onPairingSucceeded()
+                dismiss()
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(.white)
+                    Text("已安全连接")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.45))
+                }
+                .padding(.horizontal, 16)
+                .frame(height: 56)
+                .liquidGlassCard(cornerRadius: 22, prominence: 1, interactive: true)
+            }
+            .buttonStyle(LiquidGlassPressStyle())
+        } else {
+            VStack(spacing: 10) {
+                HStack {
+                    Text("附近设备")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.55))
+                    Spacer(minLength: 0)
+                    Button {
+                        HapticFeedback.play(.selection)
+                        session.restartDiscovery()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 30, height: 30)
+                            .contentShape(Circle())
+                            .liquidGlassCircle(prominence: 1, interactive: true)
+                    }
+                    .buttonStyle(LiquidGlassPressStyle())
+                    .accessibilityLabel("重新搜索")
+                }
+
+                if session.nearbyDevices.isEmpty {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                            .tint(.white)
+                            .scaleEffect(0.8)
+                        Text(searchStatus)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.8))
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 58)
+                    .liquidGlassCard(cornerRadius: 20, prominence: 1)
+                } else {
+                    ForEach(session.nearbyDevices) { device in
+                        Button {
+                            HapticFeedback.play(.button)
+                            session.network.connect(to: device)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: device.name.localizedCaseInsensitiveContains("ipad") ? "ipad" : "iphone")
+                                    .font(.system(size: 20, weight: .regular))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 28, height: 28)
+                                Text(device.name)
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                Spacer(minLength: 0)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(.white.opacity(0.45))
+                            }
+                            .padding(.horizontal, 16)
+                            .frame(height: 56)
+                            .contentShape(Rectangle())
+                            .liquidGlassCard(cornerRadius: 20, prominence: 1, interactive: true)
+                        }
+                        .buttonStyle(LiquidGlassPressStyle())
+                    }
+                }
+            }
+        }
+    }
+
+    private var directProgressCard: some View {
+        HStack(spacing: 12) {
+            ProgressView()
+                .tint(.white)
+            Text("正在直连")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white)
+            Spacer(minLength: 0)
+            Button {
+                HapticFeedback.play(.button)
+                session.network.cancelDirectConnect()
+            } label: {
+                Text("取消")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.7))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 18)
+        .frame(minHeight: 64)
+        .liquidGlassCard(cornerRadius: 22, prominence: 1)
+    }
+
+    private var scanContent: some View {
+        VStack(spacing: 14) {
+            ZStack {
+                DirectQRScannerView { code in
+                    handleScannedCode(code)
+                }
+                .id(scanResetID)
+                .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+
+                ScannerCornerFrame()
+                    .allowsHitTesting(false)
+            }
+            .frame(width: 224, height: 224)
+            .padding(.top, 4)
+
+            if let scanFeedback {
+                VStack(spacing: 8) {
+                    Text(scanFeedback)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.75))
+                    Button {
+                        HapticFeedback.play(.selection)
+                        self.scanFeedback = nil
+                        scanResetID = UUID()
+                    } label: {
+                        Text("重新扫描")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 16)
+                            .frame(height: 32)
+                            .background(Color.white, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else {
+                Text("扫描另一台设备的直连码")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.6))
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var directContent: some View {
+        VStack(spacing: 14) {
+            VStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .fill(Color.white)
+                    if let qrImage {
+                        Image(uiImage: qrImage)
+                            .resizable()
+                            .interpolation(.none)
+                            .frame(width: 156, height: 156)
+                    } else {
+                        ProgressView()
+                            .tint(.black)
+                    }
+                }
+                .frame(width: 184, height: 184)
+
+                HStack(spacing: 8) {
+                    Text("直连码")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.75))
+                    Text("端口 \(session.listenerPort)")
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.5))
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 16)
+            .liquidGlassCard(cornerRadius: 26, prominence: 1)
+
+            HStack(spacing: 8) {
+                TextField("", text: $manualInput, prompt: Text("对方 IP（可带端口）").foregroundStyle(Color.white.opacity(0.42)))
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.white)
+                    .keyboardType(.numbersAndPunctuation)
+                    .autocorrectionDisabled(true)
+                    .textInputAutocapitalization(.never)
+                    .submitLabel(.go)
+                    .onSubmit { submitManualIP() }
+                    .padding(.horizontal, 16)
+                    .frame(height: 46)
+                    .liquidGlassCapsule(prominence: 1)
+
+                Button {
+                    submitManualIP()
+                } label: {
+                    Image(systemName: "arrow.right")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.black)
+                        .frame(width: 46, height: 46)
+                        .background(Color.white, in: Circle())
+                }
+                .buttonStyle(LiquidGlassPressStyle())
+                .accessibilityLabel("IP 直连")
+            }
+
+            if manualError {
+                Text("IP 格式无效")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 4)
+            }
+
+            if !session.localIPStrings.isEmpty {
+                HStack(spacing: 8) {
+                    Text("本机 IP")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.45))
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(session.localIPStrings, id: \.self) { ip in
+                                Text(ip)
+                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(.white.opacity(0.8))
+                                    .padding(.horizontal, 10)
+                                    .frame(height: 26)
+                                    .liquidGlassCapsule(prominence: 0.7)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func refreshQR() {
+        let payload = session.network.directPairingPayload()
+        qrImage = DirectQRCodeImage.make(from: payload, side: 480)
+    }
+
+    private func handleScannedCode(_ code: String) {
+        guard !session.isDirectConnecting, !session.isSecurelyPaired else { return }
+        if session.directConnectFromScan(code) {
+            scanFeedback = nil
+        } else {
+            HapticFeedback.play(.button)
+            scanFeedback = "不是有效的 DualCam 直连码"
+        }
+    }
+
+    private func submitManualIP() {
+        let input = manualInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !input.isEmpty else { return }
+        if session.directConnectManual(input) {
+            manualError = false
+            manualInput = ""
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        } else {
+            manualError = true
+            HapticFeedback.play(.button)
+        }
+    }
+
     private var searchStatus: String {
         let value = session.networkStatusText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if value.isEmpty || value == "准备搜索附近设备" || value.contains("正在搜索") {
-            return "正在搜索附近设备…"
+        if value.contains("失败") || value.contains("直连") || value.contains("取消") {
+            return value
         }
-        if value.contains("重连") { return "正在恢复连接…" }
-        return value
+        return "正在搜索附近设备…"
+    }
+}
+
+private enum DirectQRCodeImage {
+    static let context = CIContext()
+
+    static func make(from string: String, side: CGFloat) -> UIImage? {
+        guard !string.isEmpty, let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
+        filter.setValue(Data(string.utf8), forKey: "inputMessage")
+        filter.setValue("M", forKey: "inputCorrectionLevel")
+        guard let output = filter.outputImage else { return nil }
+        let extent = output.extent.integral
+        guard extent.width > 0 else { return nil }
+        let scale = side / extent.width
+        let scaled = output.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        guard let cg = context.createCGImage(scaled, from: scaled.extent.integral) else { return nil }
+        return UIImage(cgImage: cg)
+    }
+}
+
+private struct ScannerCornerFrame: View {
+    var body: some View {
+        GeometryReader { geo in
+            let inset: CGFloat = 20
+            let left = inset
+            let right = geo.size.width - inset
+            let top = inset
+            let bottom = geo.size.height - inset
+            let arm: CGFloat = 26
+            Path { path in
+                path.move(to: CGPoint(x: left, y: top + arm))
+                path.addLine(to: CGPoint(x: left, y: top))
+                path.addLine(to: CGPoint(x: left + arm, y: top))
+
+                path.move(to: CGPoint(x: right - arm, y: top))
+                path.addLine(to: CGPoint(x: right, y: top))
+                path.addLine(to: CGPoint(x: right, y: top + arm))
+
+                path.move(to: CGPoint(x: right, y: bottom - arm))
+                path.addLine(to: CGPoint(x: right, y: bottom))
+                path.addLine(to: CGPoint(x: right - arm, y: bottom))
+
+                path.move(to: CGPoint(x: left + arm, y: bottom))
+                path.addLine(to: CGPoint(x: left, y: bottom))
+                path.addLine(to: CGPoint(x: left, y: bottom - arm))
+            }
+            .stroke(Color.white, style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round))
+        }
+    }
+}
+
+private struct DirectQRScannerView: UIViewControllerRepresentable {
+    let onCode: (String) -> Void
+
+    func makeUIViewController(context: Context) -> DirectQRScannerController {
+        let controller = DirectQRScannerController()
+        controller.onCode = onCode
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: DirectQRScannerController, context: Context) {
+        uiViewController.onCode = onCode
+    }
+
+    static func dismantleUIViewController(_ uiViewController: DirectQRScannerController, coordinator: ()) {
+        uiViewController.stopScanning()
+    }
+}
+
+private final class DirectQRScannerController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
+    var onCode: ((String) -> Void)?
+    private let captureSession = AVCaptureSession()
+    private var previewLayer: AVCaptureVideoPreviewLayer?
+    private let sessionQueue = DispatchQueue(label: "com.dualcam.directqr.session", qos: .userInitiated)
+    private var configured = false
+    private var delivered = false
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        view.clipsToBounds = true
+        let layer = AVCaptureVideoPreviewLayer(session: captureSession)
+        layer.videoGravity = .resizeAspectFill
+        layer.frame = view.bounds
+        view.layer.addSublayer(layer)
+        previewLayer = layer
+
+        sessionQueue.async { [weak self] in
+            self?.configureSessionIfNeeded()
+        }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        previewLayer?.frame = view.bounds
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        startScanning()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        stopScanning()
+    }
+
+    private func configureSessionIfNeeded() {
+        guard !configured else { return }
+        captureSession.beginConfiguration()
+        captureSession.sessionPreset = .high
+
+        guard let device = AVCaptureDevice.default(for: .video),
+              let input = try? AVCaptureDeviceInput(device: device),
+              captureSession.canAddInput(input) else {
+            captureSession.commitConfiguration()
+            return
+        }
+        captureSession.addInput(input)
+
+        let output = AVCaptureMetadataOutput()
+        guard captureSession.canAddOutput(output) else {
+            captureSession.commitConfiguration()
+            return
+        }
+        captureSession.addOutput(output)
+        output.setMetadataObjectsDelegate(self, queue: DispatchQueue.main)
+        if output.availableMetadataObjectTypes.contains(AVMetadataObject.ObjectType.qr) {
+            output.metadataObjectTypes = [AVMetadataObject.ObjectType.qr]
+        }
+        captureSession.commitConfiguration()
+        configured = true
+        captureSession.startRunning()
+    }
+
+    func startScanning() {
+        sessionQueue.async { [weak self] in
+            guard let self, self.configured, !self.captureSession.isRunning else { return }
+            self.captureSession.startRunning()
+        }
+    }
+
+    func stopScanning() {
+        sessionQueue.async { [weak self] in
+            guard let self, self.captureSession.isRunning else { return }
+            self.captureSession.stopRunning()
+        }
+    }
+
+    func metadataOutput(
+        _ output: AVCaptureMetadataOutput,
+        didOutput metadataObjects: [AVMetadataObject],
+        from connection: AVCaptureConnection
+    ) {
+        guard !delivered else { return }
+        for object in metadataObjects {
+            guard let readable = object as? AVMetadataMachineReadableCodeObject,
+                  let value = readable.stringValue, !value.isEmpty else { continue }
+            delivered = true
+            onCode?(value)
+            break
+        }
     }
 }
 
@@ -840,8 +1292,8 @@ struct WirelessMonitorRolePickerSheet: View {
             }
             .padding(.bottom, 2)
 
-            roleCard("接收对端画面", systemImage: "rectangle.on.rectangle", action: onReceive)
-            roleCard("共享本机画面", systemImage: "dot.radiowaves.left.and.right", action: onShare)
+            roleCard("接收画面", systemImage: "rectangle.on.rectangle", action: onReceive)
+            roleCard("共享画面", systemImage: "dot.radiowaves.left.and.right", action: onShare)
 
             Button {
                 onDisconnect()
@@ -970,7 +1422,7 @@ struct WirelessLinkHUDView: View {
                                     .frame(maxWidth: .infinity)
                                     .frame(height: 32)
                                     .contentShape(Capsule(style: .continuous))
-                                    .background(Color.white.opacity(0.12), in: Capsule(style: .continuous))
+                                    .background(Color.white.opacity(0.1), in: Capsule(style: .continuous))
                             }
                             .buttonStyle(.plain)
 

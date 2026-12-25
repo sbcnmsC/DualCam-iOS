@@ -51,6 +51,9 @@ struct CreativeGalleryView: View {
     @State private var cellFrames: [String: CGRect] = [:]
     @State private var marqueeStart: CGPoint? = nil
     @State private var marqueeCurrent: CGPoint? = nil
+    @State private var showSelectionShare = false
+    @State private var shareItemsSnapshot: [URL] = []
+    // LiquidGallery v44: Apple Photos inspired grid with unified pure-clear liquid glass bars
 
     private let photoColumns = [
         GridItem(.flexible(), spacing: 2),
@@ -68,7 +71,6 @@ struct CreativeGalleryView: View {
 
             VStack(spacing: 0) {
                 header
-                tabPicker
 
                 ZStack {
                     switch tab {
@@ -93,9 +95,14 @@ struct CreativeGalleryView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
 
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
                 if selectionMode {
                     selectionBar
+                } else {
+                    tabPicker
                 }
             }
         }
@@ -107,6 +114,9 @@ struct CreativeGalleryView: View {
         }
         .onChange(of: cam.compositePhotoURLs) { _, _ in rebuildMergedPhotos() }
         .onChange(of: cam.gallerySinglePhotoURLs) { _, _ in rebuildMergedPhotos() }
+        .sheet(isPresented: $showSelectionShare) {
+            SplatActivitySheet(items: shareItemsSnapshot)
+        }
         .fullScreenCover(item: $detailRoute) { route in
             switch route {
             case .photo(let url):
@@ -165,38 +175,58 @@ struct CreativeGalleryView: View {
         }
     }
 
+    private var itemCountSubtitle: String {
+        switch tab {
+        case .photos: return "\(currentItems.count) 张"
+        case .videos: return "\(currentItems.count) 段"
+        case .scenes: return "\(spatialLibrary.scenes.count) 个"
+        }
+    }
+
     private var header: some View {
         HStack(spacing: 12) {
             Button {
+                HapticFeedback.play(.button)
                 dismiss()
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 42, height: 42)
                     .contentShape(Circle())
                     .liquidGlassCircle(prominence: 1, interactive: true)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("返回相机")
 
-            Text("相册")
-                .font(.system(size: 20, weight: .bold))
-                .foregroundStyle(.white)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(tab.rawValue)
+                    .font(.system(size: 22, weight: .bold))
+                    .foregroundStyle(.white)
+                Text(itemCountSubtitle)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.5))
+                    .monospacedDigit()
+            }
+            .padding(.leading, 2)
 
             Spacer(minLength: 0)
 
             if tab != .scenes && !currentItems.isEmpty {
                 Button {
                     HapticFeedback.play(.button)
-                    selectionMode.toggle()
-                    selectedPaths.removeAll()
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        selectionMode.toggle()
+                        selectedPaths.removeAll()
+                        marqueeStart = nil
+                        marqueeCurrent = nil
+                    }
                 } label: {
                     Text(selectionMode ? "完成" : "选择")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .frame(height: 36)
+                        .padding(.horizontal, 16)
+                        .frame(height: 38)
                         .liquidGlassCapsule(prominence: 1, interactive: true)
                 }
                 .buttonStyle(.plain)
@@ -208,20 +238,22 @@ struct CreativeGalleryView: View {
     }
 
     private var tabPicker: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: 3) {
             ForEach(CreativeAlbumTab.allCases, id: \.rawValue) { item in
                 Button {
                     HapticFeedback.play(.selection)
                     tab = item
                     selectionMode = false
                     selectedPaths.removeAll()
+                    marqueeStart = nil
+                    marqueeCurrent = nil
                     if item == .scenes { spatialLibrary.reload() }
                 } label: {
                     Text(item.rawValue)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(tab == item ? Color.black : Color.white)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 32)
+                        .frame(height: 36)
                         .background {
                             if tab == item {
                                 Capsule(style: .continuous).fill(Color.white)
@@ -232,10 +264,10 @@ struct CreativeGalleryView: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(3)
-        .frame(width: 246)
+        .padding(4)
+        .frame(width: 264)
         .liquidGlassCapsule(prominence: 1)
-        .padding(.bottom, 12)
+        .padding(.bottom, 10)
     }
 
     private var photoGrid: some View {
@@ -247,31 +279,41 @@ struct CreativeGalleryView: View {
                     } label: {
                         ZStack(alignment: .bottomLeading) {
                             GalleryPhotoThumbnail(url: url)
+                                .frame(maxWidth: .infinity)
                                 .aspectRatio(1, contentMode: .fit)
                                 .background(Color.black)
                                 .clipped()
 
+                            LinearGradient(
+                                colors: [.clear, .black.opacity(0.35)],
+                                startPoint: .center,
+                                endPoint: .bottom
+                            )
+                            .allowsHitTesting(false)
+
                             HStack(spacing: 5) {
                                 if compositePathSet.contains(url.path) {
                                     Image(systemName: "rectangle.on.rectangle")
-                                        .font(.system(size: 10, weight: .bold))
+                                        .font(.system(size: 10, weight: .semibold))
                                 }
                                 if cam.archivedLiveMovieURL(for: url) != nil {
                                     Image(systemName: "livephoto")
-                                        .font(.system(size: 10, weight: .bold))
+                                        .font(.system(size: 11, weight: .medium))
                                 }
                             }
                             .foregroundStyle(.white)
                             .shadow(color: .black.opacity(0.5), radius: 2, y: 1)
                             .padding(7)
+                            .opacity(selectionMode && selectedPaths.contains(url.path) ? 0 : 1)
                         }
-                        .overlay(alignment: .topTrailing) {
+                        .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+                        .overlay(alignment: .bottomTrailing) {
                             selectionIndicator(for: url)
                         }
                         .overlay {
                             if selectionMode && selectedPaths.contains(url.path) {
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.95), lineWidth: 2)
+                                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                    .strokeBorder(Color.white, lineWidth: 3)
                             }
                         }
                         .background {
@@ -297,7 +339,7 @@ struct CreativeGalleryView: View {
             .overlay { marqueeOverlay }
             .simultaneousGesture(marqueeGesture)
             .padding(.horizontal, 2)
-            .padding(.bottom, 24)
+            .padding(.bottom, 96)
         }
     }
 
@@ -310,12 +352,13 @@ struct CreativeGalleryView: View {
                     } label: {
                         ZStack {
                             GalleryVideoThumbnail(url: url)
+                                .frame(maxWidth: .infinity)
                                 .aspectRatio(1, contentMode: .fit)
                                 .background(Color.black)
                                 .clipped()
 
                             LinearGradient(
-                                colors: [.clear, .black.opacity(0.45)],
+                                colors: [.clear, .black.opacity(0.5)],
                                 startPoint: .center,
                                 endPoint: .bottom
                             )
@@ -325,23 +368,26 @@ struct CreativeGalleryView: View {
                                 Spacer(minLength: 0)
                                 HStack {
                                     Image(systemName: "play.fill")
-                                        .font(.system(size: 10, weight: .bold))
+                                        .font(.system(size: 9, weight: .semibold))
                                     Spacer(minLength: 2)
                                     GalleryVideoDurationLabel(url: url)
                                 }
                                 .foregroundStyle(.white)
-                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .font(.system(size: 10.5, weight: .semibold))
                                 .monospacedDigit()
-                                .padding(7)
+                                .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+                                .padding(8)
+                                .padding(.bottom, selectionMode ? 24 : 0)
                             }
                         }
-                        .overlay(alignment: .topTrailing) {
+                        .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+                        .overlay(alignment: .bottomTrailing) {
                             selectionIndicator(for: url)
                         }
                         .overlay {
                             if selectionMode && selectedPaths.contains(url.path) {
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.95), lineWidth: 2)
+                                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                    .strokeBorder(Color.white, lineWidth: 3)
                             }
                         }
                         .background {
@@ -367,7 +413,7 @@ struct CreativeGalleryView: View {
             .overlay { marqueeOverlay }
             .simultaneousGesture(marqueeGesture)
             .padding(.horizontal, 2)
-            .padding(.bottom, 24)
+            .padding(.bottom, 96)
         }
     }
 
@@ -384,16 +430,16 @@ struct CreativeGalleryView: View {
                                 plyURL: spatialLibrary.previewURL(for: scene),
                                 refreshID: spatialLibrary.coverVersion
                             )
+                            .frame(maxWidth: .infinity)
                             .aspectRatio(1, contentMode: .fit)
-                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                             .overlay(alignment: .topLeading) {
-                                Text("3D")
-                                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                                Image(systemName: "view.3d")
+                                    .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(.white)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 4)
-                                    .liquidGlassCapsule(prominence: 0.85)
-                                    .padding(8)
+                                    .padding(6)
+                                    .liquidGlassCircle(prominence: 0.85)
+                                    .padding(10)
                             }
                             Text(scene.formattedDate)
                                 .font(.system(size: 11, weight: .medium))
@@ -412,9 +458,9 @@ struct CreativeGalleryView: View {
                     }
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 14)
             .padding(.top, 4)
-            .padding(.bottom, 24)
+            .padding(.bottom, 96)
         }
     }
 
@@ -423,82 +469,87 @@ struct CreativeGalleryView: View {
         if selectionMode {
             let selected = selectedPaths.contains(url.path)
             ZStack {
-                Circle()
-                    .fill(selected ? Color.white : Color.black.opacity(0.28))
-                    .frame(width: 22, height: 22)
-                Circle()
-                    .strokeBorder(Color.white.opacity(0.9), lineWidth: 1.4)
-                    .frame(width: 22, height: 22)
                 if selected {
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: 22, height: 22)
                     Image(systemName: "checkmark")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(.black)
+                } else {
+                    Circle()
+                        .fill(Color.black.opacity(0.2))
+                        .frame(width: 22, height: 22)
+                    Circle()
+                        .strokeBorder(Color.white.opacity(0.95), lineWidth: 1.5)
+                        .frame(width: 22, height: 22)
                 }
             }
-            .padding(8)
+            .frame(width: 26, height: 26)
+            .shadow(color: .black.opacity(0.3), radius: 3, y: 1)
+            .padding(6)
+            .allowsHitTesting(false)
         }
     }
 
     private var selectionBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 14) {
             Button {
+                HapticFeedback.play(.selection)
                 if selectedPaths.count == currentItems.count {
                     selectedPaths.removeAll()
                 } else {
                     selectedPaths = Set(currentItems.map(\.path))
                 }
             } label: {
-                Text(selectedPaths.count == currentItems.count && !currentItems.isEmpty ? "取消全选" : "全选")
-                    .font(.system(size: 13, weight: .semibold))
+                Text(selectedPaths.count == currentItems.count && !currentItems.isEmpty ? "取消" : "全选")
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.white)
+                    .padding(.vertical, 8)
             }
             .buttonStyle(.plain)
 
-            if selectedPaths.isEmpty {
-                Text("可滑动框选")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.6))
-            } else {
-                Text("\(selectedPaths.count)")
-                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.65))
-                    .monospacedDigit()
-            }
+            Text("\(selectedPaths.count)")
+                .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.75))
+                .monospacedDigit()
 
             Spacer(minLength: 0)
 
-            Button {
-                exportSelection()
-            } label: {
-                Image(systemName: "square.and.arrow.down")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.black)
-                    .frame(width: 44, height: 40)
-                    .background(Color.white.opacity(selectedPaths.isEmpty ? 0.4 : 1), in: Capsule())
+            HStack(spacing: 10) {
+                selectionBarIcon("square.and.arrow.up", label: "分享所选") {
+                    let targets = currentItems.filter { selectedPaths.contains($0.path) }
+                    guard !targets.isEmpty else { return }
+                    shareItemsSnapshot = targets
+                    showSelectionShare = true
+                }
+                selectionBarIcon("square.and.arrow.down", label: "导出所选到系统照片") {
+                    exportSelection()
+                }
+                selectionBarIcon("trash", label: "删除所选") {
+                    guard !selectedPaths.isEmpty else { return }
+                    deleteConfirm = true
+                }
             }
-            .buttonStyle(.plain)
-            .disabled(selectedPaths.isEmpty)
-            .accessibilityLabel("导出所选到系统照片")
-
-            Button {
-                guard !selectedPaths.isEmpty else { return }
-                deleteConfirm = true
-            } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 44, height: 40)
-                    .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .disabled(selectedPaths.isEmpty)
-            .accessibilityLabel("删除所选")
         }
+        .padding(.horizontal, 20)
+        .frame(height: 62)
+        .liquidGlassCapsule(prominence: 1)
         .padding(.horizontal, 16)
-        .frame(height: 58)
-        .liquidGlassCard(cornerRadius: 26, prominence: 1)
-        .padding(.horizontal, 14)
-        .padding(.bottom, 8)
+        .padding(.bottom, 10)
+    }
+
+    private func selectionBarIcon(_ icon: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(.white.opacity(selectedPaths.isEmpty ? 0.35 : 1))
+                .frame(width: 40, height: 40)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(selectedPaths.isEmpty)
+        .accessibilityLabel(label)
     }
 
     private func emptyState(icon: String, title: String) -> some View {
@@ -732,7 +783,7 @@ private struct GalleryPhotoThumbnail: View {
             .frame(width: geo.size.width, height: geo.size.height)
         }
         .task(id: url.path) {
-            image = await GalleryImageLoader.load(url, maxPixel: 480)
+            image = await GalleryImageLoader.load(url, maxPixel: 640)
         }
     }
 }
@@ -777,7 +828,7 @@ private struct GalleryVideoThumbnail: View {
             let generated: UIImage? = await Task.detached(priority: .utility) {
                 let gen = AVAssetImageGenerator(asset: AVURLAsset(url: URL(fileURLWithPath: path)))
                 gen.appliesPreferredTrackTransform = true
-                gen.maximumSize = CGSize(width: 480, height: 480)
+                gen.maximumSize = CGSize(width: 640, height: 640)
                 guard let cg = try? gen.copyCGImage(at: .zero, actualTime: nil) else { return nil }
                 return UIImage(cgImage: cg)
             }.value
@@ -1087,12 +1138,11 @@ private struct GalleryPhotoDetailView: View {
                     zoom = 1
                     pinchStartZoom = 1
                 } label: {
-                    Text("合成")
-                        .font(.system(size: 12, weight: .semibold))
+                    Image(systemName: "rectangle.on.rectangle")
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(.black)
-                        .padding(.horizontal, 12)
-                        .frame(height: 36)
-                        .background(Color.white, in: Capsule())
+                        .frame(width: 42, height: 42)
+                        .background(Color.white, in: Circle())
                 }
                 .buttonStyle(.plain)
                 .padding(.leading, 4)
@@ -1110,13 +1160,13 @@ private struct GalleryPhotoDetailView: View {
             Image(systemName: icon)
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(active ? Color.black : Color.white)
-                .frame(width: 44, height: 40)
+                .frame(width: 42, height: 42)
                 .background {
                     if active {
-                        Capsule(style: .continuous).fill(Color.white)
+                        Circle().fill(Color.white)
                     }
                 }
-                .contentShape(Capsule(style: .continuous))
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
