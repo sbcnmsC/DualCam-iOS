@@ -32,6 +32,8 @@ targets:
       - package: WebRTC
       - package: MetalSplatter
         product: MetalSplatter
+      - package: Msplat
+        product: Msplat
       - target: DualCamLiveActivityExtension
         embed: true
     settings:
