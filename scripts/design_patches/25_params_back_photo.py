@@ -108,6 +108,7 @@ def main():
     apply_cached("p64_*.b64", CAMERA, "ShutterMem v64:", "64_shutter_memory")
     apply_cached("p64b_*.b64", CAMERA, "ShutterMem v64b:", "64b_label_fix")
     apply_cached("p65_*.b64", CAMERA, "LiveSave v65:", "65_live_save_and_format")
+    apply_cached("p65b_*.b64", CAMERA, "LiveSave v65b:", "65b_compile_fix")
 
 if __name__ == "__main__":
     main()
