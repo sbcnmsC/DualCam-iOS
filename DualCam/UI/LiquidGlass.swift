@@ -265,27 +265,12 @@ extension View {
 /// native `Glass.tint(_:)` optical pipeline — never a flat opaque color slab.
 struct AppleCircleGlassBackground: View {
     var tint: Color? = nil
-    var interactive: Bool = true
-    /// CC board mode: solid-feel circular backing plate (white when active, dark slate when idle),
-    /// never yellow-tinted and never a bare transparent layer over the viewfinder.
-    var activeBoard: Bool = false
+    /// Keep false for grids of glass circles over live camera video so GlassEffectContainer
+    /// can render all circles in one static backdrop pass without per-circle touch lens updates.
+    var interactive: Bool = false
 
     var body: some View {
-        if activeBoard {
-            Circle()
-                .fill(.ultraThinMaterial)
-                .overlay {
-                    Circle().fill(activeBoardFill)
-                }
-                .overlay {
-                    Circle().strokeBorder(
-                        Color.white.opacity(tint == nil ? 0.16 : 0.45),
-                        lineWidth: 0.8
-                    )
-                }
-                .shadow(color: Color.black.opacity(0.18), radius: 4, y: 1)
-                .allowsHitTesting(false)
-        } else if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, *) {
             Color.clear
                 .glassEffect(makeGlass(), in: Circle())
                 .allowsHitTesting(false)
@@ -305,11 +290,6 @@ struct AppleCircleGlassBackground: View {
                 }
                 .allowsHitTesting(false)
         }
-    }
-
-    private var activeBoardFill: Color {
-        if let tint { return tint }
-        return Color(red: 0.16, green: 0.16, blue: 0.17).opacity(0.84)
     }
 
     @available(iOS 26.0, *)

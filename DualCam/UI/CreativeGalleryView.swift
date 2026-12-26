@@ -133,7 +133,7 @@ private struct GalleryLensGlassBar: View {
         .padding(4)
         .frame(maxWidth: 320)
         .background {
-            GalleryGlassPillBackground(interactive: true)
+            GalleryGlassPillBackground(interactive: false)
         }
         .environment(\.liquidGlassIsNested, false)
     }
@@ -2217,7 +2217,6 @@ private struct GalleryPhotoDetailView: View {
                 Spacer(minLength: 0)
 
                 VStack(spacing: 10) {
-                    infoChipsSection
                     infoCapsule
                     if !lensOptions.isEmpty {
                         GalleryLensGlassBar(
@@ -2345,76 +2344,64 @@ private struct GalleryPhotoDetailView: View {
         return CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
     }
 
-    // Bottom Liquid Glass info chips: Live Photo badge (tap to play/stop Live) + real pixel size chip.
-    @ViewBuilder
-    private var infoChipsSection: some View {
-        if currentLiveMovieURL != nil {
-            HStack(spacing: 8) {
-                if currentLiveMovieURL != nil {
-                    Button {
-                        toggleLivePlayback()
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "livephoto")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(showingLiveMotion ? Color(red: 1.0, green: 0.82, blue: 0.2) : Color.white)
-                            Text("实况")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.white)
-                        }
-                        .padding(.horizontal, 13)
-                        .frame(height: 32)
-                        .background {
-                            GalleryGlassPillBackground(interactive: true)
-                        }
-                        .contentShape(Capsule(style: .continuous))
-                    }
-                    .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.95))
-                    .accessibilityLabel(showingLiveMotion ? "停止播放实况" : "播放实况")
-                }
-
-            }
-            .environment(\.liquidGlassIsNested, false)
-        }
-    }
-
-    /// Bottom info capsule (36x36 lens thumbnail, date, real EXIF) on native Liquid Glass.
+    /// Bottom Liquid Glass status capsule: 44pt rounded thumbnail, date + EXIF/pixel lines,
+    /// and the Live Photo badge aligned inside the right end on the same vertical centerline.
     private var infoCapsule: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             ZStack {
                 if let img = displayedBaseImage {
                     Image(uiImage: img)
                         .resizable()
                         .scaledToFill()
                 } else {
-                    Circle().fill(Color.white.opacity(0.12))
+                    Color.white.opacity(0.12)
                     Image(systemName: "camera.fill")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.85))
                 }
             }
-            .frame(width: 36, height: 36)
-            .clipShape(Circle())
+            .frame(width: 44, height: 44)
+            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(dateText.isEmpty ? "照片" : dateText)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 14.5, weight: .semibold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                 Text(exifText.isEmpty ? " " : exifText)
-                    .font(.system(size: 11, weight: .medium, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.8))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.92))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.82)
             }
 
             Spacer(minLength: 8)
+
+            if currentLiveMovieURL != nil {
+                Button {
+                    toggleLivePlayback()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "livephoto")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("实况")
+                            .font(.system(size: 12.5, weight: .semibold))
+                    }
+                    .foregroundStyle(showingLiveMotion ? Color(red: 1.0, green: 0.84, blue: 0.04) : Color.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 10)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.94))
+                .accessibilityLabel(showingLiveMotion ? "停止播放实况" : "播放实况")
+            }
         }
-        .padding(.leading, 8)
-        .padding(.trailing, 14)
-        .padding(.vertical, 6)
+        .padding(.leading, 10)
+        .padding(.trailing, currentLiveMovieURL != nil ? 8 : 18)
+        .padding(.vertical, 8)
         .frame(maxWidth: 340)
         .background {
-            GalleryGlassPillBackground(interactive: true)
+            GalleryGlassPillBackground(interactive: false)
         }
         .environment(\.liquidGlassIsNested, false)
     }

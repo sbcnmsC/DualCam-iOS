@@ -147,7 +147,7 @@ struct ToolPanel: View {
                     .foregroundStyle(Color.white)
                     .frame(width: 30, height: 30)
                     .background {
-                        AppleCircleGlassBackground(tint: nil, interactive: true)
+                        AppleCircleGlassBackground(tint: nil, interactive: false)
                     }
                     .frame(width: 44, height: 32, alignment: .trailing)
                     .contentShape(Rectangle())
@@ -209,11 +209,11 @@ struct ToolPanel: View {
                 } label: {
                     Image(systemName: item.icon)
                         .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(selected ? Color.black : Color.white)
+                        .foregroundStyle(selected ? Color(red: 1.0, green: 0.84, blue: 0.04) : Color.white)
                         .frame(width: 40, height: 40)
                         .background {
                             if tab == .home {
-                                AppleCircleGlassBackground(tint: selected ? Color.yellow : nil, interactive: true)
+                                AppleCircleGlassBackground(tint: nil, interactive: false)
                             } else {
                                 Circle().fill(Color.white.opacity(selected ? 0.92 : 0.10))
                             }
@@ -996,20 +996,20 @@ private struct ControlCenterHubGrid: View {
         }
     }
 
+    private static let activeSymbolColor = Color(red: 1.0, green: 0.84, blue: 0.04)
+    private static let idleSymbolColor = Color.white
+
     private func circleLabel(info: HubActionPresentation) -> some View {
         Image(systemName: info.icon)
             .font(.system(size: circleIconSize, weight: .semibold))
-            .foregroundStyle(info.isActive ? Color(white: 0.12) : Color.white)
+            .foregroundStyle(info.isActive ? Self.activeSymbolColor : Self.idleSymbolColor)
             .contentTransition(.symbolEffect(.replace))
             .frame(width: circleSize, height: circleSize)
             .background {
-                AppleCircleGlassBackground(
-                    tint: info.isActive ? Color.white.opacity(0.94) : nil,
-                    interactive: true,
-                    activeBoard: true
-                )
+                // Native Liquid Glass circle stays unchanged; only the icon stroke color changes.
+                AppleCircleGlassBackground(tint: nil, interactive: false)
             }
-            .tint(info.isActive ? Color(white: 0.12) : Color.white)
+            .tint(info.isActive ? Self.activeSymbolColor : Self.idleSymbolColor)
             .contentShape(Circle())
             .frame(maxWidth: .infinity, alignment: .center)
             .frame(height: circleSize + 8)
@@ -1175,19 +1175,18 @@ struct CaptureGridPage: View {
             HapticFeedback.play(.selection)
             action()
         } label: {
+            let lineColor = active
+                ? Color(red: 1.0, green: 0.84, blue: 0.04)
+                : Color.white
             Image(systemName: icon)
                 .font(.system(size: circleIconSize, weight: .semibold))
-                .foregroundStyle(active ? Color(white: 0.12) : Color.white)
+                .foregroundStyle(lineColor)
                 .contentTransition(.symbolEffect(.replace))
                 .frame(width: circleSize, height: circleSize)
                 .background {
-                    AppleCircleGlassBackground(
-                        tint: active ? Color.white.opacity(0.94) : nil,
-                        interactive: true,
-                        activeBoard: true
-                    )
+                    AppleCircleGlassBackground(tint: nil, interactive: false)
                 }
-                .tint(active ? Color(white: 0.12) : Color.white)
+                .tint(lineColor)
                 .contentShape(Circle())
                 .frame(maxWidth: .infinity, alignment: .center)
                 .frame(height: circleSize + 8)
