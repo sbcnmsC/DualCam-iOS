@@ -5,6 +5,7 @@ on:
     branches: [ci/zoom-gallery-r6]
     paths:
       - '.github/workflows/zoom-gallery-r6-intel.yml'
+      - 'ci-patches/r6_patch.b64'
   workflow_dispatch:
 
 concurrency:
