@@ -30,16 +30,20 @@ jobs:
       - name: Apply CC fix patch and commit to branch
         shell: bash
         run: |
-          set -euo pipefail
-          base64 --decode ci-patches/cc-fix.patch.b64 | gunzip > ci-patches/cc-fix.patch
-          git apply --check ci-patches/cc-fix.patch
-          git apply ci-patches/cc-fix.patch
-          rm -f ci-patches/cc-fix.patch ci-patches/cc-fix.patch.b64
+          set -uo pipefail
+          python3 -c "import base64,gzip,pathlib; p=pathlib.Path('ci-patches'); (p/'cc-fix.patch').write_bytes(gzip.decompress(base64.b64decode((p/'cc-fix.patch.b64').read_bytes())))"
+          if [ $? -ne 0 ]; then echo "::error::decode failed"; exit 1; fi
+          git apply --check -v ci-patches/cc-fix.patch 2>apply_err.log
+          if [ $? -ne 0 ]; then while IFS= read -r l; do echo "::error::apply-check: $l"; done < apply_err.log; exit 1; fi
+          git apply ci-patches/cc-fix.patch 2>apply_err2.log
+          if [ $? -ne 0 ]; then while IFS= read -r l; do echo "::error::apply: $l"; done < apply_err2.log; exit 1; fi
+          rm -f ci-patches/cc-fix.patch ci-patches/cc-fix.patch.b64 apply_err.log apply_err2.log
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add -A
-          git commit -m "fix: CC icon boards no yellow, concise menus, inline zoom bubble, smooth recording zoom, safe 1080p120 config"
-          git push https://x-access-token:${{ github.token }}@github.com/sbcnmsC/DualCam-iOS.git HEAD:fix/cc-zoom-120fps-2026-12-26
+          git commit -m "fix: CC icon boards no yellow, concise menus, inline zoom bubble, smooth recording zoom, safe 1080p120 config" || { echo "::error::commit failed"; exit 1; }
+          git push https://x-access-token:${{ github.token }}@github.com/sbcnmsC/DualCam-iOS.git HEAD:fix/cc-zoom-120fps-2026-12-26 2>push_err.log
+          if [ $? -ne 0 ]; then while IFS= read -r l; do echo "::error::push: $l"; done < push_err.log; exit 1; fi
 
       - name: Select Xcode 26
         timeout-minutes: 3
