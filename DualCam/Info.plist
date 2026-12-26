@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
+<!-- DualCam 1.0.0 (16) Final: consolidated resolved fixes -->
 <dict>
   <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
   <key>CFBundleDisplayName</key><string>DualCam</string>
