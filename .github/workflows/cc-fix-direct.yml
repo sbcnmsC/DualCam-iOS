@@ -1,0 +1,202 @@
+name: CC Fix Direct IPA
+
+on:
+  push:
+    branches: [ci/cc-fix-build2]
+    paths:
+      - '.github/workflows/cc-fix-direct.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: dualcam-cc-direct-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, macos-26-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    env:
+      APP_NAME: DualCam
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode 26
+        timeout-minutes: 3
+        run: |
+          python3 - <<'PY'
+          import glob, os, re, subprocess
+
+          def version_key(path):
+              nums = re.findall(r"\d+", os.path.basename(path))
+              return tuple(int(n) for n in nums) if nums else (0,)
+
+          # Highest Xcode 26 first, and only candidates with a real iPhoneOS SDK on disk.
+          apps = sorted(glob.glob("/Applications/Xcode_26*.app"), key=version_key, reverse=True)
+          for app in apps:
+              dev = os.path.join(app, "Contents", "Developer")
+              sdk = os.path.join(dev, "Platforms", "iPhoneOS.platform", "Developer", "SDKs", "iPhoneOS.sdk")
+              if not os.path.isdir(dev) or not os.path.isdir(sdk):
+                  print("Skipping (missing iPhoneOS SDK):", app, flush=True)
+                  continue
+              print("Trying", app, flush=True)
+              subprocess.run(["sudo", "xcode-select", "-s", dev], check=True)
+              try:
+                  r = subprocess.run(["xcodebuild", "-version"], timeout=25, capture_output=True, text=True)
+              except subprocess.TimeoutExpired:
+                  print("Probe timed out for", app, flush=True)
+                  continue
+              if r.returncode == 0 and "Xcode" in r.stdout:
+                  print(r.stdout.strip())
+                  print("Selected", app)
+                  raise SystemExit(0)
+              print("Probe failed for", app, r.stderr.strip(), flush=True)
+          print("::error::No responsive Xcode 26 with iPhoneOS SDK found on runner")
+          raise SystemExit(1)
+          PY
+
+      - name: Install build tools
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          downloaded=0
+          for attempt in 1 2 3; do
+            if curl -fL -4 --http1.1 --connect-timeout 10 --max-time 60 -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.44.1/xcodegen.zip; then
+              downloaded=1
+              break
+            fi
+            echo "XcodeGen download attempt ${attempt} failed, retrying..."
+            sleep 2
+          done
+          if [ "$downloaded" = "1" ]; then
+            unzip -q /tmp/xcodegen.zip -d /tmp
+            sudo /tmp/xcodegen/install.sh /usr/local
+          else
+            echo "Prebuilt download unavailable, using Homebrew"
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Build pinned on-device 3DGS engine
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p Vendor
+          git clone https://github.com/frs0n/msplat-ios.git Vendor/msplat-ios
+          git -C Vendor/msplat-ios checkout e8611098583059b82e0b7d35259fb4e9c42df248
+          sed -i '' 's/set(MSPLAT_METAL_LANGUAGE_STANDARD "metal4.0" CACHE STRING/set(MSPLAT_METAL_LANGUAGE_STANDARD "metal3.2" CACHE STRING/' Vendor/msplat-ios/CMakeLists.txt
+          BUILD_JOBS=4 IOS_DEPLOYMENT_TARGET=18.0 bash Vendor/msplat-ios/scripts/build-xcframework.sh
+          test -d Vendor/msplat-ios/MsplatCore.xcframework
+          test -f Vendor/msplat-ios/swift/Sources/Msplat/Resources/default-ios.metallib
+
+      - name: Render App Icon
+        run: |
+          set -euo pipefail
+          ICON_OUT="DualCam/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
+          mkdir -p /tmp/dualcam-icon
+          if qlmanage -t -s 1024 -o /tmp/dualcam-icon scripts/DualCam-AppIcon.svg >/dev/null 2>&1 && [ -f /tmp/dualcam-icon/DualCam-AppIcon.svg.png ]; then
+            cp /tmp/dualcam-icon/DualCam-AppIcon.svg.png "$ICON_OUT"
+          else
+            swift - scripts/DualCam-AppIcon.svg "$ICON_OUT" <<'SWIFT'
+          import AppKit
+          let args = CommandLine.arguments
+          guard let image = NSImage(contentsOfFile: args[1]),
+                let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1024, pixelsHigh: 1024, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { exit(1) }
+          NSGraphicsContext.saveGraphicsState()
+          NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+          image.draw(in: NSRect(x: 0, y: 0, width: 1024, height: 1024))
+          NSGraphicsContext.restoreGraphicsState()
+          guard let data = rep.representation(using: .png, properties: [:]) else { exit(1) }
+          try data.write(to: URL(fileURLWithPath: args[2]))
+          SWIFT
+          fi
+          file "$ICON_OUT"
+
+      - name: Generate Xcode project
+        run: |
+          xcodegen generate
+          sed -i '' -E 's/objectVersion = 77;/objectVersion = 60;/; s/preferredProjectObjectVersion = 77;/preferredProjectObjectVersion = 60;/' "$APP_NAME.xcodeproj/project.pbxproj"
+
+      - name: Build unsigned IPA
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project "$APP_NAME.xcodeproj" \
+            -scheme "$APP_NAME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build.log
+
+          APP=$(find build/DerivedData/Build/Products -maxdepth 3 -name "$APP_NAME.app" | head -n 1)
+          echo "App bundle: $APP"
+
+          BEFORE=$(du -sk "$APP" | cut -f1)
+          echo "::notice::App bundle before slimming: ${BEFORE} KB"
+          for BIN in "$APP/$APP_NAME" "$APP"/PlugIns/*.appex/*; do
+            [ -f "$BIN" ] || continue
+            if file -b "$BIN" | grep -q 'Mach-O'; then
+              echo "strip -x $BIN"
+              xcrun strip -x "$BIN"
+            fi
+          done
+          find "$APP" -type f -name '*.metallib' \( -name '*simulator*' -o -name '*macos*' \) -print -delete
+
+          AFTER=$(du -sk "$APP" | cut -f1)
+          echo "::notice::App bundle after slimming: ${AFTER} KB (saved $((BEFORE - AFTER)) KB)"
+
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry "$APP_NAME.ipa" Payload
+          ls -l "$APP_NAME.ipa" | awk '{printf "::notice::IPA size: %.2f MB\\n", $5/1048576}'
+
+      - name: Annotate compiler errors
+        if: failure()
+        run: |
+          if [ -f build.log ]; then
+            grep -E "error" build.log | sort -u | head -40 | while IFS= read -r line; do echo "::error::${line}"; done
+          fi
+
+      - name: Upload IPA
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: DualCam-ipa-${{ matrix.runner }}
+          path: DualCam.ipa
+          if-no-files-found: error
+
+      - name: Publish IPA Release
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="cc-zoom-120fps-${{ matrix.runner }}-$(date +%m%d-%H%M)"
+          gh release create "$TAG" DualCam.ipa \
+            --title "DualCam CC-Zoom-120fps $TAG" \
+            --notes "独立分支自动构建（未签名 IPA，用于侧载真机测试）。包含：控制中心去黄加底板、精简菜单文案、焦距显示平齐下移、录像变焦卡顿优化、1080P120 帧稳定性修复。" \
+            --prerelease
+
+      - name: Upload build log
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcode-build-log-${{ matrix.runner }}
+          path: build.log
+          if-no-files-found: ignore
