@@ -9,8 +9,8 @@
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>DualCam</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.4.2</string>
-  <key>CFBundleVersion</key><string>15</string>
+  <key>CFBundleShortVersionString</key><string>1.0.0</string>
+  <key>CFBundleVersion</key><string>16</string>
   <key>LSRequiresIPhoneOS</key><true/>
   <key>NSSupportsLiveActivities</key><true/>
   <key>NSCameraUsageDescription</key><string>用于前后摄像头拍摄与合成，并在 3D 实况中读取 LiDAR 深度和相机位姿。</string>
