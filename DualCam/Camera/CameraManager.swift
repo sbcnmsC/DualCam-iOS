@@ -552,7 +552,7 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    private func rebuild(attempt: Int = 0, resetStates: Bool = false, forceSingleSession: Bool = false) {
+    private func rebuild(attempt: Int = 0, resetStates: Bool = false, forceSingleSession: Bool = false, commitRetry: Int = 0) {
         guard let combo = currentCombo else { return }
         cancelNativeBatchIfNeeded()
         // Discard delayed device writes from the previous camera graph.
@@ -669,7 +669,8 @@ final class CameraManager: NSObject, ObservableObject {
                 conn.isVideoMirrored = false
             }
             if conn.isVideoStabilizationSupported {
-                conn.preferredVideoStabilizationMode = snapshot().stabilization ? .standard : .off
+                let stabMode: AVCaptureVideoStabilizationMode = wantFPS > 60 ? .off : (snapshot().stabilization ? .standard : .off)
+                _ = DCTryObjCException({ conn.preferredVideoStabilizationMode = stabMode }, nil)
             }
 
             // CameraPerfSpec v56: dedicated hardware preview connection (disabled unless native preview active).
@@ -685,7 +686,8 @@ final class CameraManager: NSObject, ObservableObject {
                     npConn.isVideoMirrored = (spec == .front && cSnap.mirrorFront)
                 }
                 if npConn.isVideoStabilizationSupported {
-                    npConn.preferredVideoStabilizationMode = cSnap.stabilization ? .standard : .off
+                    let npStab: AVCaptureVideoStabilizationMode = wantFPS > 60 ? .off : (cSnap.stabilization ? .standard : .off)
+                    _ = DCTryObjCException({ npConn.preferredVideoStabilizationMode = npStab }, nil)
                 }
                 nativePreviewConnections[i] = npConn
             }
@@ -693,8 +695,10 @@ final class CameraManager: NSObject, ObservableObject {
             // Native still capture embedded in the main session: attach a photo output to the same
             // camera port. If hardware cost or a specific camera combination rejects the connection,
             // skip it gracefully (slot falls back to preview frames) instead of failing the camera.
+            // High-FPS (>60) formats do not support ZSL/high-resolution photo output and throw at
+            // commitConfiguration — omit photo output there and let shutter fall back to preview frames.
             let pOut = i == 0 ? photoOutputA : photoOutputB
-            if session.canAddOutput(pOut) {
+            if wantFPS <= 60, session.canAddOutput(pOut) {
                 session.addOutputWithNoConnections(pOut)
                 let pConn = AVCaptureConnection(inputPorts: [port], output: pOut)
                 if session.canAddConnection(pConn) {
@@ -724,9 +728,39 @@ final class CameraManager: NSObject, ObservableObject {
         for i in 0..<2 {
             guard photoConnections[i] != nil, let dev = devices[i] else { continue }
             let pOut = i == 0 ? photoOutputA : photoOutputB
-            applyPhotoOutputConfiguration(pOut, device: dev, slot: i, tier: currentPhotoTier)
+            _ = DCTryObjCException({
+                self.applyPhotoOutputConfiguration(pOut, device: dev, slot: i, tier: currentPhotoTier)
+            }, nil)
         }
-        session.commitConfiguration()
+        var commitMessage: NSString? = nil
+        let commitOK = DCTryObjCException({
+            self.session.commitConfiguration()
+        }, &commitMessage)
+        if !commitOK {
+            // Never leave a half-configured session alive after an AVFoundation exception.
+            // Recreate a clean session and retry: once at the same tier, then at <=60 fps.
+            NSLog("[DualCam] commitConfiguration failed: \(commitMessage ?? "unknown")")
+            let freshSession: AVCaptureSession = wantMulti ? AVCaptureMultiCamSession() : AVCaptureSession()
+            session = freshSession
+            sessionIsSingleCam = useSingle
+            nativePreviewLayer.setSessionWithNoConnection(freshSession)
+            if commitRetry == 0 {
+                rebuild(attempt: attempt, resetStates: resetStates, forceSingleSession: forceSingleSession, commitRetry: 1)
+            } else {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.suppressFPSRebuild = true
+                    self.cfg.fps = 60
+                    self.suppressFPSRebuild = false
+                    self.showToast("已回退至 60 fps")
+                    self.sessionQueue.async { [weak self] in
+                        self?.errorStepDown = 0
+                        self?.rebuild()
+                    }
+                }
+            }
+            return
+        }
 
         if let failure = failure {
             nativePreviewAllowed = false
@@ -787,7 +821,9 @@ final class CameraManager: NSObject, ObservableObject {
             Self.allowHapticsDuringAudioCapture()
         }
         if !monitorReceiverSuspendsCamera {
-            session.startRunning()
+            _ = DCTryObjCException({
+                self.session.startRunning()
+            }, nil)
             // startRunning() lets the capture session reconfigure the shared audio session, which can
             // reset the haptics opt-in made above; assert it again once the session is really running.
             if audioActive {
@@ -980,17 +1016,34 @@ final class CameraManager: NSObject, ObservableObject {
 
         do {
             try dev.lockForConfiguration()
-            if let best = pool.min(by: { score($0) < score($1) }) {
-                dev.activeFormat = best
-            }
+            let bestFormat = pool.min(by: { score($0) < score($1) })
             let safeFPS = max(chosenFPS, 1)
             let duration = CMTime(value: 1, timescale: CMTimeScale(safeFPS))
-            dev.activeVideoMinFrameDuration = duration
-            dev.activeVideoMaxFrameDuration = duration
+            let okFormat = DCTryObjCException({
+                if let bestFormat { dev.activeFormat = bestFormat }
+            }, nil)
+            if !okFormat, let fallbackFormat = pool.first {
+                _ = DCTryObjCException({ dev.activeFormat = fallbackFormat }, nil)
+            }
+            let okDuration = DCTryObjCException({
+                dev.activeVideoMinFrameDuration = duration
+                dev.activeVideoMaxFrameDuration = duration
+            }, nil)
+            if !okDuration {
+                // Fall back to the format's own frame-rate range bounds.
+                _ = DCTryObjCException({
+                    if let range = dev.activeFormat.videoSupportedFrameRateRanges.first {
+                        dev.activeVideoMinFrameDuration = CMTime(value: 1, timescale: CMTimeScale(max(1, Int(range.maxFrameRate.rounded()))))
+                        dev.activeVideoMaxFrameDuration = CMTime(value: 1, timescale: CMTimeScale(max(1, Int(range.minFrameRate.rounded()))))
+                    }
+                }, nil)
+            }
             // Frame-rate lock: low-light boost overrides activeVideoMaxFrameDuration and drops
             // 60 fps preview to 15–20 fps indoors. Only apply it when explicitly enabled.
             if dev.isLowLightBoostSupported {
-                dev.automaticallyEnablesLowLightBoostWhenAvailable = snapshot().lowLight
+                _ = DCTryObjCException({
+                    dev.automaticallyEnablesLowLightBoostWhenAvailable = self.snapshot().lowLight && safeFPS <= 60
+                }, nil)
             }
             dev.unlockForConfiguration()
         } catch {
@@ -1116,7 +1169,12 @@ final class CameraManager: NSObject, ObservableObject {
         lock.unlock()
         let new = cfg
 
-        if !suppressFPSRebuild && (old.resolution != new.resolution || old.fps != new.fps || (old.previewFPS != new.previewFPS && captureMode == .photo)) {
+        let specChangedForCurrentMode = captureMode == .photo
+            ? (old.previewFPS != new.previewFPS)
+            : (old.resolution != new.resolution || old.fps != new.fps)
+        var scheduledSpecRebuild = false
+        if !suppressFPSRebuild && specChangedForCurrentMode {
+            scheduledSpecRebuild = true
             // 重建会话期间预览会停住：先标记未就绪，让预览显示「切换中」遮罩而不是卡死的画面
             if !combos.isEmpty { ready = false }
             // PiPLiveDrag v50 / NativeSpec: coalesce rapid spec taps into one rebuild after 0.18s.
@@ -1134,7 +1192,7 @@ final class CameraManager: NSObject, ObservableObject {
                 self.rebuild()
             }
         }
-        if new.fps > 60 && new.layout != .single {
+        if captureMode == .video, new.fps > 60, new.layout != .single {
             if old.layout != new.layout {
                 // User switched to PiP / split while 100/120 fps was active: keep layout, clamp fps to 60.
                 DispatchQueue.main.async { [weak self] in
@@ -1181,12 +1239,9 @@ final class CameraManager: NSObject, ObservableObject {
                 guard let self, !self.isRecording else { return }
                 // Single-cam session only has one physical input attached; if the active slot changed
                 // (swap lens while in single-cam session) or session topology requirement changed, rebuild.
-                let wantSingleNow = self.sessionIsSingleCam || self.shouldUseSingleCamSession(self.snapshot())
                 if self.sessionIsSingleCam != self.shouldUseSingleCamSession(self.snapshot()) ||
                    (self.sessionIsSingleCam && old.swapped != new.swapped) {
-                    self.rebuild()
-                } else if wantSingleNow && old.layout != new.layout {
-                    self.applyCameraConnectionMode()
+                    if !scheduledSpecRebuild { self.rebuild() }
                 } else {
                     self.applyCameraConnectionMode()
                 }
@@ -1778,7 +1833,9 @@ final class CameraManager: NSObject, ObservableObject {
 
     func setZoom(slot: Int, factor: CGFloat) {
         let m = max(slotInfos[slot].maxZoom, 1)
-        slotStates[slot].zoom = min(max(factor, 1), m)
+        let clamped = min(max(factor, 1), m)
+        guard abs(slotStates[slot].zoom - clamped) > 0.0001 else { return }
+        slotStates[slot].zoom = clamped
         applyZoom(slot)
     }
 
@@ -1973,14 +2030,42 @@ final class CameraManager: NSObject, ObservableObject {
         lastDeviceUpdateAt[key] = DispatchTime.now().uptimeNanoseconds
     }
 
+    // Dedicated high-priority queue for optical/digital zoom. Kept separate from sessionQueue so
+    // recording encode/format/photo tasks never delay lockForConfiguration during pinch or slider zoom.
+    private let zoomDeviceQueue = DispatchQueue(label: "dualcam.zoomDevice", qos: .userInteractive)
+    private var pendingZoomFactors: [Int: CGFloat] = [:] // zoomDeviceQueue-only
+    private var zoomDrainScheduled = false // zoomDeviceQueue-only
+
     func applyZoom(_ slot: Int) {
+        guard slotStates.indices.contains(slot) else { return }
         let z = slotStates[slot].zoom
-        withDeviceCoalesced(slot, key: "zoom", minimumInterval: 1.0 / 60.0) { d in
-            let targetZoom = min(max(z, 1), d.activeFormat.videoMaxZoomFactor)
-            if abs(d.videoZoomFactor - targetZoom) > 0.0005 {
-                d.videoZoomFactor = targetZoom
+        zoomDeviceQueue.async { [weak self] in
+            guard let self else { return }
+            self.pendingZoomFactors[slot] = z
+            guard !self.zoomDrainScheduled else { return }
+            self.zoomDrainScheduled = true
+            self.drainZoomUpdates()
+        }
+    }
+
+    private func drainZoomUpdates() {
+        // Coalesce bursts: apply only the newest pending factor per lens, never build up a backlog.
+        while !pendingZoomFactors.isEmpty {
+            let batch = pendingZoomFactors
+            pendingZoomFactors.removeAll()
+            for (slot, z) in batch {
+                guard slot < devices.count, let d = devices[slot] else { continue }
+                let targetZoom = min(max(z, 1), d.activeFormat.videoMaxZoomFactor)
+                guard abs(d.videoZoomFactor - targetZoom) > 0.0002 else { continue }
+                if (try? d.lockForConfiguration()) != nil {
+                    _ = DCTryObjCException({
+                        d.videoZoomFactor = targetZoom
+                    }, nil)
+                    d.unlockForConfiguration()
+                }
             }
         }
+        zoomDrainScheduled = false
     }
 
     func applyFocus(_ slot: Int) {
@@ -5129,7 +5214,7 @@ extension CameraManager {
 
     /// Apply resolution and fps in one Config assignment so only one rebuild cycle runs.
     func applyVideoSpec(resolution: ResolutionOption, fps: Int) {
-        if fps > 60 && cfg.layout != .single {
+        if fps > 60 && cfg.layout != .single && captureMode == .video {
             var next = cfg
             next.layout = .single
             next.resolution = resolution

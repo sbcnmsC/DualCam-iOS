@@ -2348,7 +2348,7 @@ private struct GalleryPhotoDetailView: View {
     // Bottom Liquid Glass info chips: Live Photo badge (tap to play/stop Live) + real pixel size chip.
     @ViewBuilder
     private var infoChipsSection: some View {
-        if currentLiveMovieURL != nil || !pixelText.isEmpty {
+        if currentLiveMovieURL != nil {
             HStack(spacing: 8) {
                 if currentLiveMovieURL != nil {
                     Button {
@@ -2373,17 +2373,6 @@ private struct GalleryPhotoDetailView: View {
                     .accessibilityLabel(showingLiveMotion ? "停止播放实况" : "播放实况")
                 }
 
-                if !pixelText.isEmpty {
-                    Text(pixelText)
-                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .frame(height: 32)
-                        .background {
-                            GalleryGlassPillBackground(interactive: false)
-                        }
-                }
             }
             .environment(\.liquidGlassIsNested, false)
         }
@@ -2486,8 +2475,9 @@ private struct GalleryPhotoDetailView: View {
             }
             if parts.count >= 2 {
                 exifString = parts.joined(separator: " ")
-            } else if !pixelString.isEmpty {
-                exifString = pixelString
+            }
+            if !pixelString.isEmpty, !exifString.contains(pixelString) {
+                exifString = exifString.isEmpty ? pixelString : "\(exifString) · \(pixelString)"
             }
         }
         return (dateString, exifString, pixelString)

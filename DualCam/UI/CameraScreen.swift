@@ -2754,7 +2754,9 @@ struct ZoomChips: View {
                         }
                     )
                 )
-            bubbleView(target: liveTargetLinear)
+                .overlay(alignment: .leading) {
+                    bubbleView(target: liveTargetLinear)
+                }
         }
         .animation(.easeOut(duration: 0.15), value: isLinearDragging)
     }
@@ -2801,19 +2803,20 @@ struct ZoomChips: View {
     private func bubbleView(target: CGFloat?) -> some View {
         if isLinearDragging, let target {
             let text = selectedText(current: target)
-            let bubbleHeight = slotSize * 2 + 16
+            // Flush with the zoom bar centerline (left side), no longer floating above the viewfinder.
             Text(text)
-                .font(.system(size: 14, weight: .semibold, design: .rounded))
+                .font(.system(size: 13, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(Color.yellow)
-                .padding(.horizontal, 14)
-                .frame(height: 30)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .frame(width: 56, height: 32)
                 .background {
                     LinearZoomBubbleBackground()
                 }
                 .environment(\.liquidGlassIsNested, false)
                 .allowsHitTesting(false)
-                .offset(y: -bubbleHeight)
+                .offset(x: -64, y: 0)
                 .transition(.opacity)
         }
     }
@@ -3081,7 +3084,10 @@ struct PreviewFPSMenuButton: View {
     private var menuTiers: [ResolutionOption] { [.maximum, .p1080, .p720] }
 
     private var shownFPS: Int {
-        cam.ready ? max(cam.effectiveFPS, 1) : cam.cfg.fps
+        if cam.captureMode == .photo {
+            return cam.cfg.previewFPS
+        }
+        return cam.ready ? max(cam.effectiveFPS, 1) : cam.cfg.fps
     }
 
     private var badgeText: String {
@@ -3091,15 +3097,15 @@ struct PreviewFPSMenuButton: View {
     var body: some View {
         Menu {
             if cam.captureMode == .photo {
-                Section("拍照预览帧率（当前 \(cam.effectiveFPS) fps）") {
+                Section("预览") {
                     Button {
                         HapticFeedback.play(.selection)
                         cam.setPreviewFPS(30)
                     } label: {
                         if cam.cfg.previewFPS == 30 {
-                            Label("30 fps · 省电标准", systemImage: "checkmark")
+                            Label("30 fps", systemImage: "checkmark")
                         } else {
-                            Text("30 fps · 省电标准")
+                            Text("30 fps")
                         }
                     }
                     Button {
@@ -3107,16 +3113,14 @@ struct PreviewFPSMenuButton: View {
                         cam.setPreviewFPS(60)
                     } label: {
                         if cam.cfg.previewFPS == 60 {
-                            Label("60 fps · 流畅取景", systemImage: "checkmark")
+                            Label("60 fps", systemImage: "checkmark")
                         } else {
-                            Text("60 fps · 流畅取景")
+                            Text("60 fps")
                         }
                     }
                 }
-                Section {
-                    Button("录像帧率与分辨率…") {
-                        onOpenVideoSpec()
-                    }
+                Button("录像规格") {
+                    onOpenVideoSpec()
                 }
             } else {
                 ForEach(menuTiers) { tier in

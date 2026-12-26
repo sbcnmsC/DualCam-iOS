@@ -40,6 +40,7 @@ targets:
       base:
         INFOPLIST_FILE: DualCam/Info.plist
         GENERATE_INFOPLIST_FILE: NO
+        SWIFT_OBJC_BRIDGING_HEADER: DualCam/Camera/DCCatch.h
         PRODUCT_BUNDLE_IDENTIFIER: com.dualcam.app
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic

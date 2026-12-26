@@ -999,15 +999,17 @@ private struct ControlCenterHubGrid: View {
     private func circleLabel(info: HubActionPresentation) -> some View {
         Image(systemName: info.icon)
             .font(.system(size: circleIconSize, weight: .semibold))
-            .foregroundStyle(info.isActive ? Color.black : Color.white)
+            .foregroundStyle(info.isActive ? Color(white: 0.12) : Color.white)
             .contentTransition(.symbolEffect(.replace))
             .frame(width: circleSize, height: circleSize)
             .background {
                 AppleCircleGlassBackground(
-                    tint: info.isActive ? Color.yellow : nil,
-                    interactive: true
+                    tint: info.isActive ? Color.white.opacity(0.94) : nil,
+                    interactive: true,
+                    activeBoard: true
                 )
             }
+            .tint(info.isActive ? Color(white: 0.12) : Color.white)
             .contentShape(Circle())
             .frame(maxWidth: .infinity, alignment: .center)
             .frame(height: circleSize + 8)
@@ -1175,15 +1177,17 @@ struct CaptureGridPage: View {
         } label: {
             Image(systemName: icon)
                 .font(.system(size: circleIconSize, weight: .semibold))
-                .foregroundStyle(active ? Color.black : Color.white)
+                .foregroundStyle(active ? Color(white: 0.12) : Color.white)
                 .contentTransition(.symbolEffect(.replace))
                 .frame(width: circleSize, height: circleSize)
                 .background {
                     AppleCircleGlassBackground(
-                        tint: active ? Color.yellow : nil,
-                        interactive: true
+                        tint: active ? Color.white.opacity(0.94) : nil,
+                        interactive: true,
+                        activeBoard: true
                     )
                 }
+                .tint(active ? Color(white: 0.12) : Color.white)
                 .contentShape(Circle())
                 .frame(maxWidth: .infinity, alignment: .center)
                 .frame(height: circleSize + 8)
@@ -2889,27 +2893,29 @@ struct QuickParamsTab: View {
             VStack(spacing: 0) {
                 if cam.captureMode == .photo {
                     SpecPillRow(
-                        title: "预览帧率",
+                        title: "预览",
                         options: [(value: 30, label: "30 fps"), (value: 60, label: "60 fps")],
                         selection: Binding(
                             get: { cam.cfg.previewFPS },
                             set: { cam.setPreviewFPS($0) }
                         ),
                         disabled: cam.isRecording,
+                        showsDivider: false,
+                        inCard: false
+                    )
+                } else {
+                    SpecPillRow(
+                        title: "帧率",
+                        options: cam.nativeFPSOptions(for: cam.cfg.resolution).map { (value: $0, label: "\($0)") },
+                        selection: Binding(
+                            get: { cam.cfg.fps },
+                            set: { cam.applyVideoSpec(resolution: cam.cfg.resolution, fps: $0) }
+                        ),
+                        disabled: cam.isRecording,
+                        showsDivider: false,
                         inCard: false
                     )
                 }
-                SpecPillRow(
-                    title: "帧率",
-                    options: cam.nativeFPSOptions(for: cam.cfg.resolution).map { (value: $0, label: "\($0)") },
-                    selection: Binding(
-                        get: { cam.cfg.fps },
-                        set: { cam.applyVideoSpec(resolution: cam.cfg.resolution, fps: $0) }
-                    ),
-                    disabled: cam.isRecording,
-                    showsDivider: false,
-                    inCard: false
-                )
             }
         case .timer:
             HStack {
