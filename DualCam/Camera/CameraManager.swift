@@ -102,7 +102,24 @@ final class CameraManager: NSObject, ObservableObject {
     @Published var countdown: Int? = nil
     @Published var screenFlash = false
     @Published private(set) var fillLightActive = false
-    private var screenFillRequested = false
+    @Published private(set) var screenFillRequested = false
+    // GlassTrans v66: user-adjustable Liquid Glass transparency (0 = minimum / most solid, 1 = clearest).
+    // Persisted; screen fill light or front screen flash forces effective transparency to 0 temporarily.
+    @Published var glassTransparency: Double = {
+        if UserDefaults.standard.object(forKey: "dualcam.glass.transparency") != nil {
+            return min(max(UserDefaults.standard.double(forKey: "dualcam.glass.transparency"), 0.0), 1.0)
+        }
+        return 1.0
+    }() {
+        didSet {
+            let clamped = min(max(glassTransparency, 0.0), 1.0)
+            if clamped != glassTransparency { glassTransparency = clamped }
+            UserDefaults.standard.set(clamped, forKey: "dualcam.glass.transparency")
+        }
+    }
+    var effectiveGlassTransparency: Double {
+        (screenFillRequested || screenFlash) ? 0.0 : glassTransparency
+    }
     @Published var flashEnabled = launchSettings?.flashEnabled ?? false {
         didSet {
             scheduleSettingsPersistence()

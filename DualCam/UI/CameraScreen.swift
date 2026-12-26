@@ -898,6 +898,10 @@ struct CameraScreen: View {
                 rearTorchEnabled = false
             }
         }
+        // GlassTrans v66: drive every Liquid Glass surface in the camera UI (and inherited sheets).
+        // When screen fill light or front screen flash is on, effectiveGlassTransparency becomes 0.
+        .environment(\.liquidGlassTransparency, cam.effectiveGlassTransparency)
+        .animation(.easeInOut(duration: 0.22), value: cam.effectiveGlassTransparency)
         .modifier(HardwareCameraCaptureModifier())
     }
 
@@ -2642,6 +2646,9 @@ private struct LinearZoomLensBackground: View {
         if #available(iOS 26.0, *) {
             Color.clear
                 .glassEffect(Glass.regular.interactive(), in: Capsule(style: .continuous))
+                .background {
+                    LiquidGlassBackingLayer(shape: Capsule(style: .continuous))
+                }
                 .allowsHitTesting(false)
         } else {
             Capsule(style: .continuous)
@@ -2660,6 +2667,9 @@ private struct LinearZoomBubbleBackground: View {
         if #available(iOS 26.0, *) {
             Color.clear
                 .glassEffect(Glass.regular, in: Capsule(style: .continuous))
+                .background {
+                    LiquidGlassBackingLayer(shape: Capsule(style: .continuous))
+                }
                 .allowsHitTesting(false)
         } else {
             Capsule(style: .continuous)

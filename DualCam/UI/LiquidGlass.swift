@@ -25,12 +25,53 @@ private struct LiquidGlassNestedKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct LiquidGlassTransparencyKey: EnvironmentKey {
+    static let defaultValue: Double = 1.0
+}
+
+/// GlassTrans v66: solidifying backdrop placed *behind* native Liquid Glass.
+/// `view.glassEffect(G).background { Backing }` == `ZStack { Backing; ZStack { G; view } }`,
+/// so this layer sits underneath the glass material and above nothing of the content:
+/// glass samples the dimmed backdrop while keeping native rim highlights, refraction and touch response.
+/// A single flat color fill (zero extra Material blur passes) keeps preview frame rate untouched.
+struct LiquidGlassBackingLayer<S: Shape>: View {
+    @Environment(\.liquidGlassTransparency) private var transparency
+    let shape: S
+    var tint: Color? = nil
+
+    private var solidAlpha: Double {
+        let t = min(max(transparency, 0.0), 1.0)
+        return (1.0 - t) * 0.90
+    }
+
+    var body: some View {
+        if solidAlpha > 0.004 {
+            shape
+                .fill(backdropColor.opacity(solidAlpha))
+                .allowsHitTesting(false)
+        } else {
+            Color.clear
+        }
+    }
+
+    private var backdropColor: Color {
+        if let tint { return tint }
+        return Color(red: 26.0 / 255.0, green: 28.0 / 255.0, blue: 34.0 / 255.0)
+    }
+}
+
 extension EnvironmentValues {
     /// True while rendering controls that sit inside an already-glass panel. Those controls
     /// use flat translucent fills instead of stacking another Liquid Glass effect.
     var liquidGlassIsNested: Bool {
         get { self[LiquidGlassNestedKey.self] }
         set { self[LiquidGlassNestedKey.self] = newValue }
+    }
+
+    /// Effective glass transparency in 0...1 (1 = clearest, 0 = minimum transparency / most solid).
+    var liquidGlassTransparency: Double {
+        get { self[LiquidGlassTransparencyKey.self] }
+        set { self[LiquidGlassTransparencyKey.self] = newValue }
     }
 }
 
@@ -87,10 +128,21 @@ private struct FrostedFallbackSurface<S: Shape>: View {
     var prominence: CGFloat = 1
     var variant: LiquidGlassVariant = .regular
 
+    var transparency: Double = 1.0
     private var p: CGFloat { min(max(prominence, 0.35), 1.25) }
+
+    private var fallbackSolidAlpha: Double {
+        (1.0 - min(max(transparency, 0.0), 1.0)) * 0.86
+    }
 
     var body: some View {
         ZStack {
+            if fallbackSolidAlpha > 0.004 {
+                shape.fill(
+                    (tint ?? Color(red: 26.0 / 255.0, green: 28.0 / 255.0, blue: 34.0 / 255.0))
+                        .opacity(fallbackSolidAlpha)
+                )
+            }
             shape.fill(.ultraThinMaterial)
             shape.fill(Color.white.opacity(0.02))
         }
@@ -108,6 +160,7 @@ private struct FrostedFallbackSurface<S: Shape>: View {
 /// inside another glass panel it automatically becomes a flat translucent fill.
 struct LiquidGlassSurface<S: Shape>: View {
     @Environment(\.liquidGlassIsNested) private var isNested
+    @Environment(\.liquidGlassTransparency) private var glassTransparency
     let shape: S
     var tint: Color? = nil
     var prominence: CGFloat = 1
@@ -122,12 +175,16 @@ struct LiquidGlassSurface<S: Shape>: View {
                     appleGlassStyle(tint: tint, interactive: false, variant: variant),
                     in: shape
                 )
+                .background {
+                    LiquidGlassBackingLayer(shape: shape, tint: tint)
+                }
         } else {
             FrostedFallbackSurface(
                 shape: shape,
                 tint: tint,
                 prominence: prominence,
-                variant: variant
+                variant: variant,
+                transparency: glassTransparency
             )
         }
     }
@@ -137,6 +194,7 @@ struct LiquidGlassSurface<S: Shape>: View {
 /// after the content's own appearance modifiers, matching Apple's documented usage.
 struct LiquidGlassModifier<S: Shape>: ViewModifier {
     @Environment(\.liquidGlassIsNested) private var isNested
+    @Environment(\.liquidGlassTransparency) private var glassTransparency
     let shape: S
     var tint: Color? = nil
     var prominence: CGFloat = 1
@@ -159,6 +217,9 @@ struct LiquidGlassModifier<S: Shape>: ViewModifier {
                     appleGlassStyle(tint: tint, interactive: interactive, variant: variant),
                     in: shape
                 )
+                .background {
+                    LiquidGlassBackingLayer(shape: shape, tint: tint)
+                }
         } else {
             content
                 .background {
@@ -166,7 +227,8 @@ struct LiquidGlassModifier<S: Shape>: ViewModifier {
                         shape: shape,
                         tint: tint,
                         prominence: prominence,
-                        variant: variant
+                        variant: variant,
+                        transparency: glassTransparency
                     )
                 }
                 .environment(\.liquidGlassIsNested, true)
@@ -264,20 +326,30 @@ extension View {
 /// over the viewfinder (like iOS 26 Control Center). Optional tint is applied through the
 /// native `Glass.tint(_:)` optical pipeline — never a flat opaque color slab.
 struct AppleCircleGlassBackground: View {
+    @Environment(\.liquidGlassTransparency) private var glassTransparency
     var tint: Color? = nil
     var interactive: Bool = true
+
+    private var circleSolidAlpha: Double {
+        (1.0 - min(max(glassTransparency, 0.0), 1.0)) * 0.88
+    }
 
     var body: some View {
         if #available(iOS 26.0, *) {
             Color.clear
                 .glassEffect(makeGlass(), in: Circle())
+                .background {
+                    LiquidGlassBackingLayer(shape: Circle(), tint: tint)
+                }
                 .allowsHitTesting(false)
         } else {
             Circle()
                 .fill(.ultraThinMaterial)
                 .overlay {
                     if let tint {
-                        Circle().fill(tint.opacity(0.38))
+                        Circle().fill(tint.opacity(0.38 + 0.40 * circleSolidAlpha))
+                    } else if circleSolidAlpha > 0.004 {
+                        Circle().fill(Color(red: 26.0 / 255.0, green: 28.0 / 255.0, blue: 34.0 / 255.0).opacity(circleSolidAlpha))
                     }
                 }
                 .overlay {

@@ -3091,6 +3091,9 @@ private struct SpatialOrbGlassCircleBackground: View {
         if #available(iOS 26.0, *) {
             Color.clear
                 .glassEffect(makeGlass(), in: Circle())
+                .background {
+                    LiquidGlassBackingLayer(shape: Circle())
+                }
                 .allowsHitTesting(false)
         } else {
             Circle()
@@ -3113,6 +3116,9 @@ private struct SpatialOrbGlassCapsuleBackground: View {
         if #available(iOS 26.0, *) {
             Color.clear
                 .glassEffect(Glass.regular, in: Capsule(style: .continuous))
+                .background {
+                    LiquidGlassBackingLayer(shape: Capsule(style: .continuous))
+                }
                 .allowsHitTesting(false)
         } else {
             Capsule(style: .continuous)

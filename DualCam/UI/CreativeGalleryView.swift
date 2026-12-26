@@ -73,6 +73,9 @@ private struct GalleryGlassPillBackground: View {
         if #available(iOS 26.0, *) {
             Color.clear
                 .glassEffect(pillGlass, in: Capsule(style: .continuous))
+                .background {
+                    LiquidGlassBackingLayer(shape: Capsule(style: .continuous))
+                }
                 .allowsHitTesting(false)
         } else {
             Capsule(style: .continuous)
@@ -640,6 +643,9 @@ private struct DeleteCapsuleGlass: View {
         if #available(iOS 26.0, *) {
             Color.clear
                 .glassEffect(glass, in: Capsule(style: .continuous))
+                .background {
+                    LiquidGlassBackingLayer(shape: Capsule(style: .continuous), tint: kind == .destructive ? Color.red : nil)
+                }
                 .allowsHitTesting(false)
         } else {
             Capsule(style: .continuous)

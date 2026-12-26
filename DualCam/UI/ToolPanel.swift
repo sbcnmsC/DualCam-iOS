@@ -1253,19 +1253,107 @@ private struct SettingsHubPage: View {
         }
     }
 
+    private var glassTransparencyPercentText: String {
+        "\(Int((min(max(cam.glassTransparency, 0.0), 1.0) * 100.0).rounded()))%"
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            ForEach(pages.indices, id: \.self) { index in
-                settingsRow(page: pages[index], showsDivider: index < pages.count - 1)
+        VStack(alignment: .leading, spacing: 16) {
+            // GlassTrans v66: native iOS Settings style transparency slider for Liquid Glass.
+            VStack(alignment: .leading, spacing: 8) {
+                Text("液态玻璃")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.58))
+                    .padding(.horizontal, 14)
+
+                VStack(spacing: 0) {
+                    HStack(spacing: 11) {
+                        Image(systemName: "drop.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Color.white)
+                            .frame(width: 28, height: 28)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(Color.white.opacity(0.10))
+                            )
+                        Text("玻璃透明程度")
+                            .font(.system(size: 14.5, weight: .regular))
+                            .foregroundStyle(Color.white)
+                        Spacer(minLength: 6)
+                        Text(glassTransparencyPercentText)
+                            .font(.system(size: 13, weight: .regular, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(Color.white.opacity(0.55))
+                        if cam.glassTransparency < 0.995 {
+                            Button {
+                                HapticFeedback.play(.selection)
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    cam.glassTransparency = 1.0
+                                }
+                            } label: {
+                                Image(systemName: "arrow.counterclockwise")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(Color.white.opacity(0.62))
+                                    .frame(width: 26, height: 26)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("恢复默认透明程度")
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.top, 12)
+                    .padding(.bottom, 4)
+
+                    HStack(spacing: 12) {
+                        Image(systemName: "circle.fill")
+                            .font(.system(size: 13, weight: .regular))
+                            .foregroundStyle(Color.white.opacity(0.62))
+                            .accessibilityHidden(true)
+                        Slider(
+                            value: Binding(
+                                get: { cam.glassTransparency },
+                                set: { cam.glassTransparency = min(max($0, 0.0), 1.0) }
+                            ),
+                            in: 0.0...1.0,
+                            step: 0.01
+                        )
+                        .tint(.white)
+                        .accessibilityLabel("玻璃透明程度")
+                        Image(systemName: "circle")
+                            .font(.system(size: 13, weight: .regular))
+                            .foregroundStyle(Color.white.opacity(0.62))
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
+                }
+                .background(
+                    Color.white.opacity(0.075),
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                )
+
+                Text("实心圆一端最不透（最低透明），空心圆一端最通透。开启屏幕补光时自动降到最低透明程度，关闭后恢复此设置。")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Color.white.opacity(0.46))
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 14)
             }
-        }
-        .background(
-            Color.white.opacity(0.05),
-            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5)
+
+            VStack(spacing: 0) {
+                ForEach(pages.indices, id: \.self) { index in
+                    settingsRow(page: pages[index], showsDivider: index < pages.count - 1)
+                }
+            }
+            .background(
+                Color.white.opacity(0.05),
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5)
+            }
         }
         .padding(.top, 2)
         .padding(.bottom, 8)
