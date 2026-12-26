@@ -1461,12 +1461,12 @@ final class CameraManager: NSObject, ObservableObject {
         }
 
         let imgA: CIImage? = a.map { buffer in
-            var image = orient(CIImage(cvPixelBuffer: buffer), for: orientation)
+            var image = self.orient(CIImage(cvPixelBuffer: buffer), for: orientation)
             if front[0] && c.mirrorFront { image = image.oriented(.upMirrored) }
             return image
         }
         let imgB: CIImage? = b.map { buffer in
-            var image = orient(CIImage(cvPixelBuffer: buffer), for: orientation)
+            var image = self.orient(CIImage(cvPixelBuffer: buffer), for: orientation)
             if front[1] && c.mirrorFront { image = image.oriented(.upMirrored) }
             return image
         }
@@ -4377,7 +4377,7 @@ final class CameraManager: NSObject, ObservableObject {
         let directory = gallerySingleArchiveDirectory
         let key = gallerySingleArchiveKey
         // ShutterMem v64: persist to staging files on caller queue so queued closures hold URLs only.
-        var stagedPhotos: [URL?] = datas.map { writeStagedJPEG($0) }
+        var stagedPhotos: [URL?] = datas.map { self.writeStagedJPEG($0) }
         var stagedMovies: [URL?] = liveMovies.map { movieData in
             guard let movieData else { return nil }
             let url = stagedTempURL(ext: "mov")
@@ -4519,9 +4519,9 @@ final class CameraManager: NSObject, ObservableObject {
         // shots are saved to the system Photos library as ordinary single photos.
         if let config, config.layout == .single { return }
         // ShutterMem v64: stage JPEGs to disk immediately and pass movie URLs (never read MOV into Data).
-        let stagedImages: [URL?] = images.map { writeStagedJPEG($0) }
-        let stagedPrimary: [URL?] = primaryImages.map { $0.flatMap { writeStagedJPEG($0) } }
-        let stagedSecondary: [URL?] = secondaryImages.map { $0.flatMap { writeStagedJPEG($0) } }
+        let stagedImages: [URL?] = images.map { self.writeStagedJPEG($0) }
+        let stagedPrimary: [URL?] = primaryImages.map { $0.flatMap { self.writeStagedJPEG($0) } }
+        let stagedSecondary: [URL?] = secondaryImages.map { $0.flatMap { self.writeStagedJPEG($0) } }
         let allStaged = stagedImages.compactMap { $0 } + stagedPrimary.compactMap { $0 } + stagedSecondary.compactMap { $0 }
         let directory = compositeArchiveDirectory
         archiveQueue.async { [weak self] in
@@ -4640,7 +4640,7 @@ final class CameraManager: NSObject, ObservableObject {
 
     /// LiveSave v65: verify a companion MOV exists, is non-empty and carries a real video track
     /// of meaningful duration before Photos or the in-app archive touches it.
-    private func usableLiveMovie(_ url: URL?) -> URL? {
+    private static func usableLiveMovie(_ url: URL?) -> URL? {
         guard let url else { return nil }
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
               let size = attrs[.size] as? NSNumber, size.int64Value > 1024 else { return nil }
@@ -4654,7 +4654,7 @@ final class CameraManager: NSObject, ObservableObject {
     /// LiveSave v65: strip Apple MakerNote tag "17" (Live Photo content identifier) WITHOUT recompressing
     /// JPEG pixels (CGImageDestinationAddImageFromSource copies the encoded JPEG stream directly).
     /// A photo saved without .pairedVideo must not carry tag 17, or Photos rejects it as an incomplete Live Photo.
-    private func jpegDataStrippingLiveIdentifier(_ data: Data) -> Data {
+    private static func jpegDataStrippingLiveIdentifier(_ data: Data) -> Data {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return data }
         let out = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(out, "public.jpeg" as CFString, 1, nil) else { return data }
@@ -4674,19 +4674,20 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     private func saveLivePhotos(_ items: [SavedItem]) {
+        // LiveSave v65b: explicit self / Self in all closures for strict capture semantics.
         guard !items.isEmpty else { return }
         let groupID = UUID().uuidString
         let captureConfigFallback = cfg
 
         // 1. Validate companion MOVs once; drop invalid stubs cleanly so they can never trigger 3302.
         let validMovies: [URL?] = items.map { item in
-            if let valid = usableLiveMovie(item.movie) { return valid }
+            if let valid = Self.usableLiveMovie(item.movie) { return valid }
             if let bad = item.movie { try? FileManager.default.removeItem(at: bad) }
             return nil
         }
         // 2. Any item without a valid paired MOV is saved as a pure still with MakerNote 17 stripped.
         let preparedPhotos: [Data] = items.indices.map { i in
-            validMovies[i] != nil ? items[i].photo : jpegDataStrippingLiveIdentifier(items[i].photo)
+            validMovies[i] != nil ? items[i].photo : Self.jpegDataStrippingLiveIdentifier(items[i].photo)
         }
 
         // 3. In-app composite archive copies its own files and never deletes source MOV/JPEGs.
@@ -4705,7 +4706,7 @@ final class CameraManager: NSObject, ObservableObject {
         //    - archiveSingleStagedFiles retains internally and releases in its own defer
         //    - system Photos transaction is explicitly retained before submit and released in completion
         //    Files are deleted ONLY after BOTH the in-app archive AND system Photos have finished reading.
-        let stagedPhotoURLs: [URL?] = preparedPhotos.map { writeStagedJPEG($0) }
+        let stagedPhotoURLs: [URL?] = preparedPhotos.map { self.writeStagedJPEG($0) }
         let cleanupGroup = StagedCleanupGroup(
             urls: stagedPhotoURLs.compactMap { $0 } + validMovies.compactMap { $0 }
         )
@@ -4728,8 +4729,8 @@ final class CameraManager: NSObject, ObservableObject {
             )
         }
 
-        let firstStagedThumb = stagedPhotoURLs.compactMap { $0 }.first.flatMap { makeThumbImage(fileURL: $0) }
-        let thumb: UIImage? = firstStagedThumb ?? preparedPhotos.first.flatMap { makeThumbImage(data: $0) }
+        let firstStagedThumb = stagedPhotoURLs.compactMap { $0 }.first.flatMap { self.makeThumbImage(fileURL: $0) }
+        let thumb: UIImage? = firstStagedThumb ?? preparedPhotos.first.flatMap { self.makeThumbImage(data: $0) }
         if let thumb { applyThumbImage(thumb) }
 
         cleanupGroup.retain()
@@ -4750,7 +4751,7 @@ final class CameraManager: NSObject, ObservableObject {
             if ok { return }
             NSLog("[DualCam] Live Photo save to system Photos failed: \(String(describing: error))")
             // Never lose the user's photos or show 3302: automatically retry pure stills (tag 17 stripped, no MOV).
-            let cleanDatas = preparedPhotos.map { jpegDataStrippingLiveIdentifier($0) }
+            let cleanDatas = preparedPhotos.map { Self.jpegDataStrippingLiveIdentifier($0) }
             self.performPhotoChanges({
                 for d in cleanDatas {
                     let req = PHAssetCreationRequest.forAsset()
@@ -4773,7 +4774,7 @@ final class CameraManager: NSObject, ObservableObject {
         guard !datas.isEmpty else { return }
         // ShutterMem v64: persist JPEGs to temporary files on the caller queue, then release Data
         // immediately; Photos adds resources via fileURL with zero in-memory Data retention.
-        let stagedURLs = datas.compactMap { writeStagedJPEG($0) }
+        let stagedURLs = datas.compactMap { self.writeStagedJPEG($0) }
         if stagedURLs.isEmpty {
             // Fallback only if disk staging failed (e.g. full disk): preserve original data path.
             performPhotoChanges({
