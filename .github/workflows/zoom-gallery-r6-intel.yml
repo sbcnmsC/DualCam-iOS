@@ -85,14 +85,17 @@ jobs:
           test -d Vendor/msplat-ios/MsplatCore.xcframework
           test -f Vendor/msplat-ios/swift/Sources/Msplat/Resources/default-ios.metallib
 
-      - name: Apply Round 6 fixes
+      - name: Apply R4 R5 R6 fixes
         run: |
           set -euo pipefail
           python3 - <<'PY'
           import base64, gzip
-          raw = open("ci-patches/r6_patch.b64").read()
-          open("/tmp/r6.patch", "wb").write(gzip.decompress(base64.b64decode(raw)))
+          for name in ("r4", "r5", "r6"):
+              raw = open(f"ci-patches/{name}_patch.b64").read()
+              open(f"/tmp/{name}.patch", "wb").write(gzip.decompress(base64.b64decode(raw)))
           PY
+          git apply --verbose /tmp/r4.patch
+          git apply --verbose /tmp/r5.patch
           git apply --verbose /tmp/r6.patch
 
       - name: Render App Icon
