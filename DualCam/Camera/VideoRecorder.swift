@@ -16,6 +16,7 @@ final class VideoRecorder {
     private let queue = DispatchQueue(label: "dualcam.writer")
     private let width: Int
     private let height: Int
+    var pixelSize: CGSize { CGSize(width: width, height: height) }
     private let outputColorSpace = CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
     // Bound the number of video buffers in flight. Under encoder pressure, dropping a
@@ -29,6 +30,9 @@ final class VideoRecorder {
     private var sessionStarted = false
     private var finishing = false
     private var lastPTS = CMTime.invalid
+    private var appendedVideoFrames = 0
+    private var firstVideoPTS: CMTime? = nil
+    private var didAppendStillTime = false
 
     init(width: Int, height: Int, fps: Int, audioSettings: [String: Any]?, liveID: String? = nil) throws {
         self.width = width
@@ -62,11 +66,13 @@ final class VideoRecorder {
             }
             bitrate = min(240_000_000, max(floorBitrate, Int(px * rate * 0.20)))
         }
+        // LiveSave v65: Live Photo companion clips disable B-frames so PTS order is strict and
+        // Photos' still-image-time / duration validation never rejects frame-reordered tracks.
         var compression: [String: Any] = [
             AVVideoAverageBitRateKey: bitrate,
             AVVideoExpectedSourceFrameRateKey: fps,
             AVVideoMaxKeyFrameIntervalDurationKey: 1.0,
-            AVVideoAllowFrameReorderingKey: true
+            AVVideoAllowFrameReorderingKey: liveID == nil
         ]
         let colorTags: [String: String] = [
             AVVideoColorPrimariesKey: "ITU_R_709-5",
@@ -217,25 +223,33 @@ final class VideoRecorder {
         queue.async {
             defer { self.releaseVideoFrame() }
             guard !self.finishing, self.writer.status == .writing else { return }
+            // Defensive: a pixel buffer whose dimensions differ from the writer settings would make
+            // adaptor.append fail silently. Never start a session for a frame we cannot append.
+            guard CVPixelBufferGetWidth(buffer) == self.width, CVPixelBufferGetHeight(buffer) == self.height else { return }
+            // 时间戳必须严格递增；确认可写入后再开启 session，使起点精确对齐首帧 PTS
+            if self.lastPTS.isValid && time <= self.lastPTS { return }
+            guard self.videoInput.isReadyForMoreMediaData else { return }
             if !self.sessionStarted {
                 self.writer.startSession(atSourceTime: time)
                 self.sessionStarted = true
-                if let ma = self.metadataAdaptor {
+            }
+            if self.adaptor.append(buffer, withPresentationTime: time) {
+                self.lastPTS = time
+                self.appendedVideoFrames += 1
+                if self.firstVideoPTS == nil { self.firstVideoPTS = time }
+                // Append still-image-time only AFTER real video frames have entered the track, so
+                // an empty video track with only metadata can never be produced.
+                if !self.didAppendStillTime, let ma = self.metadataAdaptor {
                     let item = AVMutableMetadataItem()
                     item.keySpace = AVMetadataKeySpace(rawValue: "mdta")
                     item.key = "com.apple.quicktime.still-image-time" as NSString
                     item.value = 0 as NSNumber
                     item.dataType = "com.apple.metadata.datatype.int8"
-                    ma.append(AVTimedMetadataGroup(
+                    let startTime = self.firstVideoPTS ?? time
+                    let ok = ma.append(AVTimedMetadataGroup(
                         items: [item],
-                        timeRange: CMTimeRange(start: time, duration: CMTime(value: 1, timescale: 100))))
-                }
-            }
-            // 时间戳必须严格递增
-            if self.lastPTS.isValid && time <= self.lastPTS { return }
-            if self.videoInput.isReadyForMoreMediaData {
-                if self.adaptor.append(buffer, withPresentationTime: time) {
-                    self.lastPTS = time
+                        timeRange: CMTimeRange(start: startTime, duration: CMTime(value: 1, timescale: 30))))
+                    if ok { self.didAppendStillTime = true }
                 }
             }
         }
@@ -254,7 +268,9 @@ final class VideoRecorder {
     func finish(_ completion: @escaping (URL?) -> Void) {
         queue.async {
             self.finishing = true
-            guard self.sessionStarted, self.writer.status == .writing else {
+            // Require a real video track with a meaningful number of frames (>= 8). A 0-frame
+            // or 1-frame stub .mov is rejected here instead of triggering PHPhotosError 3302.
+            guard self.sessionStarted, self.writer.status == .writing, self.appendedVideoFrames >= 8 else {
                 self.writer.cancelWriting()
                 try? FileManager.default.removeItem(at: self.url)
                 completion(nil)
@@ -265,7 +281,21 @@ final class VideoRecorder {
             self.metadataInput?.markAsFinished()
             self.writer.finishWriting {
                 if self.writer.status == .completed {
-                    completion(self.url)
+                    let fm = FileManager.default
+                    var valid = false
+                    if let attrs = try? fm.attributesOfItem(atPath: self.url.path),
+                       let size = attrs[.size] as? NSNumber, size.int64Value > 1024 {
+                        let asset = AVURLAsset(url: self.url)
+                        let tracks = asset.tracks(withMediaType: .video)
+                        let dur = asset.duration.seconds
+                        valid = !tracks.isEmpty && dur.isFinite && dur >= 0.25
+                    }
+                    if valid {
+                        completion(self.url)
+                    } else {
+                        try? fm.removeItem(at: self.url)
+                        completion(nil)
+                    }
                 } else {
                     try? FileManager.default.removeItem(at: self.url)
                     completion(nil)

@@ -29,6 +29,7 @@ private struct RotatingSymbolLabelStyle: LabelStyle {
 struct ToolPanel: View {
     @EnvironmentObject private var cam: CameraManager
     @Binding var tab: PanelTab
+    @State private var captureSubpage: CaptureSpecSubpage? = nil
     var isLandscape: Bool = false
     var rotationDegrees: CGFloat = 90
     var parameterName: Binding<String>? = nil
@@ -42,7 +43,7 @@ struct ToolPanel: View {
         case .home: return "控制中心"
         case .pip: return "双摄"
         case .settings: return "设置"
-        case .settingsCapture: return "拍摄规格"
+        case .settingsCapture: return captureSubpage?.title ?? "格式"
         case .sound: return "提示音"
         case .interaction: return "触感与交互"
         case .quickBar: return "快捷栏"
@@ -64,7 +65,7 @@ struct ToolPanel: View {
         case .filter: FilterTab()
         case .params: QuickParamsTab(isLandscape: isLandscape, rotationDegrees: rotationDegrees, externalParameterName: parameterName)
         case .settings: SettingsHubPage(tab: $tab)
-        case .settingsCapture: SettingsCapturePage()
+        case .settingsCapture: SettingsCapturePage(subpage: $captureSubpage)
         case .sound: SoundSettingsPage()
         case .interaction: InteractionSettingsPage()
         case .quickBar: QuickBarSettingsPage()
@@ -81,6 +82,16 @@ struct ToolPanel: View {
         )
     }
 
+    private func syncCaptureSubpageFromRoute() {
+        guard tab == .settingsCapture else {
+            captureSubpage = nil
+            return
+        }
+        if let raw = parameterName?.wrappedValue, let route = CaptureSpecSubpage(rawValue: raw) {
+            captureSubpage = route
+        }
+    }
+
     // AppleCCIcons v57: one font & symbol spec across every panel header.
     private static let headerSymbolFont = Font.system(size: 14, weight: .semibold)
     private static let headerTitleFont = Font.system(size: 15, weight: .semibold)
@@ -88,6 +99,11 @@ struct ToolPanel: View {
     private var portraitHeader: some View {
         HStack(spacing: 8) {
             Button {
+                if tab == .settingsCapture, captureSubpage != nil {
+                    HapticFeedback.play(.button)
+                    withAnimation(.easeOut(duration: 0.18)) { captureSubpage = nil }
+                    return
+                }
                 HapticFeedback.play(.button)
                 if let onBack {
                     onBack()
@@ -272,6 +288,11 @@ struct ToolPanel: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack(spacing: 8) {
                                     Button {
+                                        if tab == .settingsCapture, captureSubpage != nil {
+                                            HapticFeedback.play(.button)
+                                            withAnimation(.easeOut(duration: 0.18)) { captureSubpage = nil }
+                                            return
+                                        }
                                         HapticFeedback.play(.button)
                                         if let onBack {
                                             onBack()
@@ -315,6 +336,11 @@ struct ToolPanel: View {
             }
         }
         .environment(\.toolPanelIconRotationDegrees, 0)
+        .onAppear { syncCaptureSubpageFromRoute() }
+        .onChange(of: tab) { _, _ in syncCaptureSubpageFromRoute() }
+        .onChange(of: parameterName?.wrappedValue) { _, _ in
+            if tab == .settingsCapture { syncCaptureSubpageFromRoute() }
+        }
         .labelStyle(RotatingSymbolLabelStyle(degrees: 0))
         .foregroundStyle(Color.white)
         .tint(Color.yellow)
@@ -1209,7 +1235,7 @@ private struct SettingsHubPage: View {
 
     private func title(for page: PanelTab) -> String {
         switch page {
-        case .settingsCapture: return "拍摄规格"
+        case .settingsCapture: return "格式"
         case .sound: return "提示音"
         case .interaction: return "触感与交互"
         case .quickBar: return "快捷栏"
@@ -1419,71 +1445,236 @@ struct SpecPillRow<Value: Hashable>: View {
 }
 
 /// 原相机「录制视频」风格的分辨率 × 帧率组合菜单行：按分辨率分组，选中组合带勾。
-private struct SpecVideoComboRow: View {
-    @EnvironmentObject private var cam: CameraManager
-    var showsDivider = true
+// MARK: - NativeFormatSpec v65（iOS 原生「设置 → 相机 → 格式 / 录制视频」分组列表风格）
 
-    private let menuTiers: [ResolutionOption] = [.maximum, .p1080, .p720]
+/// Shared subpage routes for the capture Format page. Also used by CameraScreen's 4K·fps capsule.
+enum CaptureSpecSubpage: String {
+    case photoMode
+    case aspect
+    case liveMotion
+    case previewFPS
+    case timer
+    case recordVideo
+    case outputMode
+    case lensCombo
 
-    private var summaryText: String {
-        "\(cam.cfg.resolution.displayTitle) · \(cam.cfg.fps) fps"
+    var title: String {
+        switch self {
+        case .photoMode: return "照片模式"
+        case .aspect: return "画幅"
+        case .liveMotion: return "实况动态"
+        case .previewFPS: return "预览帧率"
+        case .timer: return "定时器"
+        case .recordVideo: return "录制视频"
+        case .outputMode: return "保存方式"
+        case .lensCombo: return "镜头组合"
+        }
+    }
+}
+
+private enum CaptureSpecPalette {
+    /// iOS dark-mode system blue (#0A84FF) used for checkmarks in 格式 / 录制视频.
+    static let blue = Color(red: 10.0 / 255.0, green: 132.0 / 255.0, blue: 1.0)
+    /// iOS dark-mode system green (#30D158) used for native switches.
+    static let green = Color(red: 48.0 / 255.0, green: 209.0 / 255.0, blue: 88.0)
+    static let cardFill = Color.white.opacity(0.075)
+    static let divider = Color.white.opacity(0.09)
+}
+
+/// iOS Settings inset-grouped style section: medium grey header above card, rounded card, grey footer below.
+private struct CaptureSpecSection<Content: View>: View {
+    let title: String?
+    let footer: String?
+    let content: Content
+
+    init(_ title: String? = nil, footer: String? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.footer = footer
+        self.content = content()
     }
 
     var body: some View {
-        NativeSettingsRow(showsDivider: showsDivider) {
-            Menu {
-                menuContent
-            } label: {
-                rowLabel
+        VStack(alignment: .leading, spacing: 8) {
+            if let title, !title.isEmpty {
+                Text(title)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.58))
+                    .padding(.horizontal, 14)
             }
-            .buttonStyle(.plain)
-            .disabled(cam.isRecording)
-            .opacity(cam.isRecording ? 0.45 : 1.0)
+            VStack(spacing: 0) {
+                content
+            }
+            .background(CaptureSpecPalette.cardFill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            if let footer, !footer.isEmpty {
+                Text(footer)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Color.white.opacity(0.46))
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 1)
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct CaptureSpecRowContainer<Content: View>: View {
+    var showsDivider: Bool = true
+    let content: Content
+
+    init(showsDivider: Bool = true, @ViewBuilder content: () -> Content) {
+        self.showsDivider = showsDivider
+        self.content = content()
     }
 
-    @ViewBuilder
-    private var menuContent: some View {
-        ForEach(menuTiers) { tier in
-            Section(tier.displayTitle) {
-                ForEach(cam.nativeFPSOptions(for: tier), id: \.self) { fps in
-                    Button {
-                        select(tier: tier, fps: fps)
-                    } label: {
-                        if cam.cfg.resolution == tier && cam.cfg.fps == fps {
-                            Label("\(fps) fps", systemImage: "checkmark")
-                        } else {
-                            Text("\(fps) fps")
-                        }
+    var body: some View {
+        VStack(spacing: 0) {
+            content
+                .padding(.horizontal, 16)
+                .frame(minHeight: 48)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if showsDivider {
+                Rectangle()
+                    .fill(CaptureSpecPalette.divider)
+                    .frame(height: 0.5)
+                    .padding(.leading, 16)
+            }
+        }
+    }
+}
+
+/// Pure-text row with a blue checkmark on the selected option (图四「录制视频」列表行).
+private struct CaptureSpecCheckButtonRow: View {
+    let title: String
+    let selected: Bool
+    var disabled: Bool = false
+    var showsDivider: Bool = true
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            guard !disabled else { return }
+            HapticFeedback.play(.selection)
+            action()
+        } label: {
+            CaptureSpecRowContainer(showsDivider: showsDivider) {
+                HStack(spacing: 10) {
+                    Text(title)
+                        .font(.system(size: 15.5, weight: .regular))
+                        .foregroundStyle(Color.white)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    if selected {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(CaptureSpecPalette.blue)
+                    } else {
+                        Color.clear
+                            .frame(width: 15, height: 15)
                     }
                 }
+                .contentShape(Rectangle())
             }
         }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.4 : 1.0)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
+}
 
-    private var rowLabel: some View {
-        HStack(spacing: 8) {
-            Text("录像规格")
-                .font(.system(size: 15))
-                .foregroundStyle(Color.white)
-            Spacer(minLength: 4)
-            Text(summaryText)
-                .font(.system(size: 15, weight: .medium))
-                .monospacedDigit()
-                .foregroundStyle(Color.yellow)
-                .lineLimit(1)
-            Image(systemName: "chevron.up.chevron.down")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.45))
+/// Left title + right grey current value + grey chevron › (图三「照片模式 24 MP ›」行).
+private struct CaptureSpecNavRow: View {
+    let title: String
+    let value: String
+    var disabled: Bool = false
+    var showsDivider: Bool = true
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            guard !disabled else { return }
+            HapticFeedback.play(.selection)
+            action()
+        } label: {
+            CaptureSpecRowContainer(showsDivider: showsDivider) {
+                HStack(spacing: 8) {
+                    Text(title)
+                        .font(.system(size: 15.5, weight: .regular))
+                        .foregroundStyle(Color.white)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    Text(value)
+                        .font(.system(size: 15, weight: .regular))
+                        .foregroundStyle(Color.white.opacity(0.48))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.28))
+                }
+                .contentShape(Rectangle())
+            }
         }
-        .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
-        .contentShape(Rectangle())
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.4 : 1.0)
     }
+}
 
-    private func select(tier: ResolutionOption, fps: Int) {
-        guard !cam.isRecording else { return }
-        HapticFeedback.play(.selection)
-        cam.applyVideoSpec(resolution: tier, fps: fps)
+/// Native green switch row (图三「Apple ProRes」开关行样式).
+private struct CaptureSpecToggleRow: View {
+    let title: String
+    @Binding var isOn: Bool
+    var disabled: Bool = false
+    var showsDivider: Bool = true
+
+    var body: some View {
+        CaptureSpecRowContainer(showsDivider: showsDivider) {
+            Toggle(isOn: $isOn) {
+                Text(title)
+                    .font(.system(size: 15.5, weight: .regular))
+                    .foregroundStyle(Color.white)
+                    .lineLimit(1)
+            }
+            .tint(CaptureSpecPalette.green)
+            .disabled(disabled)
+        }
+        .opacity(disabled ? 0.4 : 1.0)
+    }
+}
+
+private func captureSpecVideoComboTitle(_ tier: ResolutionOption, _ fps: Int) -> String {
+    switch tier {
+    case .p720: return "720p HD/\(fps) fps"
+    case .p1080: return "1080p HD/\(fps) fps"
+    case .maximum: return "4K/\(fps) fps"
+    }
+}
+
+/// Estimated MB per minute + Apple-style descriptive tag (mirrors 图四 footnote numbers & phrasing).
+private func captureSpecVideoSizeNote(_ tier: ResolutionOption, _ fps: Int) -> (mb: Int, tag: String?) {
+    switch (tier, fps) {
+    case (.p720, 30): return (45, "节省空间")
+    case (.p1080, 30): return (65, nil)
+    case (.p1080, 60): return (100, "更流畅")
+    case (.p1080, 120): return (190, nil)
+    case (.maximum, 24): return (150, "电影风格")
+    case (.maximum, 30): return (190, "高分辨率")
+    case (.maximum, 60): return (440, "高分辨率，更流畅")
+    case (.maximum, 120): return (800, "高分辨率")
+    default:
+        switch tier {
+        case .p720:
+            return (max(30, Int((45.0 * Double(fps) / 30.0).rounded())), nil)
+        case .p1080:
+            return (max(45, Int((65.0 * Double(fps) / 30.0).rounded())), nil)
+        case .maximum:
+            let raw = fps > 60 ? 440.0 * Double(fps) / 60.0 : 190.0 * Double(fps) / 30.0
+            return (max(100, Int((raw / 10.0).rounded()) * 10), nil)
+        }
     }
 }
 
@@ -1496,130 +1687,333 @@ private func photoMPSpecOptions(_ cam: CameraManager) -> [(value: PhotoResolutio
     }
 }
 
-private struct SettingsCapturePage: View {
+/// 图四「录制视频」完整列表：一个圆角分组内按 720p → 1080p → 4K 顺序平铺全部支持的组合，
+/// 左侧纯文字规格名，选中行右侧蓝 ✓；下方灰字列出「1 分钟视频约：• xx MB…」说明。
+private struct RecordVideoSpecListView: View {
     @EnvironmentObject private var cam: CameraManager
+    var includePreviewFPS: Bool = false
 
-    private var fpsOptions: [(value: Int, label: String)] {
-        cam.nativeFPSOptions(for: cam.cfg.resolution).map { (value: $0, label: "\($0)") }
-    }
+    private var orderedTiers: [ResolutionOption] { [.p720, .p1080, .maximum] }
 
-    // CameraPerfSpec v56: native Settings-style explanatory footer, concise and hardware-accurate.
-    private var photoSpecFooter: String? {
-        switch cam.cfg.photoResolution {
-        case .ultra:
-            return "满像素为传感器单帧直出（主摄 / 超广角最高 48MP，5× 长焦原生 12MP），保存后提示显示真实像素尺寸。"
-        case .high:
-            return "高清档由系统多帧融合，部分场景系统会回退至 12MP 输出；最高像素请选择「满像素」。"
-        case .standard:
-            return nil
+    private var videoCombos: [(tier: ResolutionOption, fps: Int)] {
+        orderedTiers.flatMap { tier in
+            cam.nativeFPSOptions(for: tier).map { (tier: tier, fps: $0) }
         }
     }
 
-    private var videoSpecFooter: String? {
-        if cam.cfg.fps > 60 {
-            return "100 / 120 fps 采用单摄全像素采集；画中画或分屏最高 60 fps，切至不支持高帧率的镜头会自动回退。"
+    private var sizeFootnoteLines: [String] {
+        videoCombos.map { item in
+            let note = captureSpecVideoSizeNote(item.tier, item.fps)
+            let suffix = note.tag.map { "（\($0)）" } ?? ""
+            return "•  \(note.mb) MB, \(captureSpecVideoComboTitle(item.tier, item.fps))\(suffix)"
         }
-        return nil
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            NativeSettingsSection("拍照", footer: photoSpecFooter) {
-                SpecPillRow(
-                    title: "分辨率",
-                    options: photoMPSpecOptions(cam),
-                    selection: $cam.cfg.photoResolution,
-                    disabled: cam.isRecording
-                )
-                SpecPillRow(
-                    title: "预览帧率",
-                    options: [(value: 30, label: "30 fps"), (value: 60, label: "60 fps")],
-                    selection: Binding(
-                        get: { cam.cfg.previewFPS },
-                        set: { cam.setPreviewFPS($0) }
-                    ),
-                    disabled: cam.isRecording
-                )
-                SpecPillRow(
-                    title: "画幅",
-                    options: CanvasAspect.allCases.map { (value: $0, label: $0.specTitle) },
-                    selection: $cam.cfg.aspect
-                )
-                NativeSettingsToggle(
+        VStack(alignment: .leading, spacing: 16) {
+            if includePreviewFPS && cam.captureMode == .photo {
+                CaptureSpecSection("预览帧率", footer: "取景器预览刷新率设置，不影响录像帧率与照片像素。") {
+                    CaptureSpecCheckButtonRow(
+                        title: "30 fps",
+                        selected: cam.cfg.previewFPS == 30,
+                        disabled: cam.isRecording,
+                        action: { cam.setPreviewFPS(30) }
+                    )
+                    CaptureSpecCheckButtonRow(
+                        title: "60 fps",
+                        selected: cam.cfg.previewFPS == 60,
+                        disabled: cam.isRecording,
+                        showsDivider: false,
+                        action: { cam.setPreviewFPS(60) }
+                    )
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                VStack(spacing: 0) {
+                    ForEach(videoCombos.indices, id: \.self) { index in
+                        let item = videoCombos[index]
+                        CaptureSpecCheckButtonRow(
+                            title: captureSpecVideoComboTitle(item.tier, item.fps),
+                            selected: cam.cfg.resolution == item.tier && cam.cfg.fps == item.fps,
+                            disabled: cam.isRecording,
+                            showsDivider: index < videoCombos.count - 1,
+                            action: { cam.applyVideoSpec(resolution: item.tier, fps: item.fps) }
+                        )
+                    }
+                }
+                .background(CaptureSpecPalette.cardFill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("1 分钟视频约：")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Color.white.opacity(0.5))
+                    ForEach(sizeFootnoteLines, id: \.self) { line in
+                        Text(line)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(Color.white.opacity(0.48))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if cam.cfg.fps > 60 {
+                        Text("100 / 120 fps 采用单摄全像素采集；画中画或分屏最高 60 fps，选择高帧率组合后将自动切换为单摄模式。")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(Color.white.opacity(0.45))
+                            .lineSpacing(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, 3)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 2)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// 图三「格式」主页 + 各设置项的图四式蓝 ✓ 二级列表。
+private struct SettingsCapturePage: View {
+    @EnvironmentObject private var cam: CameraManager
+    @Binding var subpage: CaptureSpecSubpage?
+
+    private var photoOptions: [(value: PhotoResolutionOption, label: String)] {
+        photoMPSpecOptions(cam)
+    }
+
+    private var currentPhotoMPTitle: String {
+        photoOptions.first(where: { $0.value == cam.cfg.photoResolution })?.label ?? "24 MP"
+    }
+
+    private var photoModeFooter: String {
+        switch cam.cfg.photoResolution {
+        case .ultra:
+            return "满像素档位直接输出传感器最高像素照片（主摄最高 48 MP，其余镜头以硬件原生像素为准），保留完整 EXIF 与 Display P3 广色域。"
+        case .high:
+            return "高清档通过系统多帧融合输出；在夜景、微距、闪光灯等场景下系统会按原相机策略自动回退像素。"
+        case .standard:
+            return "标准像素档位适合快速连拍与日常记录，文件更小、处理更快。"
+        }
+    }
+
+    private var saveModeFooter: String {
+        "「原图直出」保存各镜头的独立原始画面；「合成画面」只保存当前预览的合成效果；「两者都存」同时保存合成画面与各镜头原图。"
+    }
+
+    private func open(_ route: CaptureSpecSubpage) {
+        withAnimation(.easeOut(duration: 0.18)) {
+            subpage = route
+        }
+    }
+
+    var body: some View {
+        Group {
+            if let subpage {
+                subpageContent(subpage)
+            } else {
+                formatRootPage
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: 图三「格式」主页
+    private var formatRootPage: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            CaptureSpecSection("照片拍摄", footer: "预览帧率为取景器刷新率设置，不改变录像帧率与照片像素。") {
+                CaptureSpecNavRow(title: "照片模式", value: currentPhotoMPTitle, disabled: cam.isRecording) {
+                    open(.photoMode)
+                }
+                CaptureSpecNavRow(title: "画幅", value: cam.cfg.aspect.specTitle) {
+                    open(.aspect)
+                }
+                CaptureSpecToggleRow(
                     title: "实况照片",
                     isOn: Binding(
                         get: { cam.cfg.livePhoto },
                         set: { cam.setLivePhotoEnabled($0) }
                     ),
-                    disabled: !cam.canChangeLivePhotoSetting
+                    disabled: !cam.canChangeLivePhotoSetting,
+                    showsDivider: cam.cfg.livePhoto
                 )
                 if cam.cfg.livePhoto {
-                    NativeSettingsPickerRow(
+                    CaptureSpecNavRow(
                         title: "实况动态",
-                        options: LiveMotionSource.allCases.map { (value: $0, label: $0.rawValue) },
-                        selection: Binding(
-                            get: { cam.cfg.liveMotion },
-                            set: { newValue in
-                                if newValue != cam.cfg.liveMotion { HapticFeedback.play(.selection) }
-                                cam.cfg.liveMotion = newValue
-                            }
-                        ),
-                        disabled: cam.cfg.outputMode == .original
-                    )
+                        value: cam.cfg.liveMotion == .secondary ? "副摄" : cam.cfg.liveMotion.rawValue,
+                        showsDivider: false
+                    ) {
+                        open(.liveMotion)
+                    }
                 }
-                SpecPillRow(
+            }
+
+            CaptureSpecSection("预览与定时") {
+                CaptureSpecNavRow(title: "预览帧率", value: "\(cam.cfg.previewFPS) fps", disabled: cam.isRecording) {
+                    open(.previewFPS)
+                }
+                CaptureSpecNavRow(
                     title: "定时器",
-                    options: [(value: 0, label: "关"), (value: 3, label: "3 秒"), (value: 10, label: "10 秒")],
-                    selection: $cam.timerSeconds,
+                    value: cam.timerSeconds == 0 ? "关" : "\(cam.timerSeconds) 秒",
                     showsDivider: false
-                )
-            }
-
-            NativeSettingsSection("录像", footer: videoSpecFooter) {
-                SpecVideoComboRow()
-                SpecPillRow(
-                    title: "分辨率",
-                    options: ResolutionOption.allCases.map { (value: $0, label: $0.displayTitle) },
-                    selection: Binding(
-                        get: { cam.cfg.resolution },
-                        set: { cam.setVideoResolutionTier($0) }
-                    ),
-                    disabled: cam.isRecording
-                )
-                SpecPillRow(
-                    title: "帧率",
-                    options: fpsOptions,
-                    selection: Binding(
-                        get: { cam.cfg.fps },
-                        set: { cam.applyVideoSpec(resolution: cam.cfg.resolution, fps: $0) }
-                    ),
-                    disabled: cam.isRecording,
-                    showsDivider: false
-                )
-            }
-
-            NativeSettingsSection("输出与画面") {
-                SpecPillRow(
-                    title: "保存",
-                    options: OutputMode.allCases.map { (value: $0, label: $0.rawValue) },
-                    selection: $cam.cfg.outputMode,
-                    disabled: cam.isRecording
-                )
-                if cam.combos.count > 1 {
-                    NativeSettingsPickerRow(
-                        title: "镜头组合",
-                        options: cam.combos.indices.map { (value: $0, label: cam.combos[$0].title) },
-                        selection: Binding(get: { cam.comboIndex }, set: { cam.selectCombo($0) }),
-                        disabled: cam.isRecording
-                    )
+                ) {
+                    open(.timer)
                 }
-                NativeSettingsToggle(title: "视频防抖", isOn: $cam.cfg.stabilization)
-                NativeSettingsToggle(title: "前置镜像", isOn: $cam.cfg.mirrorFront)
-                NativeSettingsToggle(title: "弱光增亮", isOn: $cam.cfg.lowLight)
-                NativeSettingsToggle(title: "参考线", isOn: $cam.cfg.showGrid, showsDivider: false)
+            }
+
+            CaptureSpecSection("视频拍摄") {
+                CaptureSpecNavRow(
+                    title: "录制视频",
+                    value: captureSpecVideoComboTitle(cam.cfg.resolution, cam.cfg.fps),
+                    disabled: cam.isRecording
+                ) {
+                    open(.recordVideo)
+                }
+                CaptureSpecToggleRow(title: "视频防抖", isOn: $cam.cfg.stabilization, showsDivider: false)
+            }
+
+            CaptureSpecSection("保存方式", footer: saveModeFooter) {
+                CaptureSpecNavRow(
+                    title: "保存方式",
+                    value: cam.cfg.outputMode.rawValue,
+                    disabled: cam.isRecording,
+                    showsDivider: cam.combos.count > 1
+                ) {
+                    open(.outputMode)
+                }
+                if cam.combos.count > 1 {
+                    CaptureSpecNavRow(
+                        title: "镜头组合",
+                        value: cam.combos.indices.contains(cam.comboIndex) ? cam.combos[cam.comboIndex].title : "",
+                        disabled: cam.isRecording,
+                        showsDivider: false
+                    ) {
+                        open(.lensCombo)
+                    }
+                }
+            }
+
+            CaptureSpecSection("画面") {
+                CaptureSpecToggleRow(title: "前置镜像", isOn: $cam.cfg.mirrorFront)
+                CaptureSpecToggleRow(title: "弱光增亮", isOn: $cam.cfg.lowLight)
+                CaptureSpecToggleRow(title: "参考线", isOn: $cam.cfg.showGrid, showsDivider: false)
             }
         }
         .padding(.bottom, 8)
+    }
+
+    // MARK: 二级列表页（纯文字 + 蓝 ✓）
+    @ViewBuilder
+    private func subpageContent(_ route: CaptureSpecSubpage) -> some View {
+        switch route {
+        case .recordVideo:
+            RecordVideoSpecListView(includePreviewFPS: false)
+                .padding(.bottom, 8)
+
+        case .photoMode:
+            CaptureSpecSection("照片拍摄", footer: photoModeFooter) {
+                ForEach(photoOptions.indices, id: \.self) { index in
+                    let opt = photoOptions[index]
+                    CaptureSpecCheckButtonRow(
+                        title: opt.label,
+                        selected: cam.cfg.photoResolution == opt.value,
+                        disabled: cam.isRecording,
+                        showsDivider: index < photoOptions.count - 1,
+                        action: { cam.cfg.photoResolution = opt.value }
+                    )
+                }
+            }
+            .padding(.bottom, 8)
+
+        case .aspect:
+            CaptureSpecSection("画幅") {
+                ForEach(CanvasAspect.allCases.indices, id: \.self) { index in
+                    let item = CanvasAspect.allCases[index]
+                    CaptureSpecCheckButtonRow(
+                        title: item.specTitle,
+                        selected: cam.cfg.aspect == item,
+                        showsDivider: index < CanvasAspect.allCases.count - 1,
+                        action: { cam.cfg.aspect = item }
+                    )
+                }
+            }
+            .padding(.bottom, 8)
+
+        case .liveMotion:
+            CaptureSpecSection("实况动态", footer: "选择合成实况照片动态片段的来源镜头。") {
+                ForEach(LiveMotionSource.allCases.indices, id: \.self) { index in
+                    let item = LiveMotionSource.allCases[index]
+                    CaptureSpecCheckButtonRow(
+                        title: item == .secondary ? "副摄" : item.rawValue,
+                        selected: cam.cfg.liveMotion == item,
+                        disabled: cam.isRecording,
+                        showsDivider: index < LiveMotionSource.allCases.count - 1,
+                        action: { cam.cfg.liveMotion = item }
+                    )
+                }
+            }
+            .padding(.bottom, 8)
+
+        case .previewFPS:
+            CaptureSpecSection("预览帧率", footer: "调整取景器的预览刷新率，不影响录像帧率与照片像素。") {
+                CaptureSpecCheckButtonRow(
+                    title: "30 fps",
+                    selected: cam.cfg.previewFPS == 30,
+                    disabled: cam.isRecording,
+                    action: { cam.setPreviewFPS(30) }
+                )
+                CaptureSpecCheckButtonRow(
+                    title: "60 fps",
+                    selected: cam.cfg.previewFPS == 60,
+                    disabled: cam.isRecording,
+                    showsDivider: false,
+                    action: { cam.setPreviewFPS(60) }
+                )
+            }
+            .padding(.bottom, 8)
+
+        case .timer:
+            CaptureSpecSection("定时器") {
+                let values = [0, 3, 10]
+                ForEach(values.indices, id: \.self) { index in
+                    let v = values[index]
+                    CaptureSpecCheckButtonRow(
+                        title: v == 0 ? "关" : "\(v) 秒",
+                        selected: cam.timerSeconds == v,
+                        showsDivider: index < values.count - 1,
+                        action: { cam.timerSeconds = v }
+                    )
+                }
+            }
+            .padding(.bottom, 8)
+
+        case .outputMode:
+            CaptureSpecSection("保存方式", footer: saveModeFooter) {
+                ForEach(OutputMode.allCases.indices, id: \.self) { index in
+                    let item = OutputMode.allCases[index]
+                    CaptureSpecCheckButtonRow(
+                        title: item.rawValue,
+                        selected: cam.cfg.outputMode == item,
+                        disabled: cam.isRecording,
+                        showsDivider: index < OutputMode.allCases.count - 1,
+                        action: { cam.cfg.outputMode = item }
+                    )
+                }
+            }
+            .padding(.bottom, 8)
+
+        case .lensCombo:
+            CaptureSpecSection("镜头组合") {
+                ForEach(cam.combos.indices, id: \.self) { index in
+                    CaptureSpecCheckButtonRow(
+                        title: cam.combos[index].title,
+                        selected: cam.comboIndex == index,
+                        disabled: cam.isRecording,
+                        showsDivider: index < cam.combos.count - 1,
+                        action: { cam.selectCombo(index) }
+                    )
+                }
+            }
+            .padding(.bottom, 8)
+        }
     }
 }
 
@@ -2864,53 +3258,35 @@ struct QuickParamsTab: View {
                           valueText: String(format: "%.1f×", Double(cam.displayZoom(slot: i))),
                           formatValue: { String(format: "%.1f×", $0) })
         case .resolution:
-            VStack(alignment: .leading, spacing: 10) {
-                SpecPillRow(
-                    title: "录像",
-                    options: ResolutionOption.allCases.map { (value: $0, label: $0.displayTitle) },
-                    selection: Binding(
-                        get: { cam.cfg.resolution },
-                        set: { cam.setVideoResolutionTier($0) }
-                    ),
-                    disabled: cam.isRecording,
-                    showsDivider: false,
-                    inCard: false
-                )
-                SpecPillRow(
-                    title: "拍照",
-                    options: photoMPSpecOptions(cam),
-                    selection: $cam.cfg.photoResolution,
-                    disabled: cam.isRecording,
-                    showsDivider: false,
-                    inCard: false
-                )
+            VStack(alignment: .leading, spacing: 14) {
+                CaptureSpecSection("照片模式", footer: "拍照像素档位独立于录像分辨率设置。") {
+                    ForEach(photoMPSpecOptions(cam).indices, id: \.self) { index in
+                        let opt = photoMPSpecOptions(cam)[index]
+                        CaptureSpecCheckButtonRow(
+                            title: opt.label,
+                            selected: cam.cfg.photoResolution == opt.value,
+                            disabled: cam.isRecording,
+                            showsDivider: index < photoMPSpecOptions(cam).count - 1,
+                            action: { cam.cfg.photoResolution = opt.value }
+                        )
+                    }
+                }
+                CaptureSpecSection("录像分辨率", footer: "录像帧率请在「录制视频」规格列表中直接选择组合。") {
+                    let tiers = ResolutionOption.allCases
+                    ForEach(tiers.indices, id: \.self) { index in
+                        let tier = tiers[index]
+                        CaptureSpecCheckButtonRow(
+                            title: tier.displayTitle,
+                            selected: cam.cfg.resolution == tier,
+                            disabled: cam.isRecording,
+                            showsDivider: index < tiers.count - 1,
+                            action: { cam.setVideoResolutionTier(tier) }
+                        )
+                    }
+                }
             }
         case .frameRate:
-            VStack(spacing: 0) {
-                if cam.captureMode == .photo {
-                    SpecPillRow(
-                        title: "预览帧率",
-                        options: [(value: 30, label: "30 fps"), (value: 60, label: "60 fps")],
-                        selection: Binding(
-                            get: { cam.cfg.previewFPS },
-                            set: { cam.setPreviewFPS($0) }
-                        ),
-                        disabled: cam.isRecording,
-                        inCard: false
-                    )
-                }
-                SpecPillRow(
-                    title: "帧率",
-                    options: cam.nativeFPSOptions(for: cam.cfg.resolution).map { (value: $0, label: "\($0)") },
-                    selection: Binding(
-                        get: { cam.cfg.fps },
-                        set: { cam.applyVideoSpec(resolution: cam.cfg.resolution, fps: $0) }
-                    ),
-                    disabled: cam.isRecording,
-                    showsDivider: false,
-                    inCard: false
-                )
-            }
+            RecordVideoSpecListView(includePreviewFPS: true)
         case .timer:
             HStack {
                 Text("定时器").font(.system(size: 13, weight: .semibold))
@@ -3069,14 +3445,18 @@ struct QuickParamsTab: View {
                               formatValue: { "\(Int($0 * 100))%" })
             }
         case .outputMode:
-            SpecPillRow(
-                title: "保存",
-                options: OutputMode.allCases.map { (value: $0, label: $0.rawValue) },
-                selection: $cam.cfg.outputMode,
-                disabled: cam.isRecording,
-                showsDivider: false,
-                inCard: false
-            )
+            CaptureSpecSection("保存方式") {
+                ForEach(OutputMode.allCases.indices, id: \.self) { index in
+                    let item = OutputMode.allCases[index]
+                    CaptureSpecCheckButtonRow(
+                        title: item.rawValue,
+                        selected: cam.cfg.outputMode == item,
+                        disabled: cam.isRecording,
+                        showsDivider: index < OutputMode.allCases.count - 1,
+                        action: { cam.cfg.outputMode = item }
+                    )
+                }
+            }
         case .multiExposure:
             MultiExposureSettingsView()
         case .livePhoto:

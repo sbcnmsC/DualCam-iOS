@@ -118,6 +118,21 @@ struct CameraScreen: View {
     // NativeControlCenter v31: Apple native hub and sheet navigation
     /// TopBar shortcut opens 参数. Entering from another page pushes one real route;
     /// switching while already inside 参数 updates the current route without stacking.
+    /// NativeFormatSpec v65: 4K·fps capsule opens the native 录制视频 list directly.
+    private func openRecordVideoSpecPanel() {
+        let route = PanelRoute(tab: .settingsCapture, parameter: CaptureSpecSubpage.recordVideo.rawValue)
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+            if panelStack.isEmpty {
+                panelStack = [route]
+            } else if panelStack.last?.tab == .settingsCapture {
+                panelStack[panelStack.count - 1] = route
+            } else {
+                panelStack.append(route)
+                trimPanelStack()
+            }
+        }
+    }
+
     private func selectPanelParameter(_ name: String) {
         selectedQuickParameterName = name
         if panelStack.last?.tab == .params {
@@ -527,9 +542,7 @@ struct CameraScreen: View {
                         PreviewFPSMenuButton(
                             iconRotationDegrees: iconRotationDegrees,
                             onOpenVideoSpec: {
-                                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-                                    selectPanelParameter("帧率")
-                                }
+                                openRecordVideoSpecPanel()
                             }
                         )
                         .padding(.top, topControlsBottom + 10)
@@ -3078,8 +3091,6 @@ struct PreviewFPSMenuButton: View {
     var iconRotationDegrees: CGFloat = 0
     var onOpenVideoSpec: () -> Void = {}
 
-    private var menuTiers: [ResolutionOption] { [.maximum, .p1080, .p720] }
-
     private var shownFPS: Int {
         cam.ready ? max(cam.effectiveFPS, 1) : cam.cfg.fps
     }
@@ -3088,54 +3099,12 @@ struct PreviewFPSMenuButton: View {
         "\(cam.resolutionStatusText)·\(shownFPS)"
     }
 
+    // NativeFormatSpec v65: tapping the capsule opens the native Format → Record Video grouped list
+    // instead of a system dropdown Menu with text rows. Capsule label styling is unchanged.
     var body: some View {
-        Menu {
-            if cam.captureMode == .photo {
-                Section("拍照预览帧率（当前 \(cam.effectiveFPS) fps）") {
-                    Button {
-                        HapticFeedback.play(.selection)
-                        cam.setPreviewFPS(30)
-                    } label: {
-                        if cam.cfg.previewFPS == 30 {
-                            Label("30 fps · 省电标准", systemImage: "checkmark")
-                        } else {
-                            Text("30 fps · 省电标准")
-                        }
-                    }
-                    Button {
-                        HapticFeedback.play(.selection)
-                        cam.setPreviewFPS(60)
-                    } label: {
-                        if cam.cfg.previewFPS == 60 {
-                            Label("60 fps · 流畅取景", systemImage: "checkmark")
-                        } else {
-                            Text("60 fps · 流畅取景")
-                        }
-                    }
-                }
-                Section {
-                    Button("录像帧率与分辨率…") {
-                        onOpenVideoSpec()
-                    }
-                }
-            } else {
-                ForEach(menuTiers) { tier in
-                    Section(tier.displayTitle) {
-                        ForEach(cam.nativeFPSOptions(for: tier), id: \.self) { fps in
-                            Button {
-                                HapticFeedback.play(.selection)
-                                cam.applyVideoSpec(resolution: tier, fps: fps)
-                            } label: {
-                                if cam.cfg.resolution == tier && cam.cfg.fps == fps {
-                                    Label("\(fps) fps", systemImage: "checkmark")
-                                } else {
-                                    Text("\(fps) fps")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        Button {
+            HapticFeedback.play(.selection)
+            onOpenVideoSpec()
         } label: {
             Text(badgeText)
                 .font(.system(size: 14, weight: .semibold, design: .rounded))
@@ -3147,11 +3116,10 @@ struct PreviewFPSMenuButton: View {
                 .contentShape(Capsule(style: .continuous))
                 .liquidGlassCapsule(prominence: 1, interactive: true)
         }
-        .menuIndicator(.hidden)
         .buttonStyle(.plain)
         .disabled(cam.isRecording)
         .opacity(cam.isRecording ? 0.8 : 1)
-        .accessibilityLabel("帧率与预览帧率设置，当前 \(badgeText)")
+        .accessibilityLabel("打开录制视频规格设置，当前 \(badgeText)")
     }
 }
 

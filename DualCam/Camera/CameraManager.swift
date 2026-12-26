@@ -274,6 +274,8 @@ final class CameraManager: NSObject, ObservableObject {
     /// Full-resolution composite encoding can be much slower than preview rendering.
     /// Keep it off the capture callback queue and cap in-flight frames to bound latency/memory.
     private let compositeRenderQueue = DispatchQueue(label: "dualcam.composite.render", qos: .userInitiated)
+    /// LiveSave v65: serial low-memory cover JPEG encoder queue, completely separate from live frame rendering.
+    private let liveStillEncodeQueue = DispatchQueue(label: "dualcam.live.still.encode", qos: .userInitiated)
     private let compositeRenderSlots = DispatchSemaphore(value: 2)
     /// B 路独立队列：只更新「最新帧」和写原片，不再排在 A 路合成后面。
     private let videoQueueB = DispatchQueue(label: "dualcam.video.b", qos: .userInteractive)
@@ -839,11 +841,7 @@ final class CameraManager: NSObject, ObservableObject {
                 self.applyWhiteBalance(i)
             }
         }
-        if modeNow == .photo, running, cSnap.previewFPS >= 60, usedFPS < 60 {
-            DispatchQueue.main.async { [weak self] in
-                self?.showToast("当前像素档位取景最高 \(usedFPS) fps，已优先保留拍照像素")
-            }
-        }
+        // LiveSave v65: silent pixel-tier preview fps (banner removed per user request).
     }
 
     private func addAudio() {
@@ -1521,10 +1519,10 @@ final class CameraManager: NSObject, ObservableObject {
 
         // Full-resolution writer rendering stays on compositeRenderQueue with its own CIContext.
         if let rec {
-            enqueueCompositeFrame(finalImage, recorder: rec, time: pts)
+            enqueueCompositeFrame(Self.aspectFill(finalImage, into: rec.pixelSize), recorder: rec, time: pts)
         }
         if let live {
-            enqueueCompositeFrame(finalImage, recorder: live, time: pts)
+            enqueueCompositeFrame(Self.aspectFill(finalImage, into: live.pixelSize), recorder: live, time: pts)
         }
 
         if needPreviewRender {
@@ -1588,11 +1586,35 @@ final class CameraManager: NSObject, ObservableObject {
 
     /// Enqueue in capture timestamp order. A two-frame limit keeps this queue from retaining
     /// an unbounded chain of CIImage graphs and the source camera buffers they reference.
+    /// LiveSave v65: MOV companion dimensions follow the cover still's exact aspect ratio & orientation,
+    /// even-aligned and capped at a 1920 long edge (matches native Live Photo companion MOV specs).
+    private static func liveCompanionSize(for stillSize: CGSize, fallback: CGSize) -> CGSize {
+        guard stillSize.width > 1, stillSize.height > 1 else {
+            return CGSize(width: max(2, Int(fallback.width) & ~1), height: max(2, Int(fallback.height) & ~1))
+        }
+        let maxLong: CGFloat = 1920
+        let scale = min(1, maxLong / max(stillSize.width, stillSize.height))
+        let w = max(2, Int((stillSize.width * scale).rounded()) & ~1)
+        let h = max(2, Int((stillSize.height * scale).rounded()) & ~1)
+        return CGSize(width: w, height: h)
+    }
+
+    /// LiveSave v65: feed an original-lens live clip through CI orient + aspectFill instead of raw
+    /// landscape pixel buffers. Fixes the portrait-writer vs landscape-buffer mismatch that produced
+    /// 0-frame stub MOV files and PHPhotosErrorDomain 3302.
+    private func appendLiveRawFrame(_ recorder: VideoRecorder, pixel: CVPixelBuffer, time: CMTime) {
+        let image = orient(CIImage(cvPixelBuffer: pixel))
+        let fitted = Self.aspectFill(image, into: recorder.pixelSize)
+        enqueueCompositeFrame(fitted, recorder: recorder, time: time)
+    }
+
     private func enqueueCompositeFrame(_ image: CIImage, recorder: VideoRecorder, time: CMTime) {
         guard compositeRenderSlots.wait(timeout: .now()) == .success else { return }
         compositeRenderQueue.async { [self] in
             defer { compositeRenderSlots.signal() }
-            recorder.appendComposite(image, context: recordCIContext, time: time)
+            autoreleasepool {
+                recorder.appendComposite(image, context: recordCIContext, time: time)
+            }
         }
     }
 
@@ -3584,15 +3606,14 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    private struct LiveShotPlan {
+    private struct LiveCoverSeed {
         var slot: Int?
         var stillCI: CIImage
-        var liveID: String?
-        var recorder: VideoRecorder?
-        var motionLens: Int?
     }
 
-    /// Runs on compositeRenderQueue. Never performs JPEG encoding on videoQueue.
+    /// LiveSave v65: runs on compositeRenderQueue for lightweight CI graph assembly ONLY (<10 ms).
+    /// Cover JPEG encoding runs on liveStillEncodeQueue so motion frame rendering is never starved,
+    /// and the 1.6 s motion clip is timed strictly on videoQueue from sink attachment.
     private func encodeAndRecordLivePhoto(
         cfg c: Config,
         frameA: CVPixelBuffer?,
@@ -3626,26 +3647,23 @@ final class CameraManager: NSObject, ObservableObject {
             let videoCanvas = Compositor.canvasSize(aspect: c.aspect, resolution: c.resolution,
                                                     sourceWidth: mainImage.extent.width, aspectRatio: c.aspectRatio)
 
-            // Prepare small (320px) thumbnail data once for instant gallery button feedback.
             let full = CGRect(origin: .zero, size: canvas)
             let composed = Compositor.compose(main: mainImage, sub: subImage, cfg: c, canvas: canvas)
             let finalImage = c.filter.apply(to: composed, intensity: c.filterIntensity).cropped(to: full)
 
-            // Build lightweight shot records first and create recorders before still encoding
-            // so the motion clip starts immediately while stills encode in parallel.
-            var plans: [LiveShotPlan] = []
+            var seeds: [LiveCoverSeed] = []
             if c.outputMode.savesComposite {
-                plans.append(LiveShotPlan(slot: nil, stillCI: finalImage, liveID: nil, recorder: nil, motionLens: nil))
+                seeds.append(LiveCoverSeed(slot: nil, stillCI: finalImage))
             }
             if c.outputMode.savesOriginal {
                 let slotsToSave = c.layout == .single ? [mainSlot] : [0, 1]
                 for slot in slotsToSave {
                     if let img = rawFrames[slot] {
-                        plans.append(LiveShotPlan(slot: slot, stillCI: img, liveID: nil, recorder: nil, motionLens: nil))
+                        seeds.append(LiveCoverSeed(slot: slot, stillCI: img))
                     }
                 }
             }
-            guard !plans.isEmpty else {
+            guard !seeds.isEmpty else {
                 DispatchQueue.main.async {
                     self.isCapturingPhoto = false
                     self.showToast("生成照片失败")
@@ -3654,11 +3672,15 @@ final class CameraManager: NSObject, ObservableObject {
             }
 
             let lensAvailable = [rawBuffers[0] != nil, rawBuffers[1] != nil]
-            for i in plans.indices {
-                let size = plans[i].slot.map { ($0 >= 0 && $0 < sizes.count) ? sizes[$0] : videoCanvas } ?? videoCanvas
-                guard size.width > 0 else { continue }
+            var liveIDs: [String?] = []
+            var recorders: [VideoRecorder?] = []
+            var motionLenses: [Int?] = []
+
+            for seed in seeds {
+                // Companion MOV matches THIS cover's exact aspect ratio and orientation.
+                let size = Self.liveCompanionSize(for: seed.stillCI.extent.size, fallback: videoCanvas)
                 var motionLens: Int? = nil
-                if plans[i].slot == nil {
+                if seed.slot == nil {
                     switch c.liveMotion {
                     case .composite: motionLens = nil
                     case .main: motionLens = mainSlot
@@ -3670,22 +3692,24 @@ final class CameraManager: NSObject, ObservableObject {
                 if let rec = try? VideoRecorder(width: Int(size.width), height: Int(size.height), fps: fps,
                                                 audioSettings: nil, liveID: id),
                    rec.start() {
-                    plans[i].liveID = id
-                    plans[i].recorder = rec
-                    plans[i].motionLens = motionLens
+                    liveIDs.append(id)
+                    recorders.append(rec)
+                    motionLenses.append(motionLens)
+                } else {
+                    liveIDs.append(nil)
+                    recorders.append(nil)
+                    motionLenses.append(nil)
                 }
             }
 
-            // Attach motion recorders on videoQueue (tiny lock-protected sink update only) and
-            // stamp the exact recording start so the motion clip lasts liveSeconds (1.6 s).
-            let recordStart = DispatchTime.now().uptimeNanoseconds
-            let toAttach = plans.filter { $0.recorder != nil }
+            // Attach motion recorders immediately on videoQueue-side sink state.
             recLock.lock()
-            for plan in toAttach {
-                guard let rec = plan.recorder else { continue }
-                if let lens = plan.motionLens {
-                    liveLensClips[lens].append(LiveLensClip(recorder: rec, config: c, size: videoCanvas))
-                } else if let slot = plan.slot {
+            for i in seeds.indices {
+                guard let rec = recorders[i] else { continue }
+                let size = rec.pixelSize
+                if let lens = motionLenses[i] {
+                    liveLensClips[lens].append(LiveLensClip(recorder: rec, config: c, size: size))
+                } else if let slot = seeds[i].slot {
                     liveRaw[slot] = rec
                 } else {
                     liveComposite = rec
@@ -3693,78 +3717,54 @@ final class CameraManager: NSObject, ObservableObject {
             }
             recLock.unlock()
 
-            // Encode stills here on compositeRenderQueue (parallel to the 1.6 s motion recording).
-            var finalShots: [StillShot] = []
-            var primaryOriginalData: Data? = nil
-            var secondaryOriginalData: Data? = nil
-            if c.layout != .single {
-                primaryOriginalData = rawFrames[mainSlot].flatMap { jpeg($0) }
-                secondaryOriginalData = rawFrames[secondarySlot].flatMap { jpeg($0) }
-            }
+            let work = LivePendingWork(
+                config: c,
+                coverImages: seeds.map { $0.stillCI },
+                liveIDs: liveIDs,
+                slots: seeds.map { $0.slot },
+                recorders: recorders,
+                mainOriginalCI: c.layout != .single ? rawFrames[mainSlot] : nil,
+                subOriginalCI: c.layout != .single ? rawFrames[secondarySlot] : nil
+            )
 
-            for i in plans.indices {
-                let plan = plans[i]
-                let metaSource = plan.slot.flatMap { s -> Data? in
-                    if s == mainSlot { return primaryOriginalData }
-                    return secondaryOriginalData
-                }
-                var data = plan.liveID.flatMap { jpegWithIdentifier(plan.stillCI, id: $0, metadataFrom: metaSource) }
-                var rec = plan.recorder
-                var liveID = plan.liveID
-                if data == nil {
-                    rec?.finish { _ in }
-                    rec = nil
-                    liveID = nil
-                    data = jpeg(plan.stillCI, metadataFrom: metaSource)
-                }
-                // Only composite entries need lens originals in the in-app archive (saves RAM).
-                let isComp = plan.slot == nil
-                finalShots.append(StillShot(
-                    image: CIImage.empty(),
-                    slot: plan.slot,
-                    liveID: liveID,
-                    recorder: rec,
-                    data: data,
-                    captureConfig: c,
-                    primaryPreviewData: isComp ? primaryOriginalData : nil,
-                    secondaryPreviewData: isComp ? secondaryOriginalData : nil,
-                    motionLens: plan.motionLens
-                ))
-            }
-
-            // Release big CIImage / CVPixelBuffer references held by local arrays immediately.
             rawFrames = [nil, nil]
             displayFrames = [nil, nil]
 
-            guard finalShots.contains(where: { $0.recorder != nil }) else {
-                DispatchQueue.main.async {
-                    self.isCapturingPhoto = false
-                    self.saveLivePhotos(finalShots.compactMap { shot in
-                        guard let d = shot.data else { return nil }
-                        return SavedItem(
-                            photo: d, movie: nil, isComposite: shot.slot == nil, slot: shot.slot,
-                            liveID: nil, captureConfig: c,
-                            primaryPreviewData: shot.primaryPreviewData,
-                            secondaryPreviewData: shot.secondaryPreviewData
-                        )
-                    })
-                }
-                return
+            // Schedule exact 1.6 s finish NOW (never delayed by cover encoding time).
+            videoQueue.asyncAfter(deadline: .now() + self.liveSeconds) { [weak self] in
+                self?.finishLive(work)
             }
 
-            // Finish the motion clip at the true 1.6 s mark measured from sink attachment,
-            // not 1.6 s after still encoding finishes.
-            let elapsedSeconds = Double(DispatchTime.now().uptimeNanoseconds &- recordStart) / 1_000_000_000.0
-            let remainingDelay = max(0, self.liveSeconds - elapsedSeconds)
-            videoQueue.asyncAfter(deadline: .now() + remainingDelay) { [weak self] in
-                self?.finishLive(finalShots)
+            // Encode covers off compositeRenderQueue on the dedicated serial encoder queue.
+            work.encodeGroup.enter()
+            liveStillEncodeQueue.async { [weak self] in
+                guard let self = self else {
+                    work.encodeGroup.leave()
+                    return
+                }
+                let primaryData = work.mainOriginalCI.flatMap { self.jpeg($0) }
+                let secondaryData = work.subOriginalCI.flatMap { self.jpeg($0) }
+                work.setOriginals(primary: primaryData, secondary: secondaryData)
+                for i in work.coverImages.indices {
+                    autoreleasepool {
+                        let img = work.coverImages[i]
+                        let metaSource: Data? = work.slots[i].flatMap { s in
+                            s == mainSlot ? primaryData : secondaryData
+                        }
+                        if let id = work.liveIDs[i] {
+                            work.setData(self.jpegWithIdentifier(img, id: id, metadataFrom: metaSource), at: i)
+                        } else {
+                            work.setData(self.jpeg(img, metadataFrom: metaSource), at: i)
+                        }
+                    }
+                }
+                work.encodeGroup.leave()
             }
         }
     }
 
-    private func finishLive(_ shots: [StillShot]) {
-        // ShutterMem v64: detach recorders from video sinks immediately (no drainCompositeRenderQueue
-        // blocking videoQueue); unlock the shutter right away since the 1.6 s clip has finished.
+    private func finishLive(_ work: LivePendingWork) {
+        // Detach recorders from sinks on videoQueue and unlock shutter right at the 1.6 s mark.
         recLock.lock()
         liveComposite = nil
         liveRaw = [nil, nil]
@@ -3772,38 +3772,52 @@ final class CameraManager: NSObject, ObservableObject {
         recLock.unlock()
         DispatchQueue.main.async { self.isCapturingPhoto = false }
 
-        let box = MovieSlots(count: shots.count)
-        let group = DispatchGroup()
-        for (i, s) in shots.enumerated() {
-            guard let rec = s.recorder else { continue }
-            group.enter()
+        let allDone = DispatchGroup()
+        allDone.enter()
+        work.encodeGroup.notify(queue: .global(qos: .userInitiated)) {
+            allDone.leave()
+        }
+
+        let box = MovieSlots(count: work.recorders.count)
+        for (i, recOpt) in work.recorders.enumerated() {
+            guard let rec = recOpt else { continue }
+            allDone.enter()
             rec.finish { url in
                 box.set(i, url)
-                group.leave()
+                allDone.leave()
             }
         }
-        group.notify(queue: .global(qos: .userInitiated)) { [weak self] in
+
+        allDone.notify(queue: .global(qos: .userInitiated)) { [weak self] in
             guard let self = self else { return }
+            let originals = work.originals()
             var items: [SavedItem] = []
-            for (i, s) in shots.enumerated() {
+            for i in work.coverImages.indices {
                 autoreleasepool {
-                    if let d = s.data {
-                        items.append(SavedItem(
-                            photo: d,
-                            movie: box.get(i),
-                            isComposite: s.slot == nil,
-                            slot: s.slot,
-                            liveID: s.liveID,
-                            captureConfig: s.captureConfig ?? Config(),
-                            primaryPreviewData: s.primaryPreviewData,
-                            secondaryPreviewData: s.secondaryPreviewData
-                        ))
+                    guard let data = work.data(at: i) else {
+                        if let orphan = box.get(i) { try? FileManager.default.removeItem(at: orphan) }
+                        return
                     }
+                    let movie = box.get(i)
+                    let isComp = work.slots[i] == nil
+                    items.append(SavedItem(
+                        photo: data,
+                        movie: movie,
+                        isComposite: isComp,
+                        slot: work.slots[i],
+                        liveID: movie != nil ? work.liveIDs[i] : nil,
+                        captureConfig: work.config,
+                        primaryPreviewData: isComp ? originals.0 : nil,
+                        secondaryPreviewData: isComp ? originals.1 : nil
+                    ))
                 }
             }
-            guard !items.isEmpty else { return }
-            // ShutterMem v64: stills were captured at tap instant and encoded while recording —
-            // no second full-res shoot, cover frame always matches the motion clip start.
+            guard !items.isEmpty else {
+                for i in work.recorders.indices {
+                    if let orphan = box.get(i) { try? FileManager.default.removeItem(at: orphan) }
+                }
+                return
+            }
             self.saveLivePhotos(items)
         }
     }
@@ -3876,7 +3890,9 @@ final class CameraManager: NSObject, ObservableObject {
             var props = Self.stillDestinationProperties(sourceData: sourceData, width: cg.width, height: cg.height)
             // Live Photo's still frame is the visual anchor for the motion clip; IQMax v42 keeps P3 + q1.0.
             props[kCGImageDestinationLossyCompressionQuality] = 1.0
-            props[kCGImagePropertyMakerAppleDictionary] = ["17": id]
+            var maker = props[kCGImagePropertyMakerAppleDictionary] as? [String: Any] ?? [:]
+            maker["17"] = id
+            props[kCGImagePropertyMakerAppleDictionary] = maker
             CGImageDestinationAddImage(dest, cg, props as CFDictionary)
             guard CGImageDestinationFinalize(dest) else { return nil }
             return data as Data
@@ -4622,49 +4638,106 @@ final class CameraManager: NSObject, ObservableObject {
         deleteCompositePhotos(at: IndexSet(integer: index))
     }
 
+    /// LiveSave v65: verify a companion MOV exists, is non-empty and carries a real video track
+    /// of meaningful duration before Photos or the in-app archive touches it.
+    private func usableLiveMovie(_ url: URL?) -> URL? {
+        guard let url else { return nil }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = attrs[.size] as? NSNumber, size.int64Value > 1024 else { return nil }
+        let asset = AVURLAsset(url: url)
+        guard !asset.tracks(withMediaType: .video).isEmpty else { return nil }
+        let dur = asset.duration.seconds
+        guard dur.isFinite, dur >= 0.35 else { return nil }
+        return url
+    }
+
+    /// LiveSave v65: strip Apple MakerNote tag "17" (Live Photo content identifier) WITHOUT recompressing
+    /// JPEG pixels (CGImageDestinationAddImageFromSource copies the encoded JPEG stream directly).
+    /// A photo saved without .pairedVideo must not carry tag 17, or Photos rejects it as an incomplete Live Photo.
+    private func jpegDataStrippingLiveIdentifier(_ data: Data) -> Data {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return data }
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(out, "public.jpeg" as CFString, 1, nil) else { return data }
+        var props = (CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]) ?? [:]
+        if var maker = props[kCGImagePropertyMakerAppleDictionary] as? [String: Any] {
+            maker.removeValue(forKey: "17")
+            if maker.isEmpty {
+                props.removeValue(forKey: kCGImagePropertyMakerAppleDictionary)
+            } else {
+                props[kCGImagePropertyMakerAppleDictionary] = maker
+            }
+        }
+        props[kCGImagePropertyOrientation] = 1
+        CGImageDestinationAddImageFromSource(dest, source, 0, props as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return data }
+        return out as Data
+    }
+
     private func saveLivePhotos(_ items: [SavedItem]) {
         guard !items.isEmpty else { return }
-        // LensGlassDetail v58: one capture session shares one groupID across composite and lens originals.
         let groupID = UUID().uuidString
         let captureConfigFallback = cfg
-        let compositeItems = items.filter { $0.isComposite && $0.captureConfig.layout != .single }
+
+        // 1. Validate companion MOVs once; drop invalid stubs cleanly so they can never trigger 3302.
+        let validMovies: [URL?] = items.map { item in
+            if let valid = usableLiveMovie(item.movie) { return valid }
+            if let bad = item.movie { try? FileManager.default.removeItem(at: bad) }
+            return nil
+        }
+        // 2. Any item without a valid paired MOV is saved as a pure still with MakerNote 17 stripped.
+        let preparedPhotos: [Data] = items.indices.map { i in
+            validMovies[i] != nil ? items[i].photo : jpegDataStrippingLiveIdentifier(items[i].photo)
+        }
+
+        // 3. In-app composite archive copies its own files and never deletes source MOV/JPEGs.
+        let compositeIndices = items.indices.filter { items[$0].isComposite && items[$0].captureConfig.layout != .single }
         saveCompositeArchive(
-            compositeItems.map { $0.photo },
-            config: compositeItems.first?.captureConfig ?? captureConfigFallback,
-            primaryImages: compositeItems.map { $0.primaryPreviewData },
-            secondaryImages: compositeItems.map { $0.secondaryPreviewData },
-            liveMovies: compositeItems.map { $0.movie },
+            compositeIndices.map { preparedPhotos[$0] },
+            config: compositeIndices.first.map { items[$0].captureConfig } ?? captureConfigFallback,
+            primaryImages: compositeIndices.map { items[$0].primaryPreviewData },
+            secondaryImages: compositeIndices.map { items[$0].secondaryPreviewData },
+            liveMovies: compositeIndices.map { validMovies[$0] },
             groupID: groupID
         )
-        let singleItems = items.filter { !$0.isComposite || $0.captureConfig.layout == .single }
-        if !singleItems.isEmpty {
-            let singleRoles = singleItems.map { item -> String in
+
+        // 4. Shared staged files lifecycle via StagedCleanupGroup with strictly paired retain/release:
+        //    - creator starts with count 1 (released at the bottom of this function)
+        //    - archiveSingleStagedFiles retains internally and releases in its own defer
+        //    - system Photos transaction is explicitly retained before submit and released in completion
+        //    Files are deleted ONLY after BOTH the in-app archive AND system Photos have finished reading.
+        let stagedPhotoURLs: [URL?] = preparedPhotos.map { writeStagedJPEG($0) }
+        let cleanupGroup = StagedCleanupGroup(
+            urls: stagedPhotoURLs.compactMap { $0 } + validMovies.compactMap { $0 }
+        )
+
+        let singleIndices = items.indices.filter { !items[$0].isComposite || items[$0].captureConfig.layout == .single }
+        if !singleIndices.isEmpty {
+            let singleRoles = singleIndices.map { idx -> String in
+                let item = items[idx]
                 guard let slot = item.slot, item.captureConfig.layout != .single else { return "single" }
                 return slot == (item.captureConfig.swapped ? 1 : 0) ? "main" : "sub"
             }
             let hasDualOriginal = singleRoles.contains { $0 == "main" || $0 == "sub" }
-            let singleGroupID: String? = (hasDualOriginal && (!compositeItems.isEmpty || singleItems.count > 1)) ? groupID : nil
+            let singleGroupID: String? = (hasDualOriginal && (!compositeIndices.isEmpty || singleIndices.count > 1)) ? groupID : nil
             archiveSingleStagedFiles(
-                files: singleItems.map { writeStagedJPEG($0.photo) },
-                liveMovieFiles: singleItems.map { $0.movie },
+                files: singleIndices.map { stagedPhotoURLs[$0] },
+                liveMovieFiles: singleIndices.map { validMovies[$0] },
                 roles: singleGroupID != nil ? singleRoles : [],
-                groupID: singleGroupID
+                groupID: singleGroupID,
+                cleanupGroup: cleanupGroup
             )
         }
 
-        // ShutterMem v64: write paired JPEGs to temp files NOW and capture only URLs afterwards —
-        // neither the permission callback nor performChanges retains multi-megabyte JPEG Data.
-        let movieURLs: [URL?] = items.map { $0.movie }
-        let stagedPhotoURLs: [URL?] = items.map { writeStagedJPEG($0.photo) }
         let firstStagedThumb = stagedPhotoURLs.compactMap { $0 }.first.flatMap { makeThumbImage(fileURL: $0) }
-        let thumb: UIImage? = firstStagedThumb ?? items.first.flatMap { makeThumbImage(data: $0.photo) }
+        let thumb: UIImage? = firstStagedThumb ?? preparedPhotos.first.flatMap { makeThumbImage(data: $0) }
         if let thumb { applyThumbImage(thumb) }
 
+        cleanupGroup.retain()
         performPhotoChanges({
             for (i, jpgOpt) in stagedPhotoURLs.enumerated() {
                 guard let jpgURL = jpgOpt else { continue }
                 let req = PHAssetCreationRequest.forAsset()
-                if i < movieURLs.count, let movie = movieURLs[i] {
+                if let movie = validMovies[i] {
                     req.addResource(with: .photo, fileURL: jpgURL, options: nil)
                     req.addResource(with: .pairedVideo, fileURL: movie, options: nil)
                 } else {
@@ -4672,11 +4745,28 @@ final class CameraManager: NSObject, ObservableObject {
                 }
             }
         }, completion: { [weak self] ok, error in
-            self?.removeFilesOnDisk(stagedPhotoURLs.compactMap { $0 } + movieURLs.compactMap { $0 })
-            if !ok {
-                self?.showToast("保存失败：\(error?.localizedDescription ?? "请在「设置」中允许保存到照片")")
-            }
+            cleanupGroup.release()
+            guard let self = self else { return }
+            if ok { return }
+            NSLog("[DualCam] Live Photo save to system Photos failed: \(String(describing: error))")
+            // Never lose the user's photos or show 3302: automatically retry pure stills (tag 17 stripped, no MOV).
+            let cleanDatas = preparedPhotos.map { jpegDataStrippingLiveIdentifier($0) }
+            self.performPhotoChanges({
+                for d in cleanDatas {
+                    let req = PHAssetCreationRequest.forAsset()
+                    req.addResource(with: .photo, data: d, options: nil)
+                }
+            }, completion: { ok2, error2 in
+                if !ok2 {
+                    NSLog("[DualCam] Fallback pure-still save failed: \(String(describing: error2))")
+                    DispatchQueue.main.async {
+                        self.showToast("保存失败：请在「设置」中允许 DualCam 访问照片")
+                    }
+                }
+            })
         })
+        // Release creator's initial reference AFTER both consumers above have retained.
+        cleanupGroup.release()
     }
 
     private func saveImages(_ datas: [Data], successMessage: String? = nil) {
@@ -4965,7 +5055,9 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate, AVCapture
         let lensClips = liveLensClips[slot]
         recLock.unlock()
         raw?.appendRaw(pixel, time: pts)
-        liveRawRec?.appendRaw(pixel, time: pts)
+        if let liveRawRec {
+            appendLiveRawFrame(liveRawRec, pixel: pixel, time: pts)
+        }
         if !lensClips.isEmpty {
             appendLiveLensFrames(lensClips, pixel: pixel, slot: slot, time: pts)
         }
@@ -5076,6 +5168,67 @@ private final class MovieSlots {
         lock.lock()
         defer { lock.unlock() }
         return urls[index]
+    }
+}
+
+/// LiveSave v65: thread-safe handoff between background cover encoding and the 1.6 s motion finish.
+private final class LivePendingWork {
+    let config: Config
+    let coverImages: [CIImage]
+    let liveIDs: [String?]
+    let slots: [Int?]
+    let recorders: [VideoRecorder?]
+    let mainOriginalCI: CIImage?
+    let subOriginalCI: CIImage?
+    let encodeGroup = DispatchGroup()
+
+    private let lock = NSLock()
+    private var datas: [Data?]
+    private var primaryData: Data? = nil
+    private var secondaryData: Data? = nil
+
+    init(
+        config: Config,
+        coverImages: [CIImage],
+        liveIDs: [String?],
+        slots: [Int?],
+        recorders: [VideoRecorder?],
+        mainOriginalCI: CIImage?,
+        subOriginalCI: CIImage?
+    ) {
+        self.config = config
+        self.coverImages = coverImages
+        self.liveIDs = liveIDs
+        self.slots = slots
+        self.recorders = recorders
+        self.mainOriginalCI = mainOriginalCI
+        self.subOriginalCI = subOriginalCI
+        self.datas = [Data?](repeating: nil, count: coverImages.count)
+    }
+
+    func setData(_ data: Data?, at index: Int) {
+        lock.lock()
+        datas[index] = data
+        lock.unlock()
+    }
+
+    func data(at index: Int) -> Data? {
+        lock.lock()
+        defer { lock.unlock() }
+        return datas[index]
+    }
+
+    func setOriginals(primary: Data?, secondary: Data?) {
+        lock.lock()
+        primaryData = primary
+        secondaryData = secondary
+        lock.unlock()
+    }
+
+    func originals() -> (Data?, Data?) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (primaryData, secondaryData)
     }
 }
 
