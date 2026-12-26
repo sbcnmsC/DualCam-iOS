@@ -195,6 +195,10 @@ extension View {
         }
     }
 
+    func controlGlassCircle() -> some View {
+        modifier(ControlGlassCircleModifier())
+    }
+
     func liquidGlassSurface<S: Shape>(
         _ shape: S,
         tint: Color? = nil,
@@ -257,6 +261,31 @@ extension View {
             interactive: interactive,
             variant: variant
         )
+    }
+}
+
+/// Direct on-content circular Liquid Glass for pure-icon controls (Apple standard pattern).
+/// Applying glassEffect directly to the Image — never to a Color.clear inside .background —
+/// guarantees the glass is composited behind the symbol (never covering or hazing the icon).
+/// `.environment(\.tint, nil)` isolates the glass from any ancestor `.tint(...)` so the glass
+/// surface never picks up a yellow or active tint; only the symbol's foregroundStyle changes.
+struct ControlGlassCircleModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content
+                .glassEffect(Glass.regular, in: Circle())
+                .environment(\.tint, nil)
+        } else {
+            content
+                .background {
+                    Circle()
+                        .fill(.ultraThinMaterial)
+                        .overlay {
+                            Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.8)
+                        }
+                }
+                .environment(\.tint, nil)
+        }
     }
 }
 

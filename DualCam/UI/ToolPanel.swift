@@ -146,9 +146,7 @@ struct ToolPanel: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Color.white)
                     .frame(width: 30, height: 30)
-                    .background {
-                        AppleCircleGlassBackground(tint: nil, interactive: false)
-                    }
+                    .controlGlassCircle()
                     .frame(width: 44, height: 32, alignment: .trailing)
                     .contentShape(Rectangle())
             }
@@ -212,12 +210,11 @@ struct ToolPanel: View {
                         .foregroundStyle(selected ? Color(red: 1.0, green: 0.84, blue: 0.04) : Color.white)
                         .frame(width: 40, height: 40)
                         .background {
-                            if tab == .home {
-                                AppleCircleGlassBackground(tint: nil, interactive: false)
-                            } else {
+                            if tab != .home {
                                 Circle().fill(Color.white.opacity(selected ? 0.92 : 0.10))
                             }
                         }
+                        .modifier(LandscapeHomeGlassCircleModifier(isHome: tab == .home))
                         .contentShape(Circle())
                 }
                 .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.92))
@@ -236,12 +233,11 @@ struct ToolPanel: View {
                         .foregroundStyle(Color.white)
                         .frame(width: 40, height: 40)
                         .background {
-                            if tab == .home {
-                                AppleCircleGlassBackground(tint: nil, interactive: true)
-                            } else {
+                            if tab != .home {
                                 Circle().fill(Color.white.opacity(0.10))
                             }
                         }
+                        .modifier(LandscapeHomeGlassCircleModifier(isHome: tab == .home))
                         .contentShape(Circle())
                 }
                 .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.92))
@@ -321,6 +317,17 @@ struct ToolPanel: View {
         .modifier(PanelSurfaceModifier(isHubHome: tab == .home))
         .padding(.horizontal, tab == .home ? (isLandscape ? 0 : 2) : (isLandscape ? 4 : 8))
         .padding(.bottom, tab == .home && !isLandscape ? 12 : 4)
+    }
+}
+
+private struct LandscapeHomeGlassCircleModifier: ViewModifier {
+    let isHome: Bool
+    func body(content: Content) -> some View {
+        if isHome {
+            content.controlGlassCircle()
+        } else {
+            content
+        }
     }
 }
 
@@ -1003,13 +1010,8 @@ private struct ControlCenterHubGrid: View {
         Image(systemName: info.icon)
             .font(.system(size: circleIconSize, weight: .semibold))
             .foregroundStyle(info.isActive ? Self.activeSymbolColor : Self.idleSymbolColor)
-            .contentTransition(.symbolEffect(.replace))
             .frame(width: circleSize, height: circleSize)
-            .background {
-                // Native Liquid Glass circle stays unchanged; only the icon stroke color changes.
-                AppleCircleGlassBackground(tint: nil, interactive: false)
-            }
-            .tint(info.isActive ? Self.activeSymbolColor : Self.idleSymbolColor)
+            .controlGlassCircle()
             .contentShape(Circle())
             .frame(maxWidth: .infinity, alignment: .center)
             .frame(height: circleSize + 8)
@@ -1181,12 +1183,8 @@ struct CaptureGridPage: View {
             Image(systemName: icon)
                 .font(.system(size: circleIconSize, weight: .semibold))
                 .foregroundStyle(lineColor)
-                .contentTransition(.symbolEffect(.replace))
                 .frame(width: circleSize, height: circleSize)
-                .background {
-                    AppleCircleGlassBackground(tint: nil, interactive: false)
-                }
-                .tint(lineColor)
+                .controlGlassCircle()
                 .contentShape(Circle())
                 .frame(maxWidth: .infinity, alignment: .center)
                 .frame(height: circleSize + 8)
