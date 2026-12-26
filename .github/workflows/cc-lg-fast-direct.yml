@@ -1,0 +1,172 @@
+name: CC LG Fast Direct
+
+on:
+  push:
+    branches: [ci/cc-lg-fast2]
+    paths:
+      - '.github/workflows/cc-lg-fast-direct.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: dualcam-lg-fast2-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2]
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      APP_NAME: DualCam
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode 26
+        timeout-minutes: 3
+        run: |
+          python3 - <<'PY'
+          import glob, os, re, subprocess
+          def version_key(path):
+              nums = re.findall(r"\d+", os.path.basename(path))
+              return tuple(int(n) for n in nums) if nums else (0,)
+          apps = sorted(glob.glob("/Applications/Xcode_26*.app"), key=version_key, reverse=True)
+          for app in apps:
+              dev = os.path.join(app, "Contents", "Developer")
+              sdk = os.path.join(dev, "Platforms", "iPhoneOS.platform", "Developer", "SDKs", "iPhoneOS.sdk")
+              if not os.path.isdir(dev) or not os.path.isdir(sdk):
+                  continue
+              subprocess.run(["sudo", "xcode-select", "-s", dev], check=True)
+              try:
+                  r = subprocess.run(["xcodebuild", "-version"], timeout=25, capture_output=True, text=True)
+              except subprocess.TimeoutExpired:
+                  continue
+              if r.returncode == 0 and "Xcode" in r.stdout:
+                  print("Selected", app, r.stdout.strip())
+                  raise SystemExit(0)
+          print("::error::No responsive Xcode 26 found")
+          raise SystemExit(1)
+          PY
+
+      - name: Install build tools
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          downloaded=0
+          for attempt in 1 2 3; do
+            if curl -fL -4 --http1.1 --connect-timeout 10 --max-time 60 -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.44.1/xcodegen.zip; then
+              downloaded=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$downloaded" = "1" ]; then
+            unzip -q /tmp/xcodegen.zip -d /tmp
+            sudo /tmp/xcodegen/install.sh /usr/local
+          else
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Build pinned on-device 3DGS engine
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p Vendor
+          git clone https://github.com/frs0n/msplat-ios.git Vendor/msplat-ios
+          git -C Vendor/msplat-ios checkout e8611098583059b82e0b7d35259fb4e9c42df248
+          sed -i '' 's/set(MSPLAT_METAL_LANGUAGE_STANDARD "metal4.0" CACHE STRING/set(MSPLAT_METAL_LANGUAGE_STANDARD "metal3.2" CACHE STRING/' Vendor/msplat-ios/CMakeLists.txt
+          BUILD_JOBS=4 IOS_DEPLOYMENT_TARGET=18.0 bash Vendor/msplat-ios/scripts/build-xcframework.sh
+          test -d Vendor/msplat-ios/MsplatCore.xcframework
+          test -f Vendor/msplat-ios/swift/Sources/Msplat/Resources/default-ios.metallib
+
+      - name: Render App Icon
+        run: |
+          set -euo pipefail
+          ICON_OUT="DualCam/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
+          mkdir -p /tmp/dualcam-icon
+          if qlmanage -t -s 1024 -o /tmp/dualcam-icon scripts/DualCam-AppIcon.svg >/dev/null 2>&1 && [ -f /tmp/dualcam-icon/DualCam-AppIcon.svg.png ]; then
+            cp /tmp/dualcam-icon/DualCam-AppIcon.svg.png "$ICON_OUT"
+          else
+            swift - scripts/DualCam-AppIcon.svg "$ICON_OUT" <<'SWIFT'
+          import AppKit
+          let args = CommandLine.arguments
+          guard let image = NSImage(contentsOfFile: args[1]),
+                let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1024, pixelsHigh: 1024, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { exit(1) }
+          NSGraphicsContext.saveGraphicsState()
+          NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+          image.draw(in: NSRect(x: 0, y: 0, width: 1024, height: 1024))
+          NSGraphicsContext.restoreGraphicsState()
+          guard let data = rep.representation(using: .png, properties: [:]) else { exit(1) }
+          try data.write(to: URL(fileURLWithPath: args[2]))
+          SWIFT
+          fi
+
+      - name: Generate Xcode project
+        run: |
+          xcodegen generate
+          sed -i '' -E 's/objectVersion = 77;/objectVersion = 60;/; s/preferredProjectObjectVersion = 77;/preferredProjectObjectVersion = 60;/' "$APP_NAME.xcodeproj/project.pbxproj"
+
+      - name: Build unsigned IPA
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project "$APP_NAME.xcodeproj" \
+            -scheme "$APP_NAME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build.log
+
+          APP=$(find build/DerivedData/Build/Products -maxdepth 3 -name "$APP_NAME.app" | head -n 1)
+          for BIN in "$APP/$APP_NAME" "$APP"/PlugIns/*.appex/*; do
+            [ -f "$BIN" ] || continue
+            if file -b "$BIN" | grep -q 'Mach-O'; then
+              xcrun strip -x "$BIN"
+            fi
+          done
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry "$APP_NAME.ipa" Payload
+          ls -lh "$APP_NAME.ipa"
+
+      - name: Annotate compiler errors
+        if: failure()
+        run: |
+          if [ -f build.log ]; then
+            grep -E "error" build.log | sort -u | head -40 | while IFS= read -r line; do echo "::error::${line}"; done
+          fi
+
+      - name: Upload IPA
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: DualCam-ipa-fast2-s${{ matrix.slot }}
+          path: DualCam.ipa
+          if-no-files-found: error
+
+      - name: Publish IPA Release
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="cc-lg-fast2-s${{ matrix.slot }}-$(date +%m%d-%H%M%S)"
+          gh release create "$TAG" DualCam.ipa \
+            --title "DualCam LG Fast2 s${{ matrix.slot }} $TAG" \
+            --notes "独立分支自动构建（未签名 IPA）。控制中心原生液态玻璃圆钮、点击仅线条变色并优化流畅度；相册底部状态条与右侧实况标示对齐。" \
+            --prerelease
