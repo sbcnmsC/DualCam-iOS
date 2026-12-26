@@ -4149,6 +4149,7 @@ final class CameraManager: NSObject, ObservableObject {
         for url in Set(urls) { try? FileManager.default.removeItem(at: url) }
     }
 
+    // ShutterMem v64b: keep custom performPhotoChanges(_:completion:) call labels consistent.
     private func performPhotoChanges(_ changes: @escaping () -> Void, completion: @escaping (Bool, Error?) -> Void) {
         let current = PHPhotoLibrary.authorizationStatus(for: .addOnly)
         if current == .authorized || current == .limited {
@@ -4178,7 +4179,7 @@ final class CameraManager: NSObject, ObservableObject {
                 let req = PHAssetCreationRequest.forAsset()
                 req.addResource(with: .photo, fileURL: url, options: nil)
             }
-        }, completionHandler: { [weak self] ok, error in
+        }, completion: { [weak self] ok, error in
             if let group = cleanupGroup {
                 group.release()
             } else {
@@ -4670,7 +4671,7 @@ final class CameraManager: NSObject, ObservableObject {
                     req.addResource(with: .photo, fileURL: jpgURL, options: nil)
                 }
             }
-        }, completionHandler: { [weak self] ok, error in
+        }, completion: { [weak self] ok, error in
             self?.removeFilesOnDisk(stagedPhotoURLs.compactMap { $0 } + movieURLs.compactMap { $0 })
             if !ok {
                 self?.showToast("保存失败：\(error?.localizedDescription ?? "请在「设置」中允许保存到照片")")
@@ -4690,7 +4691,7 @@ final class CameraManager: NSObject, ObservableObject {
                     let req = PHAssetCreationRequest.forAsset()
                     req.addResource(with: .photo, data: d, options: nil)
                 }
-            }, completionHandler: { [weak self] ok, error in
+            }, completion: { [weak self] ok, error in
                 if !ok { self?.showToast("保存失败：\(error?.localizedDescription ?? "未知错误")") }
             })
             return
