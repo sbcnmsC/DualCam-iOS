@@ -21,6 +21,7 @@ on:
       - 'ci-patches/r21_patch.b64'
   workflow_dispatch:
 
+# retry-2: transient SPM resolve failure on runner
 concurrency:
   group: dualcam-gallery-detail-r21-intel-${{ github.ref }}
   cancel-in-progress: true
@@ -143,6 +144,20 @@ jobs:
           xcodegen generate
           sed -i '' -E 's/objectVersion = 77;/objectVersion = 60;/; s/preferredProjectObjectVersion = 77;/preferredProjectObjectVersion = 60;/' "$APP_NAME.xcodeproj/project.pbxproj"
 
+      - name: Resolve SPM packages with retry
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -u
+          for attempt in 1 2 3; do
+            if xcodebuild -project "$APP_NAME.xcodeproj" -scheme "$APP_NAME" -resolvePackageDependencies -derivedDataPath build/DerivedData; then
+              exit 0
+            fi
+            echo "SPM resolve attempt $attempt failed, retrying..."
+            sleep 15
+          done
+          exit 1
+
       - name: Build unsigned IPA
         timeout-minutes: 14
         shell: bash
@@ -155,6 +170,7 @@ jobs:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build/DerivedData \
+            -skipPackageUpdates \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
