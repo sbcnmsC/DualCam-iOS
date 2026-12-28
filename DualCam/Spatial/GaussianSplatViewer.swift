@@ -107,6 +107,7 @@ struct GaussianSplatViewerScreen: View {
     var isSaved = false
     var isSaving = false
     var onDelete: (() -> Void)? = nil
+    var onLoaded: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @StateObject private var movePlayer = SplatMovePlayback()
@@ -146,8 +147,13 @@ struct GaussianSplatViewerScreen: View {
                     target: currentTarget,
                     isAutoRotate: isAutoRotate && movePlayer.currentPose == nil,
                     onStatus: { status, count in
-                        loadStatus = status
-                        splatCount = count
+                        DispatchQueue.main.async {
+                            loadStatus = status
+                            splatCount = count
+                            if count > 0 || status.contains("失败") || status.contains("没有可用") {
+                                onLoaded?()
+                            }
+                        }
                     }
                 )
                 .ignoresSafeArea()
