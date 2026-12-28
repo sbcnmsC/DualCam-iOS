@@ -2788,7 +2788,7 @@ struct SpatialLiveCaptureView: View {
                     }
             }
             .buttonStyle(LiquidGlassPressStyle(pressedScale: 0.94))
-            .accessibilityLabel("完成单物体采集")
+            .accessibilityLabel(scanMode == .scene ? "完成场景采集" : "完成物体采集")
         }
     }
 
