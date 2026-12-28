@@ -217,7 +217,41 @@ final class SpatialSceneLibrary: ObservableObject {
         UserDefaults.standard.set(data, forKey: defaultsKey)
     }
 
-    private enum SpatialSceneLibraryError: LocalizedError {
+    private struct SpatialModelBuildTransition: View {
+    @State private var isOrbiting = false
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            ZStack {
+                Circle()
+                    .stroke(Color.white.opacity(0.12), lineWidth: 1)
+                    .frame(width: 96, height: 96)
+                Circle()
+                    .trim(from: 0.08, to: 0.76)
+                    .stroke(
+                        AngularGradient(
+                            colors: [.white.opacity(0.04), .white.opacity(0.92), .white.opacity(0.12)],
+                            center: .center
+                        ),
+                        style: StrokeStyle(lineWidth: 1.8, lineCap: .round)
+                    )
+                    .frame(width: 96, height: 96)
+                    .rotationEffect(.degrees(isOrbiting ? 360 : 0))
+                Image(systemName: "cube.transparent")
+                    .font(.system(size: 32, weight: .ultraLight))
+                    .foregroundStyle(.white.opacity(0.92))
+            }
+        }
+        .onAppear {
+            withAnimation(.linear(duration: 2.0).repeatForever(autoreverses: false)) {
+                isOrbiting = true
+            }
+        }
+    }
+}
+
+private enum SpatialSceneLibraryError: LocalizedError {
         case previewMissing
 
         var errorDescription: String? {
@@ -235,6 +269,7 @@ struct SpatialCaptureResultView: View {
     @State private var isSaved = false
     @State private var saveError: String?
     @State private var lastCoveredPLY: String = ""
+    @State private var isShowingBuildTransition = true
 
     init(previewURL: URL) {
         self.previewURL = previewURL
@@ -247,9 +282,21 @@ struct SpatialCaptureResultView: View {
                 url: selectedViewerURL,
                 onSave: training.isWorking ? nil : saveToAlbum,
                 isSaved: isSaved,
-                isSaving: isSaving
+                isSaving: isSaving,
+                onLoaded: {
+                    guard isShowingBuildTransition else { return }
+                    withAnimation(.easeOut(duration: 0.36)) {
+                        isShowingBuildTransition = false
+                    }
+                }
             )
             .id(selectedViewerURL)
+
+            if isShowingBuildTransition {
+                SpatialModelBuildTransition()
+                    .transition(.opacity)
+                    .zIndex(5)
+            }
 
             VStack {
                 Spacer(minLength: 0)
@@ -296,9 +343,20 @@ struct SpatialCaptureResultView: View {
         }
         .onChange(of: training.previewPLY) { _, newURL in
             guard let newURL else { return }
+            isShowingBuildTransition = true
             selectedViewerURL = newURL
         }
         .animation(.easeOut(duration: 0.24), value: training.isWorking)
+        .task(id: selectedViewerURL) {
+            // Keep the black loading transition until the Metal renderer reports its
+            // first usable model, but never leave the user behind a permanent overlay.
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            if isShowingBuildTransition {
+                withAnimation(.easeOut(duration: 0.36)) {
+                    isShowingBuildTransition = false
+                }
+            }
+        }
     }
 
     private var trainingProgressCard: some View {
