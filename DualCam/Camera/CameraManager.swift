@@ -2858,8 +2858,9 @@ final class CameraManager: NSObject, ObservableObject {
         HapticFeedback.play(.shutter)
         CaptureCuePlayer.shared.play(.shutter)
         let useFlash = flashEnabled && !fillLightActive
-        if useFlash { flash(on: true) }
-
+        // Burst captures only the selected main sensor. Let AVCapturePhotoOutput fire
+        // the per-frame hardware flash (or the front-screen flash) instead of turning
+        // on a rear torch for the whole dual-camera graph.
         let burstFlashSlot: Int? = {
             guard useFlash else { return nil }
             if captureConfig.layout == .single {
@@ -2878,7 +2879,6 @@ final class CameraManager: NSObject, ObservableObject {
                 // ShutterMem v64: unlock shutter immediately when sensor capture finishes;
                 // disk staging + per-item autoreleasepool encoding streams one photo at a time.
                 DispatchQueue.main.async {
-                    if useFlash { self.flash(on: false) }
                     self.isBurstCapturing = false
                     self.isCapturingPhoto = false
                 }
