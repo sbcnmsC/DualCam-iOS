@@ -2398,6 +2398,7 @@ struct SpatialLiveCaptureView: View {
     @State private var showCaptureResult = false
     @State private var captureResultURL: URL?
     @State private var hasStartedSession = false
+    @State private var isClosingCaptureFlow = false
 
     init(scanQuality: SpatialScanQuality = .highDetail, scanMode: SpatialScanMode = .object, onClose: @escaping () -> Void) {
         self.scanQuality = scanQuality
@@ -2447,6 +2448,10 @@ struct SpatialLiveCaptureView: View {
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
+            // A user-initiated close already owns teardown and camera restoration.
+            // Avoid enqueueing a second AR stop / AVCaptureSession restart.
+            guard !isClosingCaptureFlow else { return }
+            isClosingCaptureFlow = true
             capture.stopSession {
                 camera.setLocalCameraCaptureSuspended(false)
             }
@@ -2840,10 +2845,16 @@ struct SpatialLiveCaptureView: View {
     }
 
     private func closeCaptureAndExit() {
+        guard !isClosingCaptureFlow else { return }
+        isClosingCaptureFlow = true
         capture.stopSession {
-            camera.setLocalCameraCaptureSuspended(false)
-            DispatchQueue.main.async {
-                self.onClose()
+            // Wait until CameraManager has attempted restoration and published ready/status
+            // before removing the scanner view, so the camera screen cannot remain stuck
+            // behind its "switching" state while ARKit releases the device camera.
+            camera.setLocalCameraCaptureSuspended(false) {
+                DispatchQueue.main.async {
+                    self.onClose()
+                }
             }
         }
     }
