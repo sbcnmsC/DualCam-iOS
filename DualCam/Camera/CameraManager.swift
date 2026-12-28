@@ -1397,7 +1397,8 @@ final class CameraManager: NSObject, ObservableObject {
             self.sessionQueue.async {
                 // A high-resolution still batch keeps the MultiCam session stopped on purpose;
                 // restarting it here would fight the single-camera session for the hardware.
-                if self.currentCombo != nil, !self.session.isRunning, !self.highResolutionBatchActive {
+                if self.currentCombo != nil, !self.session.isRunning,
+                   !self.highResolutionBatchActive, !self.monitorReceiverSuspendsCamera {
                     var startException: NSString? = nil
                     let started = DCTryObjCException({
                         self.session.startRunning()
