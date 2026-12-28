@@ -294,12 +294,6 @@ struct SpatialCaptureResultView: View {
             )
             .id(viewerURL)
 
-            if isShowingBuildTransition {
-                SpatialModelBuildTransition()
-                    .transition(.opacity)
-                    .zIndex(5)
-            }
-
             VStack {
                 Spacer(minLength: 0)
                 if training.isWorking {
@@ -331,6 +325,13 @@ struct SpatialCaptureResultView: View {
                     .padding(.horizontal, 18)
                     .padding(.bottom, 86)
                 }
+            }
+        }
+        .overlay {
+            if isShowingBuildTransition {
+                SpatialModelBuildTransition()
+                    .transition(.opacity)
+                    .zIndex(5)
             }
         }
         .background(Color.black.ignoresSafeArea())
