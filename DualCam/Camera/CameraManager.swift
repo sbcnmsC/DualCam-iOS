@@ -241,7 +241,13 @@ final class CameraManager: NSObject, ObservableObject {
             }
 
             if !self.session.isRunning {
-                self.session.startRunning()
+                var startException: NSString? = nil
+                let started = DCTryObjCException({
+                    self.session.startRunning()
+                }, &startException)
+                if !started {
+                    NSLog("[DualCam] Camera resume startRunning exception: %@", startException ?? "unknown")
+                }
             }
 
             // A session can remain stopped after ARKit releases the camera. Rebuild
@@ -1389,8 +1395,16 @@ final class CameraManager: NSObject, ObservableObject {
                 // A high-resolution still batch keeps the MultiCam session stopped on purpose;
                 // restarting it here would fight the single-camera session for the hardware.
                 if self.currentCombo != nil, !self.session.isRunning, !self.highResolutionBatchActive {
-                    self.session.startRunning()
-                    self.applyCameraConnectionMode()
+                    var startException: NSString? = nil
+                    let started = DCTryObjCException({
+                        self.session.startRunning()
+                    }, &startException)
+                    if started && self.session.isRunning {
+                        self.applyCameraConnectionMode()
+                    } else {
+                        NSLog("[DualCam] Camera resume after app activation failed: %@", startException ?? "session did not start")
+                        self.rebuild(resetStates: false)
+                    }
                 }
             }
         }
