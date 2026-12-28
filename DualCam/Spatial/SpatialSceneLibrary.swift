@@ -217,7 +217,16 @@ final class SpatialSceneLibrary: ObservableObject {
         UserDefaults.standard.set(data, forKey: defaultsKey)
     }
 
-    private struct SpatialModelBuildTransition: View {
+private enum SpatialSceneLibraryError: LocalizedError {
+        case previewMissing
+
+        var errorDescription: String? {
+            "找不到 3D 场景预览文件，请重新采集后再保存。"
+        }
+    }
+}
+
+private struct SpatialModelBuildTransition: View {
     @State private var isOrbiting = false
 
     var body: some View {
@@ -247,15 +256,6 @@ final class SpatialSceneLibrary: ObservableObject {
             withAnimation(.linear(duration: 2.0).repeatForever(autoreverses: false)) {
                 isOrbiting = true
             }
-        }
-    }
-}
-
-private enum SpatialSceneLibraryError: LocalizedError {
-        case previewMissing
-
-        var errorDescription: String? {
-            "找不到 3D 场景预览文件，请重新采集后再保存。"
         }
     }
 }
