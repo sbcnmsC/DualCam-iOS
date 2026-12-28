@@ -277,20 +277,22 @@ struct SpatialCaptureResultView: View {
     }
 
     var body: some View {
+        let viewerURL = selectedViewerURL
         ZStack {
             GaussianSplatViewerScreen(
-                url: selectedViewerURL,
+                url: viewerURL,
                 onSave: training.isWorking ? nil : saveToAlbum,
                 isSaved: isSaved,
                 isSaving: isSaving,
                 onLoaded: {
-                    guard isShowingBuildTransition else { return }
+                    // Ignore a late callback from the previous renderer after switching PLY files.
+                    guard viewerURL == selectedViewerURL, isShowingBuildTransition else { return }
                     withAnimation(.easeOut(duration: 0.36)) {
                         isShowingBuildTransition = false
                     }
                 }
             )
-            .id(selectedViewerURL)
+            .id(viewerURL)
 
             if isShowingBuildTransition {
                 SpatialModelBuildTransition()
@@ -350,7 +352,12 @@ struct SpatialCaptureResultView: View {
         .task(id: selectedViewerURL) {
             // Keep the black loading transition until the Metal renderer reports its
             // first usable model, but never leave the user behind a permanent overlay.
-            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            do {
+                try await Task.sleep(nanoseconds: 12_000_000_000)
+            } catch {
+                // A changed model URL cancels this fallback; the new renderer owns its transition.
+                return
+            }
             if isShowingBuildTransition {
                 withAnimation(.easeOut(duration: 0.36)) {
                     isShowingBuildTransition = false
