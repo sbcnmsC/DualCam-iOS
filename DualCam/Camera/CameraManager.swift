@@ -256,6 +256,9 @@ final class CameraManager: NSObject, ObservableObject {
                 self.rebuild(resetStates: false)
             }
             self.applyCameraConnectionMode()
+            // ARKit may have displaced the active torch state even when the retained
+            // AVCapture graph restarts successfully. Re-apply the user's fill-light choice.
+            self.applyNightAssistTorchOnSessionQueue()
 
             let running = self.session.isRunning
             DispatchQueue.main.async {
